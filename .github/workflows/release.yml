@@ -349,6 +349,11 @@ jobs:
           set -uo pipefail
           base="https://netvisor.tomaszbyczek.pl"
           health_url="$base/backend/health"
+          # The restarted backend must serve EXACTLY this tag's version —
+          # this is what distinguishes "new code live" from "old backend
+          # still running" (the v1.13.1 first run shipped a wrong-tag deploy
+          # that the old googleClientId/maxUploadBytes greps could not see).
+          expected_version="${GITHUB_REF_NAME#v}"
 
           sleep 90
 
@@ -397,9 +402,10 @@ jobs:
               -w '%{http_code}' "$config_url")
             if [ "$config_code" = "200" ] \
                && grep -q 'googleClientId' /tmp/config_body 2>/dev/null \
-               && grep -q 'maxUploadBytes' /tmp/config_body 2>/dev/null; then
+               && grep -q 'maxUploadBytes' /tmp/config_body 2>/dev/null \
+               && grep -q "\"version\":\"$expected_version\"" /tmp/config_body 2>/dev/null; then
               config_status="PASS"
-              echo "config poll $attempt/10: new backend confirmed live"
+              echo "config poll $attempt/10: version $expected_version confirmed live"
               break
             fi
             if [ "$attempt" -lt 10 ]; then
@@ -414,7 +420,7 @@ jobs:
                 echo "config poll $attempt/10: 429 — respecting Retry-After, waiting ${wait_s}s"
               else
                 wait_s=60
-                echo "config poll $attempt/10: $config_code — new backend not live yet (panel restart pending?); waiting 60s"
+                echo "config poll $attempt/10: $config_code — version $expected_version not live yet (panel restart pending?); waiting 60s"
               fi
               sleep "$wait_s"
             fi
