@@ -279,7 +279,12 @@ class TestRouteFlagParams:
 # ── live engine parity (skipped without tshark) ──────────────────────────
 
 
-@pytest.mark.skipif(not check_tshark_available(), reason="tshark not installed")
+# Availability probed ONCE per module import (check_tshark_available spawns
+# `tshark --version`, ~0.2s each) — evaluating it per skipif decorator would
+# pay that cost three times per xdist worker during collection.
+_TSHARK_AVAILABLE = check_tshark_available()
+
+@pytest.mark.skipif(not _TSHARK_AVAILABLE, reason="tshark not installed")
 def test_engine_parity_flags_on_crafted_pcap(flags_pcap):
     """tshark and scapy must return the SAME row sets for every combo."""
     combos = [
@@ -301,7 +306,7 @@ def test_engine_parity_flags_on_crafted_pcap(flags_pcap):
     assert _idx(scapy_packets.filter_packets(flags_pcap, flags="rst,ack")) == {7}
 
 
-@pytest.mark.skipif(not check_tshark_available(), reason="tshark not installed")
+@pytest.mark.skipif(not _TSHARK_AVAILABLE, reason="tshark not installed")
 def test_engine_parity_flags_on_fixture_pcap():
     """Parity on the real capture too (ACK/FIN/PSH traffic, no SYN/RST)."""
     pcap = require_fixture_pcap()
@@ -317,7 +322,7 @@ def test_engine_parity_flags_on_fixture_pcap():
             assert s_idx, f"flags={combo!r} must hit the fixture traffic"
 
 
-@pytest.mark.skipif(not check_tshark_available(), reason="tshark not installed")
+@pytest.mark.skipif(not _TSHARK_AVAILABLE, reason="tshark not installed")
 def test_engine_parity_flags_endpoints(flags_pcap):
     """/packets/endpoints shares the clause builder — identical endpoint
     sets and counts on both engines."""
