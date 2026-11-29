@@ -5,6 +5,21 @@ Read this file at the start of every session for context.
 
 ---
 
+## 2026-11-29 — ADDENDUM (post-close): v1.13.1 re-run ALL GREEN + prod VERIFIED LIVE
+
+- Corrected v1.13.1 re-run (46302283166): **all 6 jobs ✅** — incl. Docker
+  (image `tbyczek/netvisor:1.13.1` + `latest` pushed) and the version-correct
+  FTP deploy. Panel restart caught during the smoke window.
+- **Prod verified live by orchestrator curl:** `/api/config` →
+  `{"version":"1.13.1","ga4MeasurementId":"G-QNBSB1C238"}` — the CI-delivered
+  `.env.ga4` fragment is loaded and **demo GA4 tracking is LIVE**. The
+  user's "can't see shit" resolved itself post-close. Remaining (user,
+  whenever): DevTools `gtag/js?id=G-QNBSB1C238` + GA4 Realtime eyeball.
+- K8s manifests + GA4 CI delivery are now RELEASED (v1.13.1). Smoke
+  version gate rides the NEXT release (workflow executes from tag tree).
+
+---
+
 ## 2026-11-29 — EVENING: GA4 "no data yet" debugged → CI secret delivery → v1.13.1 (re-run IN FLIGHT at close); pytest xdist; smoke version gate
 
 **Done:**

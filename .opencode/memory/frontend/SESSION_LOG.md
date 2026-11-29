@@ -13,6 +13,16 @@ and never interpret a "disappeared feature" as lost work before checking
 `git branch --show-current`.
 ---
 
+## 2026-11-29 — ADDENDUM (post-close): v1.13.1 re-run ALL GREEN — prod serves the GA4 ID, tracking LIVE
+
+- Corrected v1.13.1 re-run all 6 jobs ✅; orchestrator curl verified
+  `/api/config` → `version 1.13.1` + `ga4MeasurementId G-QNBSB1C238`
+  (restart caught during the smoke window). FE `analytics.ts` defensive
+  layers now see a valid ID on prod → gtag.js loads. Remaining user
+  eyeball (whenever): DevTools `gtag/js?id=G-QNBSB1C238` + GA4 Realtime.
+
+---
+
 ## 2026-11-29 — EVENING (FE-relevant slice of a joint session): GA4 delivery mechanism CHANGED — CI secret, not panel env; v1.13.1 re-run IN FLIGHT at close
 
 No FE code shipped today — this entry records the FE-visible outcome of the
