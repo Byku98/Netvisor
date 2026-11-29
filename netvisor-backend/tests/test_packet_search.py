@@ -423,7 +423,12 @@ def test_build_display_filter_wraps_search_clause(monkeypatch):
 
 # ── live engine parity (skipped without tshark) ──────────────────────────
 
-@pytest.mark.skipif(not check_tshark_available(), reason="tshark not installed")
+# Availability probed ONCE per module import (check_tshark_available spawns
+# `tshark --version`, ~0.2s each) — evaluating it per skipif decorator would
+# pay that cost three times per xdist worker during collection.
+_TSHARK_AVAILABLE = check_tshark_available()
+
+@pytest.mark.skipif(not _TSHARK_AVAILABLE, reason="tshark not installed")
 def test_engine_parity_on_fixture():
     """tshark and scapy must return the SAME row sets for the same term."""
     pcap = require_fixture_pcap()
@@ -456,7 +461,7 @@ def test_engine_parity_on_fixture():
             assert t_idx, f"hex term {term!r} must hit the fixture TLS bytes"
 
 
-@pytest.mark.skipif(not check_tshark_available(), reason="tshark not installed")
+@pytest.mark.skipif(not _TSHARK_AVAILABLE, reason="tshark not installed")
 def test_engine_parity_payload_text_and_hex(payload_pcap):
     """Live parity for payload-text + hex-byte search on a pcap with KNOWN
     payloads (the fixture capture is encrypted — no plaintext to match)."""
@@ -489,7 +494,7 @@ def test_engine_parity_payload_text_and_hex(payload_pcap):
         assert {r["packetIndex"] for r in rows} == expected, term
 
 
-@pytest.mark.skipif(not check_tshark_available(), reason="tshark not installed")
+@pytest.mark.skipif(not _TSHARK_AVAILABLE, reason="tshark not installed")
 def test_engine_parity_endpoints_hex(payload_pcap):
     """/packets/endpoints shares the clause builder — a hex term must give
     identical endpoint sets and counts on both engines."""

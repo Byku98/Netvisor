@@ -23,6 +23,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0.0",
+    "pytest-xdist>=3.6.0",
     "httpx>=0.27.0",
     "ruff>=0.5.0",
 ]
@@ -46,3 +47,17 @@ ignore = ["B008"]  # B008: Depends() in defaults is idiomatic FastAPI
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+# Parallel workers via pytest-xdist (dev extra, shipped alongside pytest).
+# - `-n auto` adapts to the machine (2 workers on the 2-core gates runner,
+#   more on dev boxes); `--maxprocesses=4` caps it because this suite is
+#   dominated by tshark-subprocess parity tests that LOSE time to CPU
+#   oversubscription beyond ~4-6 workers (16 workers measured SLOWER than
+#   serial). `--dist worksteal` balances the few long parity tests across
+#   workers instead of leaving one worker holding all of them.
+# - Each xdist worker re-imports tests/conftest.py, which pins NETVISOR_*
+#   env vars to a fresh per-process temp dir (db, pcaps, pcapstore,
+#   topology), so workers are fully isolated — safe to parallelize
+#   everywhere, including the release.yml gates job (plain `pytest -q`
+#   picks this addopts up).
+# - Serial run stays available: `pytest -q -n 0`.
+addopts = "-n auto --maxprocesses=4 --dist worksteal"
