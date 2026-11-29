@@ -2,6 +2,16 @@
 
 All notable changes to NetVisor. Format: keep-a-changelog; semver tags.
 
+## v1.14.0 — 2026-11-29
+
+### Added
+
+- **Kubernetes deployment manifests** — `deploy/kubernetes/`: a dedicated `netvisor` namespace, Secret (JWT + optional keys), split PVCs (`netvisor-db` 1 Gi / `netvisor-captures` 5 Gi), a single-replica Deployment (SQLite is single-writer; `Recreate` strategy; health probes; auto-migrations on boot), Service and Ingress — alongside Docker Compose as the second first-class self-hosting path. README gains a "Deploy with Kubernetes" section.
+
+### Changed
+
+- **Demo analytics delivery hardened (ops)** — the GA4 Measurement ID now reaches the demo deployment through the release pipeline itself: the deploy job uploads a one-line env fragment from the `GA4_MEASUREMENT_ID` GitHub secret, and the backend loads it as an optional layer over its own `.env`. The value still never appears in the repo, the release artifacts, or the Docker image, and self-hosted/Docker deployments (which get no fragment) remain zero-trace. Operators opt in by creating the secret; no secret → analytics stays off.
+
 ## v1.13.0 — 2026-11-27
 
 ### Added
