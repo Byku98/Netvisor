@@ -18,7 +18,7 @@ Prioritized task list for NetVisor Frontend. Work on `fix/`, `ux/`, `feat/` or
 >    merged f08240a, tag pushed) — PENDING: user deployment + verification**
 >    (user: "we'll see how it'll go, there might be some delay"). Remaining
 >    user steps: wait for the v1.13.0 FTP deploy → set
->    `NETVISOR_GA4_MEASUREMENT_ID=G-QNBSB1C238` in the DirectAdmin panel
+>    `NETVISOR_GA4_MEASUREMENT_ID=<value redacted from repo>` in the DirectAdmin panel
 >    env → panel Restart → verify (DevTools Network: gtag/js request with
 >    the ID; GA4 Reports → Realtime shows the visit; version field 1.13.0).
 >    ⚠️ **DEMO-ONLY: tracking runs ONLY on the user's public demo
@@ -31,7 +31,7 @@ Prioritized task list for NetVisor Frontend. Work on `fix/`, `ux/`, `feat/` or
 >    valid `G-[A-Z0-9]+` value, four defensive layers (missing field /
 >    empty / malformed / double-injection), no consent banner.
 >    Verification checklist once deployed:
->    1. ~~User creates a GA4 property → Measurement ID~~ ✅ G-QNBSB1C238
+>    1. ~~User creates a GA4 property → Measurement ID~~ ✅ (value redacted from repo)
 >    2. User sets `NETVISOR_GA4_MEASUREMENT_ID` in the panel env (prod only)
 >    3. ~~Backend: /api/config surfaces ga4MeasurementId~~ ✅ (live smoke:
 >       with env → ID served; without → "")

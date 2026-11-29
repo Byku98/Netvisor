@@ -287,6 +287,32 @@ jobs:
           local-dir: deploy/backend/
           server-dir: /backend/
 
+      # GA4 Measurement ID delivery (demo-only, by policy — user decision
+      # 2026-11-27): the value lives ONLY in the GitHub secret
+      # GA4_MEASUREMENT_ID — never in the repo, the release artifacts, or the
+      # Docker image. Panel env vars do not reliably reach the Passenger
+      # process on this host, so CI writes a one-line env fragment
+      # (.env.ga4) next to the server-side .env; src/config.py loads it as an
+      # extra env_file (real env vars still win). Secret unset/empty =>
+      # nothing is uploaded and analytics stays OFF. Self-hosted/Docker
+      # deployments never receive the file, so they never track.
+      # One-time setup: create the repo secret GA4_MEASUREMENT_ID.
+      - name: Upload GA4 env fragment (from secret)
+        env:
+          FTP_HOST: ${{ secrets.FTP_HOST }}
+          FTP_USER: ${{ secrets.FTP_USER }}
+          FTP_PASS: ${{ secrets.FTP_PASS }}
+          GA4_MEASUREMENT_ID: ${{ secrets.GA4_MEASUREMENT_ID }}
+        run: |
+          if [ -z "$GA4_MEASUREMENT_ID" ]; then
+            echo "::notice::GA4_MEASUREMENT_ID secret not set — skipping .env.ga4 upload (analytics off)"
+            exit 0
+          fi
+          printf 'NETVISOR_GA4_MEASUREMENT_ID=%s\n' "$GA4_MEASUREMENT_ID" > .env.ga4
+          curl -sS --ftp-pasv --ftp-create-dirs -T .env.ga4 \
+            "ftp://${FTP_HOST}/backend/.env.ga4" \
+            --user "${FTP_USER}:${FTP_PASS}"
+
       # No restart automation: Passenger only re-reads code/env on restart and
       # the user decided (2026-11-11) to restart manually in the DirectAdmin
       # panel. The smoke job's initial wait gives time to do it.
@@ -394,6 +420,20 @@ jobs:
             fi
           done
 
+          # GA4 tracking status (informational only — never affects pass/fail).
+          # No extra HTTP call: the config body fetched by the successful poll
+          # already carries ga4MeasurementId. Empty string = demo secret
+          # unset/empty or the self-hosted default (analytics off); non-empty
+          # = demo analytics ON.
+          ga4_tracking="unknown"
+          if [ "$config_status" = "PASS" ]; then
+            if grep -q '"ga4MeasurementId":""' /tmp/config_body 2>/dev/null; then
+              ga4_tracking="off (secret unset or empty)"
+            elif grep -q '"ga4MeasurementId":"[^"]' /tmp/config_body 2>/dev/null; then
+              ga4_tracking="ON"
+            fi
+          fi
+
           {
             echo "## Smoke test results"
             echo ""
@@ -401,6 +441,7 @@ jobs:
             echo "|---|---|---|---|"
             echo "| Health | \`$health_url\` | $health_code | $health_status |"
             echo "| Config | \`$config_url\` | $config_code | $config_status |"
+            echo "| GA4 tracking (demo) | — | — | $ga4_tracking |"
           } >> "$GITHUB_STEP_SUMMARY"
 
           if [ "$health_status" != "PASS" ] || [ "$config_status" != "PASS" ]; then

@@ -25,7 +25,7 @@ and never interpret a "disappeared feature" as lost work before checking
   main.tsx boot() after the config fetch, before React mounts; config
   store mirrors the other fields (no dedicated AppConfig type in
   src/types — the store's AppConfigState IS the typed surface).
-  **DEMO-ONLY POLICY (user): the real ID G-QNBSB1C238 lives only in the
+  **DEMO-ONLY POLICY (user): the real ID (value redacted from repo) lives only in the
   prod panel env — repo/compose/.env.example/README contain no ID and no
   mention of the variable; self-hosted deployments are zero-trace.**
   No i18n keys (headless feature); no consent banner (user decision).

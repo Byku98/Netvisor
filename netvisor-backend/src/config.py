@@ -35,7 +35,13 @@ class Settings(BaseSettings):
     """Global app configuration."""
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        # ".env.ga4" is the CI-delivered GA4 fragment: the release pipeline
+        # (release.yml) uploads it next to the app's .env from the
+        # GA4_MEASUREMENT_ID GitHub secret. Later files in the tuple win, so
+        # .env.ga4 overrides .env for the same var, while real environment
+        # variables still beat both (pydantic-settings default). A missing
+        # .env.ga4 (self-hosted/Docker) is silently ignored.
+        env_file=(".env", ".env.ga4"),
         env_file_encoding="utf-8",
         env_prefix="NETVISOR_",
         extra="ignore"
@@ -103,7 +109,9 @@ class Settings(BaseSettings):
     encryption_key: str = ""  # Fernet key — required for personal-key storage
 
     # Visitor analytics (GA4) — DEMO-ONLY by policy: the Measurement ID is
-    # set only on the operator's public demo deployment's env; the repo
+    # delivered only to the operator's public demo deployment via the CI
+    # .env.ga4 fragment (see model_config above); panel env vars do not
+    # reliably reach the Passenger process on that host. The repo
     # contains no ID and compose/.env.example/README deliberately do not
     # mention this variable (user decision 2026-11-27: self-hosted
     # deployments must never track). Empty string = analytics OFF; the FE

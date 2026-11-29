@@ -85,7 +85,7 @@ a GitHub Release.
   backend `NETVISOR_GA4_MEASUREMENT_ID` → /api/config `ga4MeasurementId`
   ("" when unset, live smoke verified both ways); FE `src/lib/analytics.ts`
   loads gtag.js only on a valid `G-[A-Z0-9]+` value (4 defensive layers).
-  **DEMO-ONLY POLICY: the real ID (G-QNBSB1C238) exists ONLY in the
+  **DEMO-ONLY POLICY: the real ID (value redacted from repo) exists ONLY in the
   user's prod panel env — never in the repo, compose, .env.example or
   README** (user decision). 314 tests, ruff clean, tsc + vite green.
 - **Release-pipeline reality of the day**: v1.8.0–v1.11.0 all "failed"
