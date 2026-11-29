@@ -14,31 +14,38 @@ Prioritized task list for NetVisor Frontend. Work on `fix/`, `ux/`, `feat/` or
 > ARP-phantom icon shipped v1.4.0; UPDATED 2026-11-23 — packet search
 > shipped v1.5.0, TCP flag filters v1.7.0; UPDATED 2026-11-27 —
 > multi-PCAP upload merged v1.8.0; GA4 PROMOTED TO TOP PRIORITY by user):**
-> 1. **P1 — GA4 visitor analytics** — ⚠️ **SHIPPED v1.13.0 (2026-11-27,
->    merged f08240a, tag pushed) — PENDING: user deployment + verification**
->    (user: "we'll see how it'll go, there might be some delay"). Remaining
->    user steps: wait for the v1.13.0 FTP deploy → set
->    `NETVISOR_GA4_MEASUREMENT_ID=<value redacted from repo>` in the DirectAdmin panel
->    env → panel Restart → verify (DevTools Network: gtag/js request with
->    the ID; GA4 Reports → Realtime shows the visit; version field 1.13.0).
+> 1. **P1 — GA4 visitor analytics** — ⚠️ **DELIVERY MECHANISM CHANGED
+>    2026-11-29: CI secret, NOT the panel env** (v1.13.1 released pending
+>    re-run confirmation). Prod debug: /api/config served 1.13.0 + empty
+>    ga4MeasurementId even after the user set
+>    `NETVISOR_GA4_MEASUREMENT_ID` in the DirectAdmin panel env + restarted
+>    TWICE → **panel env vars do NOT reach the Passenger process on this
+>    host**. Fix: repo secret `GA4_MEASUREMENT_ID` → release.yml uploads a
+>    one-line `/backend/.env.ga4` fragment → backend env_file layering
+>    (".env", ".env.ga4") → /api/config serves the ID as before. FE
+>    contract UNCHANGED: `src/lib/analytics.ts` loads gtag.js only on a
+>    valid `G-[A-Z0-9]+` value, four defensive layers, no consent banner.
+>    Remaining user steps: check the v1.13.1 re-run (gh run list) → Deploy
+>    green → panel Restart → verify (DevTools Network: gtag/js request with
+>    the ID; GA4 Reports → Realtime shows the visit; version field 1.13.1).
 >    ⚠️ **DEMO-ONLY: tracking runs ONLY on the user's public demo
 >    (netvisor.tomaszbyczek.pl). Self-hosted/Docker deployments get NO
->    tracking** — env-gated design: the ID exists only in the demo panel
->    env; the repo, compose, .env.example and README contain no ID and no
->    mention of the variable. Implemented (checklist below, all steps
->    3–5 done): backend serves `ga4MeasurementId` via /api/config
->    ("" when unset), FE `src/lib/analytics.ts` loads gtag.js only on a
->    valid `G-[A-Z0-9]+` value, four defensive layers (missing field /
->    empty / malformed / double-injection), no consent banner.
->    Verification checklist once deployed:
+>    tracking** — the ID exists only in the GitHub secret + the server-side
+>    .env.ga4 fragment; the repo, compose, .env.example and README contain
+>    no ID and no mention of the variable. Implemented (all steps 3–5
+>    done): backend serves `ga4MeasurementId` via /api/config ("" when
+>    unset). Verification checklist:
 >    1. ~~User creates a GA4 property → Measurement ID~~ ✅ (value redacted from repo)
->    2. User sets `NETVISOR_GA4_MEASUREMENT_ID` in the panel env (prod only)
+>    2. ~~Set the ID on prod~~ ✅ 2026-11-29 via CI (secret
+>       GA4_MEASUREMENT_ID → /backend/.env.ga4; the panel-env approach is
+>       PROVEN broken on this host — do not retry it)
 >    3. ~~Backend: /api/config surfaces ga4MeasurementId~~ ✅ (live smoke:
 >       with env → ID served; without → "")
 >    4. ~~FE: gtag.js loads only when non-empty~~ ✅ (tsc + vite build green)
 >    5. ~~No consent banner~~ ✅
 >    6. ⏳ Verify: demo sends page_view hits (GA4 Realtime); local dev +
->       fresh docker deploy send none
+>       fresh docker deploy send none — after the v1.13.1 deploy + panel
+>       restart
 > 2. ~~P1 — AI insights~~ — ✅ DONE 2026-11-17/18: MERGED to main
 >    (0ad26db) + RELEASED v1.2.6; issue #1 closed
 > 3. **P1 — Packet search** — ✅ DONE 2026-11-23: shipped v1.5.0 (hex +
@@ -504,7 +511,11 @@ See session log for details: `docs/SESSION_LOG.md`
   `NETVISOR_GA4_MEASUREMENT_ID` env var → surfaced via /api/config →
   gtag.js loads only when present (env-gated, no rebuild). BLOCKED on the
   user's GA4 Measurement ID (G-XXXXXXX from analytics.google.com —
-  different from the OAuth client ID).
+  different from the OAuth client ID). UPDATE 2026-11-29: unblocked +
+  shipped (v1.13.0) and the delivery path CHANGED to a CI secret
+  (panel env proven broken on the prod host) — v1.13.1 pending re-run
+  confirmation; only user verification (Realtime) remains — full status
+  in work-order item 1.
 
 
 ---

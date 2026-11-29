@@ -5,6 +5,100 @@ Read this file at the start of every session for context.
 
 ---
 
+## 2026-11-29 — EVENING: GA4 "no data yet" debugged → CI secret delivery → v1.13.1 (re-run IN FLIGHT at close); pytest xdist; smoke version gate
+
+**Done:**
+
+- **DIAGNOSIS — GA4 empty on prod:** /api/config served 1.13.0 +
+  `ga4MeasurementId:""` → backend live but env var absent. User set
+  `NETVISOR_GA4_MEASUREMENT_ID` in the DirectAdmin panel env UI + restarted
+  TWICE → still "". **FINDING: panel env vars do NOT reach the Passenger
+  process on this host** (mechanism proven broken: NETVISOR_GOOGLE_CLIENT_ID
+  from the same panel list IS served — it must come from the server-side
+  /backend/.env file, which the release deploy protects). Real prod config
+  surface = **/backend/.env on the server**.
+- **GA4 CI DELIVERY** (user decision: "put it in CI/CD via GitHub secrets,
+  invisible in repo/image"): `feat/ga4-ci-env` (0312908, squash-merged
+  f02bfee, branch → `archive/feat/ga4-ci-env`):
+  - release.yml deploy job: new step "Upload GA4 env fragment (from secret)"
+    — writes one line `NETVISOR_GA4_MEASUREMENT_ID=<value>` from repo secret
+    GA4_MEASUREMENT_ID, uploads via curl FTP to /backend/.env.ga4; skipped
+    with ::notice when the secret is unset. Value NEVER in repo/artifacts/
+    Docker image (demo-only policy preserved).
+  - config.py: `env_file=(".env", ".env.ga4")` — pydantic-settings tuple,
+    later file wins, missing file ignored → self-hosted stays zero-trace;
+    real env vars still win.
+  - smoke: informational "GA4 tracking (demo)" summary row (cannot affect
+    pass/fail).
+  - tests +3 (test_ga4_env_layering.py) → **317**; ruff clean; verified by
+    orchestrator (ruff+pytest re-run).
+- **SECURITY: real prod ID (value redacted from repo) was found committed in
+  3 tracked memory files on main** (v1.13.0 session close) — redacted in the
+  same commit (4 occurrences). ⚠️ Still in git history (~71c1ff8 era) —
+  history rewrite/rotation is an open human decision; orchestrator notes GA4
+  IDs are public-by-design (visible in browser Network tab), low risk.
+- User created repo secret GA4_MEASUREMENT_ID (GitHub web UI; gh CLI token
+  had read-only access → secret ops impossible from the agent).
+- **RELEASE v1.13.1** (user chose 1.13.1 "minor" over 1.14.0): changelog +
+  APP_VERSION bump commit initially landed on the WRONG BRANCH — the agent
+  branch `refactor/pytest-speed` stole HEAD in the shared working tree
+  (commit 1ee816d). Fixed via git plumbing (temp index + commit-tree +
+  update-ref, no checkout) → 887f53b on main. ⚠️ 1ee816d remained on the
+  agent branch and was later dropped at its squash-merge.
+  - **FIRST TAG RUN FAILED** (run 46301466856): `git tag v1.13.1` tagged
+    HEAD = the agent branch (1ee816d, APP_VERSION 1.14.0) → Docker job's
+    version check FAILED correctly ("version mismatch — served 1.14.0");
+    FTP deploy + smoke PASSED wrongly (old smoke greps googleClientId/
+    maxUploadBytes only — cannot distinguish a new backend). Tag re-pointed
+    887f53b, force-pushed (+v1.13.1) → corrected re-run triggered.
+  - ⚠️ **AT CLOSE: the corrected v1.13.1 re-run was IN FLIGHT** (background
+    watch armed, result NOT seen). Prod still served 1.13.0 + empty ga4 at
+    last check; user deliberately told to WAIT for the corrected deploy
+    before restarting the panel. User's last words: "can't see shit. i have
+    to fix it next time".
+- **PYTEST SPEED** (user: "limit the amount of tests, takes a shit load of
+  time"): `refactor/pytest-speed` (9c99d82, squash-merged 9878a9d, branch →
+  `archive/refactor/pytest-speed`): pytest-xdist>=3.6 in dev extra; addopts
+  `-n auto --maxprocesses=4 --dist worksteal` in [tool.pytest.ini_options];
+  serial escape hatch `-n 0`; plain `pytest -q` in gates picks it up. Zero
+  fixture changes (per-worker conftest isolates env/DB/data dirs); 6
+  duplicate skipif tshark probes collapsed to a module constant; 317 tests
+  throughout, nothing skipped. Timing ~36s serial → ~21–28s. Follow-up
+  flagged (NOT acted): tshark filter_packets spawns 2 subprocesses per term
+  (~30 spawns per parity test) — merging count+page passes would halve
+  parity cost but touches production pagination (needs contract verification).
+- **SMOKE HARDENING** (lesson from the wrong-tag incident):
+  `fix/release-smoke-version-gate` (a974b2f, squash-merged 86d5b81, branch →
+  `archive/fix/release-smoke-version-gate`): smoke config poll additionally
+  greps `"version":"${GITHUB_REF_NAME#v}"` → PASS now means the restarted
+  backend serves exactly this tag's code. NOTE: rides the NEXT release
+  (the pipeline executes the workflow from the tag's tree).
+
+**Process gotcha (shared working tree + background subagents = HEAD theft):**
+an agent branch switch caused (a) a commit landing on the wrong branch and
+(b) `git tag` tagging the wrong HEAD. Mitigation used: git plumbing for
+main-only operations; verify `git branch --show-current` before ANY
+commit/tag when agents are live.
+
+**Branch state:** main clean @ 86d5b81, synced with origin. Archives:
+`archive/feat/ga4-ci-env`, `archive/refactor/pytest-speed`,
+`archive/fix/release-smoke-version-gate`. Newest tag v1.13.1 (re-pointed to
+887f53b). Open background: v1.13.1 re-run watch.
+
+**Next (user actions):**
+1. Check the v1.13.1 re-run result (gh run list). When Deploy is green →
+   restart the app in the DirectAdmin panel.
+2. Verify: /api/config serves version 1.13.1 + ga4MeasurementId
+   <value redacted from repo> → browser DevTools Network: gtag/js request
+   with the ID → GA4 Reports → Realtime shows the visit.
+3. Manual /backend/.env edit on the server became UNNECESSARY (CI delivers
+   .env.ga4) — if the line was added manually anyway, harmless (same value,
+   CI fragment overrides).
+4. Open decisions: git-history ID redaction (rewrite vs accept); pytest
+   follow-up (tshark two-pass merge).
+
+---
+
 ## 2026-11-27 — EVENING (post-addendum): Kubernetes deployment manifests shipped (UNRELEASED); README deploy pointer + glossary v1.13.0 — git-reconstructed close
 
 > **Provenance note:** the closing conversation carried no work content

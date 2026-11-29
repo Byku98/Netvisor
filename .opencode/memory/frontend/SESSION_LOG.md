@@ -13,6 +13,56 @@ and never interpret a "disappeared feature" as lost work before checking
 `git branch --show-current`.
 ---
 
+## 2026-11-29 — EVENING (FE-relevant slice of a joint session): GA4 delivery mechanism CHANGED — CI secret, not panel env; v1.13.1 re-run IN FLIGHT at close
+
+No FE code shipped today — this entry records the FE-visible outcome of the
+user-directed GA4 debug + release session (full backend/ops story in the BE
+log, incl. the release-run incident and pytest xdist).
+
+**Done:**
+
+- **GA4 "no data yet" DIAGNOSED on prod:** /api/config served 1.13.0 +
+  `ga4MeasurementId:""` → the FE correctly did NOT load gtag.js (the
+  defensive layers in `src/lib/analytics.ts` working as designed — empty ID
+  means no tracking). Backend was live but the env var never reached it:
+  **DirectAdmin panel env vars do NOT reach the Passenger process on this
+  host** (user restarted TWICE; NETVISOR_GOOGLE_CLIENT_ID from the same
+  panel list IS served — it comes from the server-side /backend/.env).
+- **DELIVERY MECHANISM CHANGED to CI** (user decision: "put it in CI/CD via
+  GitHub secrets, invisible in repo/image"): repo secret GA4_MEASUREMENT_ID
+  → release.yml uploads a one-line /backend/.env.ga4 fragment → backend
+  env_file layering (".env", ".env.ga4"). FE contract UNCHANGED:
+  /api/config `ga4MeasurementId` → `initAnalytics()` loads gtag.js only on
+  a valid `G-[A-Z0-9]+` ID. Demo-only policy preserved — the ID exists only
+  in the GitHub secret + the server fragment, never in repo/artifacts/image.
+- **RELEASE v1.13.1** (changelog + APP_VERSION, 887f53b on main): first tag
+  run FAILED on a wrong-HEAD tag (tagged an agent branch with APP_VERSION
+  1.14.0 — the Docker version check caught it); tag re-pointed + force-
+  pushed → corrected re-run. ⚠️ **AT CLOSE the corrected v1.13.1 re-run was
+  IN FLIGHT** — result NOT seen; prod still served 1.13.0 + empty ga4.
+  User: "can't see shit. i have to fix it next time".
+- Smoke hardening: release smoke now also greps the config `version` against
+  the tag (rides the NEXT release) — a smoke PASS will then mean the
+  restarted backend serves exactly the tagged code.
+
+**Process gotcha (recorded in both logs):** shared working tree + background
+subagents = HEAD theft — a subagent branch switch caused (a) a commit
+landing on the wrong branch and (b) `git tag` tagging the wrong HEAD.
+Verify `git branch --show-current` before ANY commit/tag when agents are
+live.
+
+**Next (user steps to close GA4):**
+1. Check the v1.13.1 re-run result (gh run list). Deploy green → restart the
+   app in the DirectAdmin panel.
+2. Verify: /api/config serves 1.13.1 + non-empty ga4MeasurementId → DevTools
+   Network: gtag/js request with the ID → GA4 Reports → Realtime shows the
+   visit (GA4 property stays empty until this lands).
+3. Manual /backend/.env edit on the server UNNECESSARY (CI delivers
+   .env.ga4); if the user already added the line manually, harmless (same
+   value, CI fragment overrides).
+
+---
+
 ## 2026-11-27 — ADDENDUM (post-close): GA4 shipped v1.13.0 — PENDING user deploy + Realtime verification; feedback fixes already in v1.10.0
 
 **Done (continuation of the 2026-11-27 session):**

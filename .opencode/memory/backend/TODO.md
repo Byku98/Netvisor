@@ -25,7 +25,9 @@ Prioritized task list for NetVisor Backend.
 > (issue #7 closed) so this class of outage cannot recur; v1.13.0 GA4
 > shipped — pending user deploy+verify; EVENING 2026-11-27
 > (git-reconstructed close): K8s deployment manifests shipped (c3a5706,
-> UNRELEASED — rides the next tag)):**
+> UNRELEASED — rides the next tag); UPDATED 2026-11-29 — GA4 CI delivery
+> shipped v1.13.1 (re-run confirmation pending), smoke version gate added,
+> pytest suite parallelized (xdist) — K8s manifests RIDE v1.13.1):**
 > 1. ~~P1 — AI insights~~ — ✅ DONE 2026-11-17/18: MERGED to main
 >    (0ad26db) + RELEASED v1.2.6; issue #1 closed
 > 2. **P1 — Packet search** — ✅ DONE 2026-11-23: shipped v1.5.0
@@ -45,6 +47,12 @@ Prioritized task list for NetVisor Backend.
 >    `plans/2026-11-27-multi-pcap-upload-design.md`). Prod outage the
 >    same day RESOLVED (manual `alembic stamp` + `upgrade head` — story
 >    in the session log addendum)
+> 2e. ~~**P1 — GA4 CI delivery**~~ — ✅ DONE 2026-11-29: shipped v1.13.1
+>    (release re-run confirmation pending) — repo secret
+>    GA4_MEASUREMENT_ID → release.yml uploads /backend/.env.ga4 fragment →
+>    config.py env_file layering (".env", ".env.ga4"); smoke version gate
+>    added. Diagnosis: panel env vars do NOT reach the Passenger process on
+>    the prod host — /backend/.env is the real prod config surface.
 > 3. **P1 — Docker image release per release + full env parametrization**
 >    (see "Priority 1 — Container image release" below; supersedes the
 >    demoted P3 Docker/Helm section; image-per-release core SHIPPED in
@@ -55,7 +63,8 @@ Prioritized task list for NetVisor Backend.
 >    #3/#4 (blocked by #2)
 > 5. **P2 — Host classification remainder** — M1 hostname evidence +
 >    M2 vendor/confidence tooltips (S1+S2+ARP-phantom DONE, v1.4.0)
-> 6. **P2 — Tests**: pytest suite (314 on main, post-v1.13.0) + auth tests
+> 6. **P2 — Tests**: pytest suite (317 on main, post-v1.13.1; parallelized
+>    with pytest-xdist — ~36s → ~21–28s) + auth tests
 > 7. **P2 — Packet engine parity harness** + retransmissions filter
 > 8. **P3 — targets B/C, public demo**
 >
@@ -241,8 +250,8 @@ Scapy mode badge in the UI.
 - [x] **FIXED: `TopologyResponse.elements` typing** — now typed with `CytoscapeElements` (nodes/edges), no more raw dict ✅
 - [x] **FIXED: `/payload` off-by-one** — scapy 0-indexed vs tshark 1-indexed frame numbers; payload endpoint now returns the correct packet's bytes ✅
 - [ ] Add test framework — pytest is INSTALLED as a dev dependency (pyproject.toml
-  ✓). **308 tests on main (post-v1.11.0, 2026-11-27; was 258
-  post-v1.7.0, 182 post-v1.4.0,
+  ✓). **317 tests on main (post-v1.13.1, 2026-11-29; was 308
+  post-v1.11.0, 258 post-v1.7.0, 182 post-v1.4.0,
   102 at v1.2.4, 133 with insights before the merge)** (additions
   since: +425 lines test_pcap_store.py + multi-pcap/rename tests
   [308 on main post-v1.11.0],
@@ -258,6 +267,16 @@ Scapy mode badge in the UI.
   ⚠️ New fixture-dependent tests MUST use the shared
   `require_fixture_pcap()` helper in conftest (e061f21) — two release
   runs failed in CI before it existed.
+  NEW 2026-11-29 (`refactor/pytest-speed`, shipped v1.13.1): suite
+  PARALLELIZED — pytest-xdist>=3.6, addopts `-n auto --maxprocesses=4
+  --dist worksteal` in [tool.pytest.ini_options], serial escape hatch
+  `-n 0`; plain `pytest -q` in release gates picks it up; 317 tests
+  throughout, nothing skipped, zero fixture changes (per-worker conftest
+  isolates env/DB/data dirs); timing ~36s serial → ~21–28s. Follow-up
+  flagged (NOT acted): tshark filter_packets spawns 2 subprocesses per
+  term (~30 spawns per parity test) — merging count+page passes would
+  halve parity cost but touches production pagination (needs contract
+  verification).
 - [ ] Add auth tests — register, login, Google OAuth, JWT refresh
 - [ ] Add refresh token rotation endpoint (`POST /api/auth/refresh`)
 - [x] ~~CI/CD pipeline — GitHub Actions for lint (ruff), test, build~~ — SUPERSEDED
@@ -364,7 +383,13 @@ Scapy mode badge in the UI.
    with commented defaults + docs pointers (2cd9948, 2026-11-18); NEW
    2026-11-27: `NETVISOR_MAX_BUNDLE_BYTES` + `NETVISOR_PCAPSTORE_DIR`
    documented in compose + .env.example (df0ee15); the
-   full NETVISOR_* audit itself is NOT evidenced — next up
+   full NETVISOR_* audit itself is NOT evidenced — next up. NEW 2026-11-29
+   (env-audit implication, prod finding from the GA4 debug): **hosting-panel
+   env vars do NOT reach the Passenger process on the shared host** —
+   document /backend/.env as the prod config surface; CI now delivers prod
+   env fragments outside the panel (GA4 via /backend/.env.ga4 from repo
+   secret GA4_MEASUREMENT_ID, v1.13.1) — the same pattern is available for
+   any future prod-only env value.
 - [x] ~~**Helm chart / values.yaml**~~ — DROPPED 2026-11-15 (user decision
   during the brainstorm: deployment target is single-docker — Helm machinery
   earns nothing there; compose file is the delivery path; revisit only if a
@@ -649,7 +674,8 @@ User's server: `srv94329@h65` (SEOHost.pl shared, DirectAdmin, SSH available).
   NETVISOR_AUTO_MIGRATE=true), Service, Ingress + README 'Deploy with
   Kubernetes' section (Docker + K8s as the two first-class paths;
   top-of-page pointer 74baaee). ⚠️ NOT cluster-verified — no evidence
-  of an actual apply; UNRELEASED (v1.13.0 still the newest tag)
+  of an actual apply; **RODE v1.13.1** (2026-11-29 — released pending
+  the corrected tag re-run confirmation)
 - [ ] **Helm values config for in-house deployment** — a `values.yaml` covering:
   image tag/repository, env-var mapping for all `NETVISOR_*` settings,
   PVC sizing/mount for `data/`, ingress/host settings, resource limits;
