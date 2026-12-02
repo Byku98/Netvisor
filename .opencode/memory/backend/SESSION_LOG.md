@@ -135,9 +135,10 @@ Read this file at the start of every session for context.
   contract-level requirements, not implementation details — a
   deviation is a spec violation, not a bug.
 
-**Branch state:** main @ 26ae594 (spec commit; d515eb9 before it = the
-INFRA session-log commit), pushed, clean tree. Local checkout:
-`feat/capture-agent` (empty, == 26ae594, ready for Phase 1). NetVisor
+**Branch state:** main = 26ae594 (spec commit; d515eb9 before it = the
+INFRA session-log commit) + this session-log docs commit on top,
+synced with origin, clean tree. Local checkout:
+`feat/capture-agent` (empty, cut from 26ae594, ready for Phase 1). NetVisor
 LIVE on k3s at http://192.168.1.125:30081 (full server state in the
 INFRA entry below, same date). No new tags/releases this session
 (newest: v1.13.1).
