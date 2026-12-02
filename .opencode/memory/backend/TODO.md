@@ -67,10 +67,51 @@ Prioritized task list for NetVisor Backend.
 >    with pytest-xdist — ~36s → ~21–28s) + auth tests
 > 7. **P2 — Packet engine parity harness** + retransmissions filter
 > 8. **P3 — targets B/C, public demo**
+> 9. **NEXT SESSION — MAJOR new feature announced by the user** ("next
+>    feature will BLOW YOUR MIND" — their words): ask what it is, start
+>    fresh planning/branch
+> 10. **P3 — Deployment-infra cleanup backlog** (home k3s cluster —
+>    see the "Deployment infra" section below)
 >
 > ~~Item "P2 — Release remainders"~~ — CLOSED 2026-11-14 (pytest in
 > release gates, version via `/api/config`, rollback plan, README refresh
 > → per-release `/release` §2b).
+
+---
+
+## Deployment infra — home k3s cluster (192.168.1.125) — chain CLOSED 2026-12-02 ✅
+
+> Completes/supersedes the 2026-07-21 MCP-fix chain (July fixed the SSE
+> transport + Docker-socket access; the 2026-12-02 session found and
+> fixed 4 MORE root causes, added honest tool errors, and deployed
+> NetVisor itself). Full story: BE SESSION_LOG 2026-12-02.
+
+- [x] **MCP deployment server fully repaired** — missing kubectl in
+  the image (deploy/status/logs silently no-op'd), no RBAC (SA
+  `mcp-deployer` + ClusterRole + ClusterRoleBinding now), pre-existing
+  /sse crash-loop (one global McpServer vs concurrent transports →
+  exit 1 → restart every ~30s), ephemeral /opt/cicd (PVC `mcp-cicd`
+  1Gi now), and honest tool errors (deploy/status return isError +
+  kubectl stderr instead of "✅ success" on failure). Rebuilt image
+  pinned by digest sha256:3997741e4d23bced94edb28c73d504d77590ec9dd328a84e39e37d3a82af1b8e
+  (tag localhost:30500/mcp-deployment:fix2).
+- [x] **OpenCode ↔ deployment MCP bridge** — supergateway
+  Streamable-HTTP↔SSE on localhost:8931 (OpenCode speaks Streamable
+  HTTP, the server only legacy SSE); opencode.jsonc mcp "deployment" →
+  http://127.0.0.1:8931/mcp, bearer token moved out of the config into
+  the gateway command. ⚠️ Bridge must RUN for the MCP to work
+  (restart after reboot).
+- [x] **NetVisor deployed to the cluster — LIVE** —
+  http://192.168.1.125:30081 (namespace `netvisor`, Deployment 1/1,
+  NodePort 30081, PVCs netvisor-db 1Gi + netvisor-captures 5Gi, image
+  tbyczek/netvisor:latest = v1.13.1 at deploy time, imagePullPolicy
+  Always; old netvisor-frontend deployment deleted — user approved).
+  Upgrades = upload manifests + one MCP `deploy` call.
+- [ ] Cleanup backlog (optional, P3): rotate the MCP bearer token +
+  move it to an env var (currently plaintext in the supergateway
+  command); pin the NetVisor image tag instead of :latest for
+  reproducible upgrades; systemd/startup task for the supergateway
+  bridge on the Windows machine.
 
 ---
 

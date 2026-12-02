@@ -67,6 +67,11 @@ Prioritized task list for NetVisor Frontend. Work on `fix/`, `ux/`, `feat/` or
 >    (ex-"Show on Graph"), readability pass, packet-info formatting,
 >    sidebar/packet-detail appearance, drill-down states
 > 5. **P3 — Bigger/deferred**: packet decryption, graph export, responsive, vitest
+> 6. **NEXT SESSION — MAJOR new feature announced by the user** ("next
+>    feature will BLOW YOUR MIND" — their words): ask what it is, start
+>    fresh planning/branch. (2026-12-02 was an infra session, no FE
+>    code: NetVisor UI now also LIVE on the home k3s cluster at
+>    http://192.168.1.125:30081 — BE log has the full story.)
 
 ---
 

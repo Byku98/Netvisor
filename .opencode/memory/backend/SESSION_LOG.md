@@ -5,6 +5,127 @@ Read this file at the start of every session for context.
 
 ---
 
+## 2026-12-02 — INFRA SESSION: deployment MCP server FULLY REPAIRED (4 root causes) + OpenCode↔MCP transport bridge + NetVisor LIVE on the home k3s cluster
+
+No NetVisor code changed this session — pure ops/infra, but critical
+cross-session state: the deploy toolchain now works end-to-end AND the
+app itself runs on the cluster.
+
+**Done:**
+
+- **DEPLOYMENT MCP SERVER REPAIRED — 4 root causes found + fixed.**
+  Server context: k3s v1.33.3 single-node "minipc" at 192.168.1.125
+  (SSH works as minime@192.168.1.125, key ~/.ssh/id_deploy, user has
+  sudo); local docker registry localhost:30500 (NodePort); MCP server =
+  k8s deployment `mcp-deployment` in `mcp-system` (NodePort
+  3000→30000), image localhost:30500/mcp-deployment, source on the
+  server at /opt/cicd/mcp-deployment/src (dist/index.js, Express +
+  @modelcontextprotocol/sdk SSE transport, v2.0.0, MCP_TOKEN auth).
+  ALL fixes are IN the rebuilt image, pinned by digest
+  sha256:3997741e4d23bced94edb28c73d504d77590ec9dd328a84e39e37d3a82af1b8e
+  (tag localhost:30500/mcp-deployment:fix2):
+  1. **kubectl binary MISSING from the MCP image** → deploy/status/
+     logs tools silently no-op'd. Dockerfile now downloads kubectl
+     v1.33.3 from dl.k8s.io.
+  2. **Pod ran as `default` ServiceAccount, no RBAC** → created SA
+     `mcp-deployer` (mcp-system) + ClusterRole `mcp-deployer`
+     (namespaces get/list/create/update/patch; pods, pods/log,
+     services, secrets, configmaps, PVCs, events, endpoints CRUD;
+     apps/deployments+replicasets+statefulsets CRUD) + ClusterRole-
+     Binding. Deployment now sets serviceAccountName: mcp-deployer +
+     imagePullPolicy: Always.
+  3. **PRE-EXISTING crash-loop**: the /sse handler connected ONE
+     global McpServer to every new SSE transport → a second concurrent
+     connection threw "Already connected to a transport" → process
+     exit 1 → restart every ~30s. Patched: close previous transport
+     (last-connection-wins) + try/catch so connect errors never kill
+     the process.
+  4. **/opt/cicd inside the pod was EPHEMERAL** — every pod restart
+     wiped uploaded manifests. Added PVC `mcp-cicd` (1Gi, local-path)
+     mounted at /opt/cicd in the mcp-deployment deployment.
+  5. **Honest tool errors**: dist/index.js deploy tool now returns
+     isError with kubectl stderr when apply exits non-zero (it
+     reported "✅ success" on FAILURES — this silent failure masked
+     everything above); status tool got the same guard.
+  - Server-side backups: dist/index.js.pre-rbac-fix.bak,
+    dist/index.js.pre-sse-fix.bak, Dockerfile.bak,
+    03-deployment.yaml.bak, dist/index.js.bak (the July 2026 patch
+    backup).
+- **OPENCODE ↔ DEPLOYMENT MCP TRANSPORT BRIDGE**: OpenCode remote MCP
+  speaks Streamable HTTP (POSTs to the URL); the deployment server only
+  speaks legacy SSE (GET /sse + POST /messages) — NEITHER endpoint
+  works directly. Fix = local bridge on the Windows machine:
+  `supergateway --sse http://192.168.1.125:30000/sse
+  --outputTransport streamableHttp --port 8931 --oauth2Bearer <token>`.
+  Global config ~/.config/opencode/opencode.jsonc: mcp entry
+  "deployment" now points to http://127.0.0.1:8931/mcp (type remote);
+  the bearer token was REMOVED from the config (the gateway passes it)
+  — token is still plaintext in the gateway command; rotation
+  recommended later. ⚠️ The gateway MUST BE RUNNING for the deployment
+  MCP to work in OpenCode sessions — restart it after reboot with the
+  command above (token lives in the config backup / the user's
+  password store).
+- **NETVISOR DEPLOYED TO THE K3S CLUSTER — LIVE**:
+  - URL http://192.168.1.125:30081 (UI + API same origin; /health →
+    {"status":"ok"}, verified 200).
+  - Namespace `netvisor`: Deployment `netvisor` 1/1 Running, Service
+    NodePort 30081, PVCs netvisor-db (1Gi) + netvisor-captures (5Gi).
+  - Image `tbyczek/netvisor:latest` from Docker Hub (the
+    README-documented path; v1.13.1 at deploy time), imagePullPolicy:
+    Always. ⚠️ Pin a release tag for reproducible upgrades.
+  - Manifests: repo `deploy/kubernetes/*.yaml` uploaded via MCP
+    write_file to /opt/cicd/netvisor/k8s/ (00-namespace, 10-secret,
+    20-pvc, 30-deployment, 40-service). Deltas from the repo files:
+    FRESH JWT secret (openssl rand -hex 32, generated at upload, never
+    printed), NodePort service instead of ClusterIP (user chose "skip
+    Ingress"), imagePullPolicy Always; 50-ingress intentionally
+    skipped per user decision.
+  - DELETED: the old `netvisor-frontend` deployment + service (133
+    days old, was squatting NodePort 30080) — user approved, not
+    needed.
+  - Upgrade path from here: upload new manifests (or reuse) + ONE MCP
+    `deploy` call; rollback/logs/status tools all work now.
+
+**Gotchas:**
+
+- **The silent-failure deploy tool was the mother bug** — it reported
+  "✅ success" while every apply failed (missing kubectl, no RBAC,
+  ephemeral storage). Without the isError fix the other repairs would
+  have stayed invisible.
+- **Crash-loop shape to remember**: second concurrent SSE connection →
+  "Already connected to a transport" → exit 1 → restart every ~30s.
+  Pre-existing since the July 2026 MCP-fix era. Supergateway's
+  intermittent -32603 "MCP server process failed" errors were a
+  SYMPTOM of it — if they reappear, retry the call (server-side fix
+  is in; local bridge flakiness would be the next suspect).
+- OpenCode (Streamable HTTP) ↔ legacy-SSE server is a REAL protocol
+  mismatch — don't point OpenCode at /sse or /messages directly; keep
+  the supergateway bridge.
+- NodePort squatting: the 133-day-old `netvisor-frontend` service held
+  30080 — check for zombie deployments before allocating NodePorts.
+
+**Branch state:** main clean @ 5cb9af0 + this docs commit, synced with
+origin. No feature branches in flight; parked:
+`feat/packet-decryption`, `ux/isolate-to-quick-fill`. No tags/releases
+this session (newest: v1.13.1). The shared-hosting prod
+(netvisor.tomaszbyczek.pl) is UNCHANGED — this was the HOME CLUSTER
+deployment.
+
+**Next:**
+
+- **NEXT SESSION — MAJOR NEW FEATURE announced by the user ("next
+  feature will BLOW YOUR MIND" — their words): ask the user what it
+  is, then start fresh planning/branch.**
+- Optional cleanup backlog (P3): rotate the MCP bearer token + move it
+  to an env var (currently plaintext in the supergateway command); pin
+  the NetVisor image tag instead of :latest for reproducible upgrades;
+  systemd/startup task for the supergateway bridge on the Windows
+  machine (it must run after every reboot).
+- NetVisor cluster upgrades: upload new manifests (or reuse) + one MCP
+  `deploy` call — deploy/rollback/logs/status all work.
+
+---
+
 ## 2026-11-29 — ADDENDUM (post-close): v1.13.1 re-run ALL GREEN + prod VERIFIED LIVE
 
 - Corrected v1.13.1 re-run (46302283166): **all 6 jobs ✅** — incl. Docker

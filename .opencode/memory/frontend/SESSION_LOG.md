@@ -13,6 +13,55 @@ and never interpret a "disappeared feature" as lost work before checking
 `git branch --show-current`.
 ---
 
+## 2026-12-02 — INFRA SESSION (no FE code): NetVisor UI LIVE on the home k3s cluster; deployment MCP toolchain repaired; MAJOR feature announced for next session
+
+No frontend code this session — pure ops/infra (full story in the BE
+log). FE-relevant outcomes recorded here because the next session
+starts a MAJOR new feature.
+
+**Done:**
+
+- **NetVisor UI is LIVE on the home k3s cluster** —
+  http://192.168.1.125:30081 (UI + API same origin; /health verified
+  200). Served by the all-in-one image `tbyczek/netvisor:latest`
+  (v1.13.1 at deploy time, imagePullPolicy Always) in namespace
+  `netvisor` (Deployment 1/1 Running, Service NodePort 30081, PVCs
+  netvisor-db 1Gi + netvisor-captures 5Gi). Manifests = repo
+  deploy/kubernetes/*.yaml uploaded via the MCP server to
+  /opt/cicd/netvisor/k8s/; NodePort instead of ClusterIP and
+  50-ingress skipped per user decision. The 133-day-old
+  `netvisor-frontend` deployment/service (squatting NodePort 30080)
+  was DELETED with user approval.
+- **Deployment MCP server fully repaired (4 root causes: missing
+  kubectl, no RBAC, /sse crash-loop, ephemeral /opt/cicd) + an OpenCode
+  transport bridge** (supergateway Streamable-HTTP↔SSE on
+  localhost:8931, wired into opencode.jsonc as mcp "deployment") —
+  future frontend deploys to the cluster are now ONE MCP `deploy`
+  call; rollback/logs/status tools all work. Image pinned by digest
+  sha256:3997741e... (tag :fix2).
+
+**Gotchas:**
+
+- None FE-side. Cross-session notes (BE log): the gateway bridge must
+  be RUNNING for the deployment MCP to work in OpenCode (restart it
+  after reboot); :latest is what's deployed — pin a release tag for
+  reproducible upgrades.
+
+**Branch state:** main clean + this docs commit, synced with origin.
+No FE branches in flight; parked: `feat/packet-decryption`,
+`ux/isolate-to-quick-fill`.
+
+**Next:**
+
+- **NEXT SESSION — MAJOR NEW FEATURE (user-announced, "next feature
+  will BLOW YOUR MIND" — their words): ask the user what it is, then
+  start fresh planning/branch per the branch conventions (feat/ ...).**
+- Backlog unchanged: UX polish bundle (design/readability pass,
+  packet-info formatting, sidebar/packet-detail appearance,
+  drill-down states).
+
+---
+
 ## 2026-11-29 — ADDENDUM (post-close): v1.13.1 re-run ALL GREEN — prod serves the GA4 ID, tracking LIVE
 
 - Corrected v1.13.1 re-run all 6 jobs ✅; orchestrator curl verified
