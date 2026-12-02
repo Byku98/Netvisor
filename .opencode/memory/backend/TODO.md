@@ -27,7 +27,10 @@ Prioritized task list for NetVisor Backend.
 > (git-reconstructed close): K8s deployment manifests shipped (c3a5706,
 > UNRELEASED — rides the next tag); UPDATED 2026-11-29 — GA4 CI delivery
 > shipped v1.13.1 (re-run confirmation pending), smoke version gate added,
-> pytest suite parallelized (xdist) — K8s manifests RIDE v1.13.1):**
+> pytest suite parallelized (xdist) — K8s manifests RIDE v1.13.1;
+> UPDATED 2026-12-02 — LIVE CAPTURE AGENTS designed (5 grilling rounds,
+> 22 decisions, spec FROZEN on main @ 26ae594) + `feat/capture-agent`
+> cut — the flagship work order until all three capture branches ship):**
 > 1. ~~P1 — AI insights~~ — ✅ DONE 2026-11-17/18: MERGED to main
 >    (0ad26db) + RELEASED v1.2.6; issue #1 closed
 > 2. **P1 — Packet search** — ✅ DONE 2026-11-23: shipped v1.5.0
@@ -67,9 +70,19 @@ Prioritized task list for NetVisor Backend.
 >    with pytest-xdist — ~36s → ~21–28s) + auth tests
 > 7. **P2 — Packet engine parity harness** + retransmissions filter
 > 8. **P3 — targets B/C, public demo**
-> 9. **NEXT SESSION — MAJOR new feature announced by the user** ("next
->    feature will BLOW YOUR MIND" — their words): ask what it is, start
->    fresh planning/branch
+> 9. **P1 — LIVE CAPTURE AGENTS** (NEW 2026-12-02 — this is the
+>    announced "MAJOR new feature"; design APPROVED AND FROZEN: 5
+>    grilling rounds, 22 settled decisions, user confirmed "perfect";
+>    canonical spec = `.opencode/memory/backend/plans/2026-12-02-live-capture-design.md`
+>    [main @ 26ae594] — implementation must NOT re-litigate settled
+>    decisions). Branch order: **P1 `feat/capture-agent`** (branch cut
+>    from main @ 26ae594, checked out locally, EMPTY — start here;
+>    first deliverable: wire-protocol contract doc + agent skeleton
+>    with mTLS + signed-mission verification; then capture/chunking;
+>    then watchdog/killswitch/allowlist) → P2
+>    `feat/capture-mission-service` → P3 `feat/capture-live-ui` (FE).
+>    Full checklist in the "Priority 1 — LIVE CAPTURE AGENTS" section
+>    below
 > 10. **P3 — Deployment-infra cleanup backlog** (home k3s cluster —
 >    see the "Deployment infra" section below)
 >
@@ -112,6 +125,94 @@ Prioritized task list for NetVisor Backend.
   command); pin the NetVisor image tag instead of :latest for
   reproducible upgrades; systemd/startup task for the supergateway
   bridge on the Windows machine.
+
+---
+
+## Priority 1 — LIVE CAPTURE AGENTS (NEW 2026-12-02 — the user-announced "MAJOR feature")
+
+> **DESIGN APPROVED AND FROZEN** — 5 grilling rounds, 22 settled
+> decisions, user confirmed "perfect". Canonical spec (single source of
+> truth, committed to main @ 26ae594; commit `26ae594`):
+> `.opencode/memory/backend/plans/2026-12-02-live-capture-design.md` —
+> READ IT BEFORE IMPLEMENTING; implementation must NOT re-litigate
+> settled decisions. Concept: NetVisor triggers packet capture on
+> remote servers from the UI (k8s microservices platforms incl.
+> HIGH-RISK MILITARY systems); pcaps NEVER leave the environment;
+> passive-only invariant (no agent code path generates traffic beyond
+> the capture + its NV connection); agents Ansible-deployed on
+> VMs/bare-metal hosts (NOT a DaemonSet); NV dials agents (sole
+> initiator); security package all 7 (mTLS both ways / signed missions
+> / keepalive watchdog — 3 missed pings → orphan / agent-side hard
+> caps / allowlist enforcement / killswitch / dual audit NV-log +
+> host-syslog). Missions = claims (mandatory reason, user auto-filled
+> from JWT, STRICT per-user ownership, NO admin role). Live preview:
+> chunk deltas → incremental topology → SSE → ONE merged growing
+> graph; completion → standard pcap session (existing pipeline +
+> pcapstore, extra metadata). Out of scope v1: active probing,
+> pod-netns capture, four-eyes approval (config flag later), arbitrary
+> network targets, agent auto-update.
+> Next-session ops check: supergateway bridge (127.0.0.1:8931) must be
+> running before using the `deployment` MCP server.
+
+### Branch 1 of 3 — `feat/capture-agent` (P1; branch CUT + CHECKED OUT, zero commits)
+
+- [ ] **Wire-protocol contract doc** — message schemas + framing;
+  defined in THIS branch, shared with the backend (the api-contract
+  knowledge update lands with branch 2)
+- [ ] **Agent skeleton** — NEW top-level `netvisor-agent/` Go module;
+  static single binary (no tcpdump dependency; AF_PACKET/libpcap);
+  mTLS client+server; signed-mission verification (id+filter+window+
+  limits); dedicated system user, CAP_NET_RAW + CAP_NET_ADMIN only;
+  listen port bound to the management interface
+- [ ] **Capture + chunking** — chunks default 5 s (`capture_chunk_seconds`)
+  / 5 MB cap, whichever first; compressed pcapng.gz on the wire; NO
+  pcaps at rest on hosts; rolling buffer 2 MB; 4 retries per chunk;
+  ack-then-delete; overflow drops oldest + audit event
+- [ ] **Hardening** — keepalive watchdog (3 missed pings → stop
+  capture, retain buffer, mission orphaned); agent-side hard caps
+  (duration/bytes/max concurrent 2); allowlist enforcement (refuses
+  filters touching non-approved ports/interfaces; Ansible-pushed
+  manifest); killswitch (systemctl stop / panic file / UI stop); dual
+  audit → target host syslog/journald
+- [ ] **Capability sheet** (passive only) — interfaces/IPs/MTU from
+  /sys/class/net + listening ports from ss//proc/net; host interfaces
+  only (no pod-netns in v1)
+- [ ] **systemd unit + example Ansible role/task snippets**
+- **Definition of done (from the spec):** agent runs on a Linux VM,
+  registers with NV over mTLS, executes a signed mission, streams
+  gzipped chunks, dies cleanly on watchdog loss, refuses non-allowlisted
+  filters — no NV-side changes required to demo against a test harness.
+
+### Branch 2 of 3 — `feat/capture-mission-service` (P2, backend)
+
+- [ ] Agent registry (cert CN = host identity; capability sheets;
+  live/offline status) + CSR endpoint (per-host client certs from the
+  platform CA; CA via `capture_ca_cert` config var, AUTO-GENERATED
+  when absent; agent private keys never leave the host)
+- [ ] Mission API (create/list/stop + per-deployment limits); missions
+  = claims (no pre-booking); mandatory reason; user auto-filled from
+  JWT; STRICT per-user ownership (NO admin role); per-host stop; STOP
+  ALL = own missions; state machine (running → completed / stopped /
+  orphaned / failed)
+- [ ] Signed mission issuance (NV signs mission id, agent, filter,
+  window, limits)
+- [ ] Chunk ingest + ack-then-delete protocol; incremental parsing →
+  topology deltas (existing tshark/scapy engine); SSE live stream per
+  mission; session finalization into the existing pipeline (pcapstore,
+  same schema, extra metadata: mission/reason/owner/hosts); append-only
+  audit table (who/when/hosts/filters/reason/mission id)
+- [ ] Config vars: `capture_chunk_seconds`=5,
+  `capture_max_mission_duration`=15m, `capture_max_mission_bytes`=100MB,
+  `capture_retention_days`=0 (infinite),
+  `capture_max_concurrent_per_agent`=2
+- [ ] Update `.opencode/knowledge/contract/api-contract.md` + schemas
+  (`netvisor-backend/src/schemas/topology.py` ↔ FE types stay in sync)
+
+### Branch 3 of 3 — `feat/capture-live-ui` (P3, frontend — see FE TODO)
+
+- [ ] Capture page, missions list (own only), big STOP ALL + per-host
+  stop, live merged growing graph over SSE, orphaned/failed states
+  (full checklist in the FE TODO)
 
 ---
 

@@ -67,11 +67,55 @@ Prioritized task list for NetVisor Frontend. Work on `fix/`, `ux/`, `feat/` or
 >    (ex-"Show on Graph"), readability pass, packet-info formatting,
 >    sidebar/packet-detail appearance, drill-down states
 > 5. **P3 — Bigger/deferred**: packet decryption, graph export, responsive, vitest
-> 6. **NEXT SESSION — MAJOR new feature announced by the user** ("next
->    feature will BLOW YOUR MIND" — their words): ask what it is, start
->    fresh planning/branch. (2026-12-02 was an infra session, no FE
->    code: NetVisor UI now also LIVE on the home k3s cluster at
+> 6. ~~NEXT SESSION — MAJOR new feature announced by the user~~ —
+>    RESOLVED 2026-12-02: **LIVE CAPTURE AGENTS** (design grilled +
+>    specced, APPROVED AND FROZEN — user confirmed "perfect"; canonical
+>    spec `.opencode/memory/backend/plans/2026-12-02-live-capture-design.md`,
+>    main @ 26ae594). **FE branch planned: `feat/capture-live-ui`
+>    (P3)** — Capture page (hosts → interfaces/ports click-path,
+>    optional src/dst IP, capture-everything toggle, mandatory reason
+>    field with the user auto-filled from JWT, duration dropdown),
+>    missions list (own missions only), big STOP ALL + per-host stop,
+>    live merged growing graph over SSE, orphaned/failed states.
+>    **NOTHING to do until the backend contract lands** — order:
+>    P1 `feat/capture-agent` (Go agent; the wire-protocol contract doc
+>    lives there) → P2 `feat/capture-mission-service` (mission API +
+>    SSE) → then P3 FE. Full checklist in the "Live Capture UI"
+>    section below. (2026-12-02 ALSO had the INFRA session, no FE
+>    code: NetVisor UI now LIVE on the home k3s cluster at
 >    http://192.168.1.125:30081 — BE log has the full story.)
+
+---
+
+## Priority 3 — Live Capture UI (`feat/capture-live-ui`) — PLANNED 2026-12-02, BLOCKED on the backend contract
+
+> The FE slice of LIVE CAPTURE AGENTS (the 2026-12-02 specced "MAJOR
+> feature" — design APPROVED AND FROZEN; canonical spec, single source
+> of truth: `.opencode/memory/backend/plans/2026-12-02-live-capture-design.md`,
+> main @ 26ae594; the full 22-decision story in the BE session log,
+> same date). Branch order: P1 `feat/capture-agent` (Go agent; the
+> wire-protocol contract doc lives THERE) → P2
+> `feat/capture-mission-service` (mission API + SSE live stream +
+> api-contract update) → P3 this branch. **Start here ONLY after the
+> P2 API contract lands.** User story (from the spec): everything
+> click-driven, nothing typed except the mandatory reason.
+
+- [ ] **Capture page** — every host with a connected capture agent →
+  per host, agent-reported interfaces + listening ports as click
+  targets; optional src/dst IP constraints; "capture everything"
+  toggle (= empty BPF); MANDATORY reason field (typed by the user;
+  username auto-filled from JWT, never typed); duration dropdown
+  (capped by per-deployment limits — spec default 15 min)
+- [ ] **Missions list** — the user's OWN missions only (strict
+  per-user ownership, NO admin role); states incl. running / completed
+  / stopped / orphaned / failed surfaced explicitly
+- [ ] **Stop controls** — big STOP ALL (= own missions) + per-host
+  stop
+- [ ] **Live mission view** — ONE merged, growing topology graph
+  across all selected hosts, fed by chunk-delta topology updates over
+  SSE; at completion the mission becomes a standard NetVisor session
+  (open it with the normal session UI)
+- [ ] i18n EN/PL throughout (project convention)
 
 ---
 

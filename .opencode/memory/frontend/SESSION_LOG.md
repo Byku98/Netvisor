@@ -13,6 +13,53 @@ and never interpret a "disappeared feature" as lost work before checking
 `git branch --show-current`.
 ---
 
+## 2026-12-02 — LIVE CAPTURE AGENTS specced (entry 2 of 2 for the date, after the INFRA session): FE branch PLANNED (`feat/capture-live-ui`, P3) — nothing to implement yet
+
+No FE code this session — design-only continuation of the day. The
+user-announced "MAJOR new feature" got grilled + specced; the full
+22-decision story lives in the BE log (same date).
+
+**Done:**
+
+- **The feature = LIVE CAPTURE AGENTS**: trigger packet capture on
+  remote servers from the UI (use case: k8s microservices platforms
+  incl. HIGH-RISK MILITARY systems; pcaps NEVER leave the environment;
+  NetVisor runs inside the target cluster; agents are Ansible-deployed
+  Go binaries on hosts; NV dials agents). 5 grilling rounds, 22
+  settled decisions, design APPROVED AND FROZEN (user confirmed
+  "perfect"). Canonical spec — single source of truth, committed to
+  main @ 26ae594:
+  `.opencode/memory/backend/plans/2026-12-02-live-capture-design.md`.
+- **FE part = branch 3 of 3: `feat/capture-live-ui` (P3)** — Capture
+  page (hosts → interfaces/ports click-path, src/dst IP optional,
+  "capture everything" toggle, MANDATORY reason field — user auto-
+  filled from JWT, duration dropdown), missions list (own missions
+  only), big STOP ALL + per-host stop, live mission view with ONE
+  merged growing graph over SSE, orphaned/failed states surfaced.
+
+**Gotchas:**
+
+- **BLOCKED until the backend contract lands** — branch order:
+  P1 `feat/capture-agent` (Go agent; the wire-protocol contract doc
+  lives THERE) → P2 `feat/capture-mission-service` (mission API +
+  SSE live stream + api-contract update). Do NOT start the FE before
+  the wire protocol + API contract exist.
+- The spec is FROZEN — implement it as written; do not re-litigate
+  settled decisions.
+
+**Branch state:** main @ 26ae594 (+ this docs commit), synced with
+origin, clean. `feat/capture-agent` (backend branch, empty, ready for
+Phase 1) is checked out locally. No FE branches in flight; parked:
+`feat/packet-decryption`, `ux/isolate-to-quick-fill`.
+
+**Next:**
+
+- Wait for the P2 backend contract (mission API + SSE + wire-protocol
+  doc) → then implement `feat/capture-live-ui` per the spec section
+  (also copied into the FE TODO).
+
+---
+
 ## 2026-12-02 — INFRA SESSION (no FE code): NetVisor UI LIVE on the home k3s cluster; deployment MCP toolchain repaired; MAJOR feature announced for next session
 
 No frontend code this session — pure ops/infra (full story in the BE

@@ -5,6 +5,156 @@ Read this file at the start of every session for context.
 
 ---
 
+## 2026-12-02 — LIVE CAPTURE AGENTS (entry 2 of 2 for the date — AFTER the INFRA session below): feature grilled + specced, design FROZEN, spec on main (26ae594), `feat/capture-agent` cut — implementation starts next session
+
+**Done:**
+
+- **THE announced "MAJOR new feature" is LIVE CAPTURE AGENTS.**
+  Concept (user's words/idea): instead of only reading uploaded PCAPs,
+  NetVisor can TRIGGER packet capture on remote servers from the UI.
+  Use case: deploying microservices platforms — including HIGH-RISK
+  MILITARY systems — in k8s. Pcaps must NEVER leave the environment
+  (UI traffic is already exposed there — Prometheus, Loki, Longhorn
+  etc. — no issue). Platforms are deployed via Ansible; NetVisor
+  deploys INSIDE the target cluster (exactly like the 2026-12-02 k3s
+  deploy — see the INFRA entry below, same date).
+- **GRILLED + FULLY SPECCED: 5 rounds, 22 settled decisions.** The
+  complete spec is committed to main:
+  `.opencode/memory/backend/plans/2026-12-02-live-capture-design.md`
+  (commit 26ae594, pushed). **READ THAT FILE — it is the contract.**
+  The design is APPROVED AND FROZEN (user confirmed "perfect") —
+  implementation must NOT re-litigate settled decisions; the spec file
+  is the single source of truth. Key decisions (summary; full rationale
+  in the spec):
+  - **Remote capture (tcpdump-like, triggered from UI), NOT active
+    probing.** Passive-only invariant baked into the agent design: NO
+    code path generates traffic other than the capture itself + its NV
+    connection (only NV probes/pings/triggers). The literal answer to
+    "does this tool scan my network?" is *no*.
+  - **Topology:** NetVisor inside the cluster (own namespace); agents
+    on VMs/bare-metal hosts — Ansible-deployed systemd static Go
+    binary, NEW top-level dir `netvisor-agent/`. NOT a k8s DaemonSet.
+    Agent runs as a dedicated system user with CAP_NET_RAW +
+    CAP_NET_ADMIN only; inbound port bound to the management
+    interface; host firewall allows the NV IP only.
+  - **NV DIALS AGENTS** (NV is the sole initiator); agents are dumb
+    listeners (no self-start, no autonomous behavior). The one inbound
+    agent port = one line in the customer's pre-approved ports list
+    (customer approves the port list per project before deployment —
+    fits the existing Ansible/contract flow).
+  - **mTLS both directions**; per-host client certs from the platform
+    CA; CA via new config var (`capture_ca_cert` + key),
+    AUTO-GENERATED when not provided; agent private keys never leave
+    the host (CSR flow; cert CN = host identity).
+  - **Security package — ALL SEVEN:** (1) mTLS both ways; (2) SIGNED
+    missions — the agent verifies NV's signature over
+    id+filter+window+limits before executing; (3) keepalive watchdog —
+    3 missed pings → stop capture, retain buffer, mission orphaned;
+    (4) agent-side hard caps (duration/bytes/max concurrent 2); (5)
+    allowlist enforcement — the agent refuses filters touching
+    non-approved ports/interfaces (Ansible-pushed manifest); (6)
+    killswitch (systemctl stop / panic file / UI stop); (7) dual audit
+    — NV append-only log + the agent writes the target host's
+    syslog/journald.
+  - **Mission = the claim** (no pre-booking entity). Mandatory reason
+    typed by the user; user AUTO-FILLED from the JWT (never typed);
+    hosts/filters/timestamps recorded. STRICT per-user ownership (NO
+    admin role) — users see/control only their own missions; STOP ALL
+    = own missions; per-host stop exists. Accepted consequence: a user
+    going offline leaves the duration cap as the only backstop.
+  - **Concurrency:** up to N parallel captures per agent (default 2,
+    configurable), each with its own filter/stream/buffer share. One
+    mission spans N hosts; per-host BPF auto-composed from clicked
+    interfaces + approved ports (+ optional src/dst IP); "capture
+    everything" = empty BPF.
+  - **Streaming:** chunks default 5 s (per-deployment config var) with
+    a 5 MB size cap — whichever first; compressed pcapng.gz on the
+    wire; NO pcaps at rest on hosts; agent rolling buffer default
+    2 MB, 4 retries per chunk, ack-then-delete; overflow drops oldest
+    + audit event (buffer covers only the reconnect window — the
+    watchdog stops capture after ~15 s of lost NV anyway).
+  - **Limits (per-deployment config):** max mission duration 15 min,
+    max mission size 100 MB bundled pcap, retention INFINITE by
+    default (configurable).
+  - **Live preview:** chunk deltas parsed by the existing engine →
+    incremental topology → SSE push → ONE merged growing graph across
+    all hosts; at completion → a standard pcap session (existing
+    pipeline, pcapstore, extra metadata: mission/reason/owner/hosts).
+  - **Capture level:** host interfaces only (no pod-netns capture in
+    v1). Capability sheet = interfaces/IPs/MTU from /sys/class/net +
+    listening ports from ss//proc/net (passive only).
+  - **Out of scope v1:** active probing, pod-netns capture, four-eyes
+    approval (design allows a config flag later), arbitrary network
+    targets, agent auto-update (Ansible re-deploys instead).
+- **Branch plan (spelled out in the spec) — three branches:**
+  1. **P1 = `feat/capture-agent`** — ✅ BRANCH ALREADY CREATED AND
+     CHECKED OUT LOCALLY (cut from main @ 26ae594, ZERO commits yet).
+     Scope: new `netvisor-agent/` Go module — static single binary (no
+     tcpdump dependency; AF_PACKET/libpcap), chunking, buffer/retry,
+     mTLS client+server, mission signature verification, allowlist,
+     watchdog, killswitch panic file, capability sheet, audit→syslog,
+     systemd unit + example Ansible role/task snippets, and the
+     **WIRE-PROTOCOL CONTRACT DOC** (message schemas/framing — defined
+     in THIS branch, shared with the backend; an open item is allowed
+     to be settled there). **Spec's definition of done:** agent runs
+     on a Linux VM, registers with NV over mTLS, executes a signed
+     mission, streams gzipped chunks, dies cleanly on watchdog loss,
+     refuses non-allowlisted filters — no NV-side changes required to
+     demo against a test harness.
+  2. **P2 = `feat/capture-mission-service`** — backend: agent registry
+     + CSR endpoint, mission API (create/list/stop + per-deployment
+     limits), signed mission issuance, chunk ingest + ack protocol,
+     incremental parsing → topology deltas, SSE live stream, session
+     finalization into the existing pipeline, audit table, all
+     `capture_*` config vars (`capture_chunk_seconds`=5,
+     `capture_max_mission_duration`=15m,
+     `capture_max_mission_bytes`=100MB, `capture_retention_days`=0 =
+     infinite, `capture_max_concurrent_per_agent`=2), CA auto-generate
+     logic. Update the api-contract knowledge file + schemas.
+  3. **P3 = `feat/capture-live-ui`** — frontend: Capture page (hosts →
+     interfaces/ports click-path, src/dst IP optional,
+     capture-everything toggle, mandatory reason, duration dropdown),
+     missions list (own only), big STOP ALL + per-host stop, live
+     merged growing graph over SSE, orphaned/failed states surfaced.
+     (FE copy of this plan is in the FE log + FE TODO.)
+  Branch conventions: squash-merge to main; NEVER delete merged
+  branches; rename the local branch to `archive/feat/<name>` when done.
+
+**Gotchas:**
+
+- **The spec is FROZEN** — do not reopen settled design questions while
+  implementing; any change request goes back through the user first.
+- **supergateway bridge** (127.0.0.1:8931) was still running at session
+  end, but a fresh session MUST verify it is up BEFORE relying on the
+  `deployment` MCP server (MCP servers connect at session start).
+  Restart if needed: `supergateway --sse
+  http://192.168.1.125:30000/sse --outputTransport streamableHttp
+  --port 8931 --oauth2Bearer <token>`.
+- Security posture IS the product here (military-grade enclave): the
+  passive-only invariant and "pcaps never leave the environment" are
+  contract-level requirements, not implementation details — a
+  deviation is a spec violation, not a bug.
+
+**Branch state:** main @ 26ae594 (spec commit; d515eb9 before it = the
+INFRA session-log commit), pushed, clean tree. Local checkout:
+`feat/capture-agent` (empty, == 26ae594, ready for Phase 1). NetVisor
+LIVE on k3s at http://192.168.1.125:30081 (full server state in the
+INFRA entry below, same date). No new tags/releases this session
+(newest: v1.13.1).
+
+**Next:**
+
+- **Implement `feat/capture-agent` per the spec** — first deliverable:
+  the wire-protocol contract doc + agent skeleton with mTLS +
+  signed-mission verification; then capture/chunking; then
+  watchdog/killswitch/allowlist. Definition of done above.
+- Then P2 `feat/capture-mission-service`, then P3
+  `feat/capture-live-ui`.
+- If cluster/MCP deployment tools are needed: verify the supergateway
+  bridge first (command above).
+
+---
+
 ## 2026-12-02 — INFRA SESSION: deployment MCP server FULLY REPAIRED (4 root causes) + OpenCode↔MCP transport bridge + NetVisor LIVE on the home k3s cluster
 
 No NetVisor code changed this session — pure ops/infra, but critical
