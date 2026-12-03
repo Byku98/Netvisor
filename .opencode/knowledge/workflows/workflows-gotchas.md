@@ -5,6 +5,15 @@
 - Squash-merge to main; NEVER delete merged branches (local or remote)
 - Finished work: rename local branch to `archive/<category>/<name>`; remotes untouched
 - Commit style: conventional (feat/fix/chore/docs/refactor)
+- Pre-merge code-review gate (mandatory, since 2026-12-03): NO squash-merge to
+  main without running the `code-review` skill (mattpolloc: Standards + Spec
+  in parallel) on the branch diff vs its merge-base. The reviewer is
+  PER-PROJECT (the `reviewer` subagent); the skill is the shared methodology —
+  never a global cross-project reviewer agent. NetVisor extra gates checked in
+  the same pass: API contract sync (backend/src/schemas/topology.py vs
+  frontend/src/types/), no test data staged (data/, *.pcapng, cookies), branch
+  prefix matches change type. Findings are addressed or explicitly waived by
+  the user before merge. Docs-only commits are exempt.
 
 ## Prod deploy (netvisor.tomaszbyczek.pl — SEOHost shared hosting)
 1. Frontend: `MSYS_NO_PATHCONV=1 VITE_API_URL=/backend/api npx vite build`
