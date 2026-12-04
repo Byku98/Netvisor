@@ -4,9 +4,7 @@
 
 Each diagram below is rendered from the Mermaid source in
 [`docs/viz/diagrams.json`](diagrams.json) — the single source of truth.
-This page is the **static** view (visible directly on GitHub); the
-**interactive** version of the same diagrams lives on
-[GitHub Pages](https://byku98.github.io/Netvisor/docs/viz/diagrams.html).
+Edit the JSON, then regenerate with `docs/viz/build_svgs.py`.
 
 **Legend:**
 
@@ -398,5 +396,5 @@ flowchart TB
 
 ---
 
-*Regenerate: SVGs via `docs/viz/build_svgs.py` (mermaid-cli), interactive HTML via
-`docs/viz/build_html.py`. Both read `diagrams.json` — never edit the outputs directly.*
+*Regenerate the SVGs with `docs/viz/build_svgs.py` — it reads `diagrams.json`,
+so never edit the SVGs directly.*

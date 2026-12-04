@@ -6,7 +6,7 @@ Upload a PCAP capture file (or many at once) and get an interactive graph of net
 
 **Try the live demo: https://netvisor.tomaszbyczek.pl** — anonymous use works without an account (full graph, filters, packet drill-down); the AI assistant requires signing in.
 
-**📊 Architecture & flow diagrams:** [rendered on GitHub](docs/viz/DIAGRAMS.md) · [interactive version](https://byku98.github.io/Netvisor/docs/viz/diagrams.html)
+**📊 Architecture & flow diagrams:** [rendered on GitHub](docs/viz/DIAGRAMS.md)
 
 **🚀 Deploy it yourself in minutes:**
 - **Docker / Docker Compose** (recommended) → [Deploy with Docker](#deploy-with-docker)
@@ -358,10 +358,9 @@ Architecture and flow diagrams (scope, system architecture, upload/dedup,
 filtering, AI round-trip, auth, release pipeline, capture agent, live capture):
 
 - **On GitHub (static, rendered):** [docs/viz/DIAGRAMS.md](docs/viz/DIAGRAMS.md)
-- **Interactive version:** [GitHub Pages](https://byku98.github.io/Netvisor/docs/viz/diagrams.html)
 
-Both are generated from `docs/viz/diagrams.json` — the single source of truth
-(edit the JSON, then run `docs/viz/build_svgs.py` and `docs/viz/build_html.py`).
+All diagrams are generated from `docs/viz/diagrams.json` — the single source of
+truth (edit the JSON, then run `docs/viz/build_svgs.py`).
 
 ---
 
