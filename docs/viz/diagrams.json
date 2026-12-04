@@ -1,0 +1,78 @@
+{
+  "title": "NetVisor — architecture & flows",
+  "subtitle": "grounded in .opencode/knowledge + memory TODOs · 2026-12-03",
+  "legend": [
+    {
+      "label": "implemented",
+      "cls": "impl"
+    },
+    {
+      "label": "designed / planned",
+      "cls": "planned"
+    },
+    {
+      "label": "deferred / out of scope",
+      "cls": "future"
+    },
+    {
+      "label": "external service",
+      "cls": "ext"
+    }
+  ],
+  "diagrams": [
+    {
+      "title": "Scope & implementation",
+      "code": "flowchart TB\n  classDef impl fill:#e9f7ef,stroke:#2f9e5f,color:#14532d\n  classDef planned fill:#e8f0fc,stroke:#4a7fd4,color:#1e3a8a\n  classDef future fill:#fdf5e0,stroke:#c99a35,color:#854d0e,stroke-dasharray:5 4\n\n  subgraph S1[\"Capture intake\"]\n    direction LR\n    UP[\"PCAP upload<br/>multi-file · dedup · rename\"]\n    CAP[\"Live capture agents\"]\n  end\n  subgraph S2[\"Analysis\"]\n    direction LR\n    TOP[\"Topology graph\"]\n    PKT[\"Packet table<br/>search · drill-down · streams\"]\n    FIL[\"Filter stack<br/>scope · IP · port · protocols · flags · time\"]\n  end\n  subgraph S3[\"AI layer\"]\n    direction LR\n    AIC[\"Chat · insights · apply-to-filters\"]\n    AIA[\"Analyze node/stream<br/>explain-packet\"]\n  end\n  subgraph S4[\"Platform\"]\n    direction LR\n    AUTH[\"Auth — cookie · Google OAuth\"]\n    REL[\"Release pipeline · Docker · K8s\"]\n    EDB[\"External database\"]\n  end\n\n  UP --> TOP\n  UP --> PKT\n  PKT --> FIL\n  TOP --> AIC\n\n  class UP,TOP,PKT,FIL,AIC,AUTH,REL impl\n  class CAP,AIA planned\n  class EDB future",
+      "kind": "scope",
+      "note": "what the product covers today"
+    },
+    {
+      "title": "System architecture",
+      "code": "flowchart LR\n  classDef impl fill:#e9f7ef,stroke:#2f9e5f,color:#14532d\n  classDef ext fill:#f1f3f7,stroke:#aab2bf,color:#374151\n  classDef planned fill:#e8f0fc,stroke:#4a7fd4,color:#1e3a8a\n\n  BR([\"Browser\"]) --> SPA\n  subgraph FE[\"netvisor-frontend · React 19 + Vite\"]\n    SPA[\"SPA — Cytoscape graph<br/>stores · i18n EN/PL\"]\n  end\n  subgraph BE[\"netvisor-backend · FastAPI\"]\n    API[\"routes/ — pcap · sessions · auth · config\"]\n    SRC[\"packet_source dispatcher\"]\n    TSH[\"tshark engine\"]\n    SCY[\"scapy engine\"]\n    PAR[\"parser · topology · device_classifier\"]\n  end\n  subgraph STORE[\"data · runtime\"]\n    DB[(\"SQLite<br/>sessions · users · ai_usage\")]\n    PS[(\"pcapstore blobs<br/>content-addressed\")]\n    TJ[(\"topology JSON<br/>per session\")]\n  end\n  EXT[\"Google OAuth\"]\n  GA[\"GA4 — demo only\"]\n  HOST[\"Deployments — shared host · k3s cluster\"]\n  AG[\"Capture agents on hosts\"]\n\n  SPA -->|\"REST /api\"| API\n  API --> SRC\n  SRC --> TSH\n  SRC --> SCY\n  API --> PAR --> TJ\n  API --> DB\n  API --> PS\n  API -.-> EXT\n  SPA -.-> GA\n  API --- HOST\n  API ==>|\"mTLS missions\"| AG\n\n  class SPA,API,SRC,TSH,SCY,PAR impl\n  class AG planned\n  class BR,EXT,GA,HOST ext",
+      "kind": "architecture",
+      "note": ""
+    },
+    {
+      "title": "Process: PCAP upload & dedup",
+      "code": "flowchart TB\n  classDef impl fill:#e9f7ef,stroke:#2f9e5f,color:#14532d\n  classDef ext fill:#f1f3f7,stroke:#aab2bf,color:#374151\n\n  U([\"User drops 1..N files\"]) --> V[\"Validate — extensions · sizes · bundle cap\"]\n  V -->|\"400/413 naming file\"| ERR[\"Error to user\"]\n  V --> DED[\"SHA256 dedup — single file or sorted joined set\"]\n  DED -->|\"existing checksum + owner\"| EX[\"Return existing session<br/>cached topology\"]\n  DED -->|\"new\"| PARSE[\"Deep parse — all-or-nothing\"]\n  PARSE -->|\"400 naming file\"| ERR\n  PARSE -->|\"N >= 2\"| MERGE[\"Merge chronologically — mergecap, scapy fallback\"]\n  MERGE --> BLOB\n  PARSE -->|\"single\"| BLOB[\"Store blob in pcapstore<br/>sha256 blobkey\"]\n  BLOB --> SESS[\"Create session row<br/>auto-label or user label\"]\n  SESS --> RESP[\"TopologyResponse — nodes · edges · stats\"]\n  RESP --> U2([\"Graph renders\"])\n\n  class U,U2,ERR ext\n  class V,DED,EX,PARSE,MERGE,BLOB,SESS,RESP impl",
+      "kind": "process",
+      "note": "validated against api-contract.md"
+    },
+    {
+      "title": "Process: session lifecycle & capture storage",
+      "code": "flowchart TB\n  classDef impl fill:#e9f7ef,stroke:#2f9e5f,color:#14532d\n\n  SESS[\"Session created\"] --> REF[\"pcapstore blob refcount +1\"]\n  REF --> USE[\"Load topology from JSON<br/>self-edges stripped\"]\n  USE --> LIVE[\"Session active — packets · filters · AI\"]\n  LIVE -->|\"user deletes\"| GC[\"Reference-release GC<br/>lock-guarded\"]\n  LIVE -->|\"anonymous 24h expiry\"| GC2[\"Startup cleanup<br/>expired sessions\"]\n  GC -->|\"zero refs remain\"| DEL[\"Unlink blob\"]\n  GC -->|\"other sessions share it\"| KEEP[\"Blob stays\"]\n  GC2 --> DEL\n  DEL --> DONE([\"DB row · blob · topology removed\"])\n  KEEP --> LIVE\n\n  class SESS,REF,USE,LIVE,GC,GC2,DEL,KEEP impl",
+      "kind": "process",
+      "note": ""
+    },
+    {
+      "title": "Process: packet filtering & search",
+      "code": "flowchart TB\n  classDef impl fill:#e9f7ef,stroke:#2f9e5f,color:#14532d\n\n  UI([\"Left panel filters<br/>or searchbar\"]) --> DRAFT[\"Draft state — applied on Apply<br/>search live-applies 400ms debounce\"]\n  DRAFT --> API[\"GET packets or packets/endpoints<br/>query params\"]\n  API --> SAN[\"search_terms sanitizer<br/>strip quotes caret whitespace\"]\n  API --> FLAGS[\"parse_flag_filter — AND semantics\"]\n  API --> IPF[\"parse_ip_filter — octet prefix\"]\n  API --> DISP{\"Engine dispatch<br/>NETVISOR_PACKET_SOURCE\"}\n  DISP -->|\"tshark available\"| TS[\"Build display filter<br/>version-aware WSRE\"]\n  DISP -->|\"fallback\"| SC[\"Python filtering<br/>scapy packets\"]\n  TS --> PAG[\"Paginated rows + endpoint IPs\"]\n  SC --> PAG\n  PAG --> GRAPH[\"Graph prunes to endpoints<br/>packet table updates\"]\n\n  class UI,GRAPH ext\n  class DRAFT,API,SAN,FLAGS,IPF,DISP,TS,SC,PAG impl",
+      "kind": "process",
+      "note": "both engines must stay identical"
+    },
+    {
+      "title": "Process: AI assistant round-trip",
+      "code": "flowchart TB\n  classDef impl fill:#e9f7ef,stroke:#2f9e5f,color:#14532d\n  classDef planned fill:#e8f0fc,stroke:#4a7fd4,color:#1e3a8a\n  classDef ext fill:#f1f3f7,stroke:#aab2bf,color:#374151\n\n  Q([\"User asks in panel\"]) --> KEY{\"Key source\"}\n  KEY -->|\"personal\"| PK[\"BYO key — encrypted in DB\"]\n  KEY -->|\"enterprise\"| EK[\"Env key + rate limit 20/15min\"]\n  PK --> ASK[\"POST sessions/id/ask\"]\n  EK --> ASK\n  ASK --> CTX[\"Context builder — topology summary<br/>question focus · packet sample ~4k budget\"]\n  CTX --> LLM[\"Provider adapter — OpenAI-compat or Anthropic\"]\n  LLM -->|\"429\"| BAN[\"Banner with provider reason\"]\n  LLM --> RESP[\"Answer markdown + fenced JSON insights\"]\n  RESP --> INSP[\"Parse insights — filter intents + highlight\"]\n  INSP --> APPLY[\"One-click APPLY — patch filters · graph highlight layer\"]\n  RESP --> HIST[\"Chat history — export md · delete\"]\n  AIA[\"Analyze node/stream · explain-packet\"]\n\n  class Q,APPLY,HIST,AIA ext\n  class KEY,PK,EK,ASK,CTX,LLM,RESP,INSP impl",
+      "kind": "process",
+      "note": "slice 1+2 shipped"
+    },
+    {
+      "title": "Process: auth & session ownership",
+      "code": "flowchart TB\n  classDef impl fill:#e9f7ef,stroke:#2f9e5f,color:#14532d\n  classDef ext fill:#f1f3f7,stroke:#aab2bf,color:#374151\n\n  GO([\"Visitor\"]) -->|\"no login\"| ANON[\"Anonymous — netvisor_session cookie<br/>sessions expire 24h\"]\n  GO -->|\"email\"| REG[\"Register / login — JWT\"]\n  GO -->|\"Google\"| OAUTH[\"Google Identity — token verification<br/>client id served via config endpoint\"]\n  OAUTH --> LOGIN[\"7-day httpOnly Secure cookie\"]\n  REG --> LOGIN\n  LOGIN --> OWN[\"Owner-scoped everything —<br/>sessions · dedup · rename · AI keys\"]\n  ANON --> OWN2[\"Owner-scoped by cookie\"]\n\n  class GO,OAUTH ext\n  class ANON,REG,LOGIN,OWN,OWN2 impl",
+      "kind": "process",
+      "note": "cookie/OAuth/JWT"
+    },
+    {
+      "title": "Process: release pipeline",
+      "code": "flowchart TB\n  classDef impl fill:#e9f7ef,stroke:#2f9e5f,color:#14532d\n  classDef ext fill:#f1f3f7,stroke:#aab2bf,color:#374151\n\n  T([\"Tag push vN.N.N\"]) --> GATES[\"Gates — ruff · pytest xdist · tsc\"]\n  GATES -->|\"fail\"| STOP([\"Release blocked\"])\n  GATES --> BUILD[\"Build — build:prod + backend package\"]\n  BUILD --> GHREL[\"GitHub Release — changelog body · artifacts\"]\n  GHREL --> FTP[\"FTP deploy to shared host<br/>data and env protected\"]\n  FTP --> DOCKER[\"Docker image build · smoke · push<br/>version tag + latest\"]\n  DOCKER --> SMOKE[\"Prod smoke — health 200 · config version equals tag<br/>429-aware poll 10min\"]\n  SMOKE --> DONE([\"Release live\"])\n\n  class T,GATES,STOP,BUILD,GHREL,FTP,DOCKER,SMOKE,DONE impl\n  class T ext",
+      "kind": "process",
+      "note": ""
+    },
+    {
+      "title": "Process: live capture (designed, not built)",
+      "code": "flowchart TB\n  classDef planned fill:#e8f0fc,stroke:#4a7fd4,color:#1e3a8a\n  classDef future fill:#fdf5e0,stroke:#c99a35,color:#854d0e,stroke-dasharray:5 4\n\n  OP([\"Operator opens Capture page\"]) --> REG2[\"Registry — agents online · capability sheets\"]\n  REG2 --> SEL[\"Click interfaces + approved ports<br/>optional IP constraints\"]\n  SEL --> REASON[\"Mandatory reason — audited\"]\n  REASON --> SIGN[\"NV signs mission — id · filter · window · limits\"]\n  SIGN --> DIAL[\"NV dials agent over mTLS\"]\n  DIAL --> CAPA[\"Agent captures AF_PACKET<br/>5s chunks · gzip · rolling buffer\"]\n  CAPA -->|\"chunks · heartbeats\"| ING[\"Chunk ingest — ack-then-delete\"]\n  ING --> DELTA[\"Parse chunk — incremental topology deltas\"]\n  DELTA --> SSE[\"SSE push — one merged growing graph\"]\n  SSE --> WATCH{\"Watchdog — 3 missed pings\"}\n  WATCH -->|\"lost\"| ORPH[\"Agent stops capture · mission orphaned\"]\n  WATCH -->|\"alive\"| CAPA\n  SSE --> FINISH[\"Stop — mission becomes standard session<br/>per-host chunks attributable\"]\n  PODC[\"Pod-netns capture\"]\n\n  class OP,SSE ext\n  class REG2,SEL,REASON,SIGN,DIAL,CAPA,ING,DELTA,FINISH,ORPH planned\n  class PODC future",
+      "kind": "process",
+      "note": "grilled design 2026-12-02"
+    }
+  ]
+}

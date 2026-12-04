@@ -60,3 +60,8 @@ test_self_traffic.pcapng
 
 # Deploy artifacts
 netvisor-deploy.tar.gz
+
+# Generated viz HTML — docs/viz/diagrams.json is the source of truth; the HTML
+# is a build artifact re-rendered by the project-viz renderer (post-commit hook /
+# hourly sweeper / on demand).
+docs/viz/diagrams.html
