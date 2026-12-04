@@ -75,6 +75,7 @@ from src.services import (
     capture_ca,
     chunk_ingest,
     frame_codec,
+    mission_live,
     mission_protocol,
     mission_service,
 )
@@ -350,6 +351,7 @@ def _handle_mission_accept(cn: str, mission_id) -> None:
             db, "mission_accepted", mission_id=mission.id, agent_cn=cn
         )
         db.commit()
+        mission_live.publish_status(mission.id, mission.state)
         log.info("mission %s accepted by agent %s", mission.id, cn)
 
 
@@ -381,6 +383,7 @@ def _handle_mission_refuse(cn: str, mission_id, code, detail) -> None:
             detail={"code": code, "detail": detail},
         )
         db.commit()
+        mission_live.publish_status(mission.id, mission.state, str(code))
         log.warning("mission %s refused by agent %s (code=%s)", mission.id, cn, code)
 
 
@@ -448,6 +451,7 @@ def _handle_mission_status(cn: str, mission_id, state, detail) -> None:
             detail={"state": state, "detail": detail},
         )
         db.commit()
+        mission_live.publish_status(mission.id, mission.state, detail)
         log.info("mission %s task (agent %s): %s -> %s", mission.id, cn, previous, state)
 
 
@@ -485,6 +489,7 @@ def _handle_mission_complete(cn: str, mission_id, message: dict) -> None:
             db, "mission_complete", mission_id=mission.id, agent_cn=cn, detail=detail
         )
         db.commit()
+        mission_live.publish_status(mission.id, mission.state, str(message.get("detail") or ""))
         log.info("mission %s complete (agent %s): %s", mission.id, cn, state)
 
 
@@ -955,6 +960,14 @@ class AgentConnection:
             frame_codec.CHUNK_ACK,
             {"type": "chunk_ack", "mission_id": chunk.mission_id, "seq": chunk.seq},
         )
+        # Slice 3 milestone B: the durable bytes now need folding into the
+        # mission's merged live topology (strict seq order per agent,
+        # coalesced on a background worker — never on this session loop,
+        # never blocking the ack above). Scheduled for duplicates too: a
+        # duplicate implies an earlier store whose schedule could have
+        # been lost (e.g. a crash between store and schedule), and the
+        # scan is a cheap no-op when nothing is applicable.
+        mission_live.schedule_apply(chunk.mission_id)
 
     async def _send_json(
         self, writer: asyncio.StreamWriter, frame_type: int, message: dict

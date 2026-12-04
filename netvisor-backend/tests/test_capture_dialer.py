@@ -14,6 +14,7 @@ import base64
 import contextlib
 import gzip
 import hashlib
+import io
 import json
 import ssl
 import struct
@@ -29,12 +30,14 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+from scapy.all import IP, UDP, Ether, Raw
+from scapy.utils import PcapWriter
 from sqlalchemy.orm import joinedload
 
 from src.config import settings
 from src.db.engine import SessionLocal
 from src.db.models import CaptureAgent, CaptureAudit, CaptureChunk, CaptureMissionTask
-from src.services import agent_registry, capture_ca, chunk_ingest, frame_codec
+from src.services import agent_registry, capture_ca, chunk_ingest, frame_codec, mission_live
 from src.services import dialer as dialer_module
 from src.services.capture_ca import CaptureCAError
 
@@ -63,6 +66,7 @@ def dialer_env(tmp_path, monkeypatch):
     dialer_module.reset_dialer()
     capture_ca.reset_capture_ca_cache()
     chunk_ingest.reset_stats()
+    mission_live.reset_live_state()
     # Warm the CA cache in the main thread BEFORE any dialer/agent thread
     # can load-or-generate concurrently: two racing generators would write
     # different CA material and fail every handshake.
@@ -70,6 +74,7 @@ def dialer_env(tmp_path, monkeypatch):
     yield ca_dir
     dialer_module.reset_dialer()
     capture_ca.reset_capture_ca_cache()
+    mission_live.reset_live_state()
 
 
 def _unique_cn(prefix: str = "agent") -> str:
@@ -164,6 +169,7 @@ class FakeAgent:
         chunk_malformed: str | None = None,
         chunk_after_stop: bool = False,
         bogus_starting: bool = False,
+        chunk_bodies: dict[int, bytes] | None = None,
     ):
         self.cn = cn
         self.protocol = protocol
@@ -201,6 +207,10 @@ class FakeAgent:
         # graceful stop: the agent flushes the partial chunk and delivers
         # buffered chunks AFTER the stop).
         self.chunk_after_stop = chunk_after_stop
+        # Per-seq chunk BODIES (gzipped pcaps): the live-topology tests
+        # stream REAL IP/UDP packets instead of make_classic_pcap_gz's
+        # raw Ethernet frames, with a distinct capture per seq.
+        self.chunk_bodies = chunk_bodies or {}
         # Send a bogus mission_status(starting) right after status(running)
         # (status-downgrade guard test).
         self.bogus_starting = bogus_starting
@@ -408,7 +418,7 @@ class FakeAgent:
         """One binary chunk frame, wire-shaped per PROTOCOL.md section 4
         (id_len + id + seq BE + gzipped classic pcap)."""
         ident = mission_id.encode("utf-8")
-        gzip_data = make_classic_pcap_gz()
+        gzip_data = self.chunk_bodies.get(seq) or make_classic_pcap_gz()
         payload = (
             struct.pack(">B", len(ident))
             + ident
@@ -2014,3 +2024,113 @@ class TestSessionLoop:
 
         writer = asyncio.run(scenario())
         assert _frame_types(writer).count(frame_codec.PING) == 0
+
+
+# ── Slice 3 milestone B: live topology through the real ingest path ────
+
+
+def make_ip_pcap_gz(
+    flows: list[tuple[str, str]], base_ts: float = 1764800000.0
+) -> bytes:
+    """A gzipped classic pcap of REAL IP/UDP frames: the live-topology
+    tests need packets the parser turns into actual nodes/edges (the
+    raw-Ethernet frames of make_classic_pcap_gz dissect to nothing)."""
+    buf = io.BytesIO()
+    writer = PcapWriter(buf, linktype=1, sync=True)
+    ts = base_ts
+    for src, dst in flows:
+        pkt = (
+            Ether(src="aa:bb:cc:00:00:01", dst="00:0c:29:00:00:09")
+            / IP(src=src, dst=dst)
+            / UDP(sport=50000, dport=443)
+            / Raw(b"payload")
+        )
+        pkt.time = ts
+        writer.write(pkt)
+        ts += 0.1
+    writer.flush()
+    return gzip.compress(buf.getvalue(), mtime=0)
+
+
+class TestChunkLiveTopology:
+    """Milestone B wiring through the REAL ingest path: dialer ack ->
+    schedule_apply -> background worker -> ONE merged growing graph."""
+
+    def test_chunk_stream_builds_merged_live_graph(
+        self, dialer_env, db, user, client
+    ):
+        """Chunks delivered 2,0,1 over TLS are folded strictly by seq into
+        the mission's merged graph, and bundled_bytes carries the
+        UNCOMPRESSED pcap size."""
+        _, token = user
+        cn = _unique_cn()
+        body0 = make_ip_pcap_gz([("10.0.0.5", "10.0.0.9"), ("10.0.0.5", "10.0.0.9")])
+        body1 = make_ip_pcap_gz([("10.0.0.9", "10.0.0.7")])
+        body2 = make_ip_pcap_gz([("10.0.0.5", "10.0.0.7")])
+        with FakeAgent(
+            cn, chunk_bodies={0: body0, 1: body1, 2: body2}, chunk_plan=[2, 0, 1]
+        ) as agent:
+            _make_dial_agent(db, cn, agent.port)
+            resp = client.post(
+                "/api/capture/missions",
+                json=_mission_body(cn),
+                cookies=_auth_cookie(token),
+            )
+            assert resp.status_code == 201
+            mission_id = resp.json()["id"]
+            wait_task_state(cn, "running")
+
+            wait_until(
+                lambda: sum(1 for row in _chunk_rows(mission_id) if row.applied) == 3,
+                timeout=15,
+                message="apply worker never folded all 3 chunks in",
+            )
+            snapshot = mission_live.mission_snapshot(mission_id)
+            nodes = sorted(
+                n["data"]["id"] for n in snapshot["topology"]["elements"]["nodes"]
+            )
+            assert nodes == ["10.0.0.5", "10.0.0.7", "10.0.0.9"]
+            edges = {
+                e["data"]["id"]: e["data"]["totalPackets"]
+                for e in snapshot["topology"]["elements"]["edges"]
+            }
+            assert edges == {
+                "10.0.0.5-10.0.0.9": 2,
+                "10.0.0.7-10.0.0.9": 1,
+                "10.0.0.5-10.0.0.7": 1,
+            }
+            assert snapshot["topology"]["stats"]["totalPackets"] == 4
+            assert snapshot["counters"]["bundled_bytes"] == sum(
+                len(gzip.decompress(body)) for body in (body0, body1, body2)
+            )
+
+    def test_mission_frames_publish_status_events(
+        self, dialer_env, db, user, client, monkeypatch
+    ):
+        """Every mission-state transition the dialer commits reaches the
+        SSE event bus (publish_status) — accept -> running, complete ->
+        terminal."""
+        published: list[tuple[str, str]] = []
+        monkeypatch.setattr(
+            mission_live,
+            "publish_status",
+            lambda mission_id, state, detail=None: published.append(
+                (mission_id, state)
+            ),
+        )
+        _, token = user
+        cn = _unique_cn()
+        with FakeAgent(cn, auto_complete=True) as agent:
+            _make_dial_agent(db, cn, agent.port)
+            resp = client.post(
+                "/api/capture/missions",
+                json=_mission_body(cn),
+                cookies=_auth_cookie(token),
+            )
+            assert resp.status_code == 201
+            mission_id = resp.json()["id"]
+            wait_task_state(cn, "completed")
+        states = [state for mid, state in published if mid == mission_id]
+        assert states, "no status events published"
+        assert states[0] == "running"
+        assert states[-1] == "completed"

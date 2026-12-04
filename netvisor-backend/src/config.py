@@ -141,6 +141,10 @@ class Settings(BaseSettings):
     # (Authorization: Bearer). Unset = CSR endpoint disabled (403 always).
     # Never served via GET /api/config and never logged.
     capture_deploy_token: str = ""
+    # SSE live-graph stream (slice 3 milestone B): keepalive comment
+    # cadence so idle proxies do not kill the stream. Deployments behind
+    # aggressive idle-timeout proxies can lower it via env.
+    capture_sse_keepalive_sec: int = 15
 
     # Visitor analytics (GA4) — DEMO-ONLY by policy: the Measurement ID is
     # delivered only to the operator's public demo deployment via the CI

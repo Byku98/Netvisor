@@ -13,6 +13,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -331,6 +332,15 @@ class CaptureChunk(Base):
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
     # sha256 of the exact delivered bytes: duplicate detection + integrity.
     sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    # Milestone B (live topology): 0 = stored only (merge pending),
+    # 1 = folded into the mission's merged growing graph. The apply loop
+    # applies chunks strictly by seq per (mission, agent) and flips this
+    # marker in the SAME transaction that bumps the mission's
+    # bundled_bytes — a re-scan (next chunk, SSE reconnect drain, restart
+    # recovery) therefore never double-applies a chunk.
+    applied: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
 
 
 class CaptureAudit(Base):

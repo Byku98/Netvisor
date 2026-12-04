@@ -11,6 +11,37 @@ Two audiences share this router:
   cookie auth, strict per-user ownership (decision #21). The dialer is
   notified fire-and-forget after commit — a dispatch failure never fails
   the request (reconnects/retries are the dialer's own concern).
+
+SSE live stream — GET /capture/missions/{mission_id}/stream (slice 3
+milestone B; event payloads as consumed by the frontend, one merged
+growing graph per mission, design decisions #7/#19):
+
+- media type text/event-stream; owner-scoped exactly like the other
+  mission endpoints (foreign or missing ids answer 404, no existence
+  leak); cookie auth works with EventSource out of the box.
+- ``event: snapshot`` — the CURRENT full state, sent on connect and once
+  more as the FINAL event before a clean close on a terminal state:
+    {"mission": {"id", "state", "started_at", "ended_at",
+                 "bundled_bytes"},
+     "topology": {"sessionId", "filename", "elements": {"nodes": [...],
+                 "edges": [...]}, "stats": {...}},     # TopologyResponse
+     "counters": {"chunks_stored", "chunks_applied", "chunk_bytes",
+                  "bundled_bytes"}}
+  ``topology`` is byte-shape-compatible with GET /api/sessions/{id}/
+  topology (Cytoscape nodes/edges/stats), so the FE paints it with the
+  same renderer; ``bundled_bytes`` counts UNCOMPRESSED pcap bytes.
+- ``event: delta`` — sent as chunks are applied; carries ONLY the
+  new/updated elements (the FE merges by element id):
+    {"seq": <agent chunk seq just applied>, "agent_cn": "<host>",
+     "elements": {"nodes": [...], "edges": [...]},
+     "stats": {...},                       # full SessionStats after merge
+     "counters": {...}}                    # same shape as in snapshot
+- ``event: status`` — mission state changes
+  (running/stopped/orphaned/failed/...): {"state": "...", "detail"?: "..."}
+- keepalive: a ``: keepalive`` comment every
+  NETVISOR_CAPTURE_SSE_KEEPALIVE_SEC (default 15) while idle, so proxies
+  do not kill the stream; the stream CLOSES cleanly right after the final
+  snapshot once the mission reaches a terminal state.
 """
 
 import secrets
@@ -19,6 +50,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.x509.oid import NameOID
 from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session as DbSession
 
 from src.auth.dependencies import require_auth
@@ -32,7 +64,13 @@ from src.schemas.capture import (
     MissionCreateRequest,
     MissionOut,
 )
-from src.services import agent_registry, capture_audit, dialer, mission_service
+from src.services import (
+    agent_registry,
+    capture_audit,
+    dialer,
+    mission_live,
+    mission_service,
+)
 from src.services.capture_ca import CaptureCAError, get_capture_ca, sign_csr
 
 router = APIRouter()
@@ -256,3 +294,34 @@ def stop_mission(
     _notify_dialer(dialer.notify_mission_stop, mission.id)
     log.info("Mission %s stop requested by user %s", mission.id, current_user.username)
     return mission_to_dict(mission)
+
+
+@router.get("/capture/missions/{mission_id}/stream")
+def stream_mission_topology(
+    mission_id: str,
+    db: DbSession = Depends(get_db),
+    current_user: User = Depends(require_auth),
+) -> StreamingResponse:
+    """SSE live topology stream for one mission (module docstring has the
+    full event payload shapes).
+
+    Owner-scoped exactly like the other mission endpoints: a foreign or
+    missing mission answers 404 (no existence leak - decision #21). The
+    connect-time drain folds any stored-but-unapplied chunks in first, so
+    a server restart or an SSE reconnect serves the CURRENT full state;
+    the stream then pushes deltas as further chunks are applied, status
+    events on state changes, and closes cleanly after a final snapshot
+    once the mission goes terminal.
+    """
+    mission = mission_service.get_own_mission(db, mission_id, current_user.id)
+    if mission is None:
+        raise HTTPException(status_code=404, detail="Mission not found")
+    return StreamingResponse(
+        mission_live.event_stream(mission.id),
+        media_type="text/event-stream",
+        headers={
+            # Never cached, never buffered by nginx-style proxies.
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
