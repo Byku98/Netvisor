@@ -1,0 +1,27 @@
+{
+  "listen_addr": ":{{ netvisor_agent_listen_port }}",
+  "ca_cert": "/etc/netvisor-agent/ca.crt",
+  "agent_cert": "/etc/netvisor-agent/agent.crt",
+  "agent_key": "/etc/netvisor-agent/agent.key",
+  "nv_client_cn": "netvisor-mission-service",
+  "nv_signing_pubkey": "/etc/netvisor-agent/nv-signing.pub",
+  "allowlist_path": "/etc/netvisor-agent/allowlist.json",
+  "audit_log": "/var/lib/netvisor-agent/audit.jsonl",
+  "panic_file": "/etc/netvisor-agent/CAPTURE_DISABLED",
+
+  "chunk_seconds": {{ netvisor_agent_capture_chunk_seconds }},
+  "chunk_max_bytes": 5242880,
+  "snaplen": 65535,
+
+  "buffer_bytes": 2097152,
+  "max_retries": 4,
+  "ack_timeout_ms": 3000,
+  "orphan_buffer_seconds": 300,
+
+  "max_mission_seconds": 900,
+  "max_mission_bytes": 104857600,
+  "max_concurrent_missions": 2,
+
+  "heartbeat_interval_seconds": 5,
+  "missed_pings": 3
+}

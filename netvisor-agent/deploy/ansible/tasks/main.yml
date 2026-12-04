@@ -1,0 +1,175 @@
+---
+# NetVisor capture agent — reference Ansible tasks.
+# Reference-quality starting point; adapt before production use.
+#
+# Requires: community.crypto (openssl_privatekey, openssl_csr, x509).
+
+- name: Create netvisor-agent system group
+  ansible.builtin.group:
+    name: netvisor-agent
+    system: true
+
+- name: Create netvisor-agent system user
+  ansible.builtin.user:
+    name: netvisor-agent
+    group: netvisor-agent
+    system: true
+    shell: /usr/sbin/nologin
+    home: /var/lib/netvisor-agent
+    create_home: false
+
+- name: Create directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: netvisor-agent
+    group: netvisor-agent
+    mode: "0750"
+  loop:
+    - /etc/netvisor-agent
+    - /var/lib/netvisor-agent
+
+- name: Install static agent binary
+  ansible.builtin.copy:
+    src: "{{ netvisor_agent_binary_src }}"
+    dest: /usr/local/bin/netvisor-agent
+    owner: root
+    group: root
+    mode: "0755"
+  notify: restart netvisor-agent
+
+- name: Install platform CA cert
+  ansible.builtin.copy:
+    content: "{{ netvisor_agent_ca_cert_content }}"
+    dest: /etc/netvisor-agent/ca.crt
+    owner: root
+    group: netvisor-agent
+    mode: "0644"
+  notify: restart netvisor-agent
+
+- name: Install NV mission-signing public key (pinned, decision #13.2)
+  ansible.builtin.copy:
+    content: "{{ netvisor_agent_nv_signing_pub_content }}"
+    dest: /etc/netvisor-agent/nv-signing.pub
+    owner: root
+    group: netvisor-agent
+    mode: "0644"
+  notify: restart netvisor-agent
+
+# ---------------------------------------------------------------------------
+# Host identity: private key NEVER leaves the host (decision #10).
+# ---------------------------------------------------------------------------
+- name: Generate host TLS private key on the host
+  community.crypto.openssl_privatekey:
+    path: /etc/netvisor-agent/agent.key
+    owner: netvisor-agent
+    group: netvisor-agent
+    mode: "0600"
+    type: RSA
+    size: 3072
+
+- name: Render CSR OpenSSL config
+  ansible.builtin.template:
+    src: agent-cert-req.cnf.j2
+    dest: /etc/netvisor-agent/agent-cert-req.cnf
+    owner: root
+    group: netvisor-agent
+    mode: "0644"
+
+- name: Generate CSR (CN = host identity)
+  community.crypto.openssl_csr:
+    path: /etc/netvisor-agent/agent.csr
+    privatekey_path: /etc/netvisor-agent/agent.key
+    config: /etc/netvisor-agent/agent-cert-req.cnf
+    common_name: "{{ inventory_hostname }}"
+    key_usage:
+      - digitalSignature
+      - keyEncipherment
+    extended_key_usage:
+      - clientAuth
+      - serverAuth
+
+- name: Submit CSR to NetVisor and fetch signed host cert
+  ansible.builtin.uri:
+    url: "{{ netvisor_agent_nv_csr_url }}"
+    method: POST
+    body_format: json
+    body:
+      csr_pem: "{{ lookup('file', '/etc/netvisor-agent/agent.csr') }}"
+      host: "{{ inventory_hostname }}"
+    ca_path: /etc/netvisor-agent/ca.crt
+    status_code: [200, 201]
+  register: nv_csr_result
+  changed_when: nv_csr_result.status == 201
+
+- name: Install signed host certificate
+  ansible.builtin.copy:
+    content: "{{ nv_csr_result.json.cert_pem }}"
+    dest: /etc/netvisor-agent/agent.crt
+    owner: root
+    group: netvisor-agent
+    mode: "0644"
+  notify: restart netvisor-agent
+
+# ---------------------------------------------------------------------------
+# Config + allowlist manifest (Ansible-templated, flat JSON).
+# ---------------------------------------------------------------------------
+- name: Render agent config
+  ansible.builtin.template:
+    src: agent.json.j2
+    dest: /etc/netvisor-agent/agent.json
+    owner: root
+    group: netvisor-agent
+    mode: "0640"
+  notify: restart netvisor-agent
+
+- name: Render allowlist manifest
+  ansible.builtin.template:
+    src: allowlist.json.j2
+    dest: /etc/netvisor-agent/allowlist.json
+    owner: root
+    group: netvisor-agent
+    mode: "0640"
+  notify: restart netvisor-agent
+
+# The panic file is an operator emergency brake: create it ONLY manually.
+# Assert it is absent so a forgotten killswitch does not silently disable
+# captures after a redeploy.
+- name: Ensure panic file is absent (create manually for emergency stop)
+  ansible.builtin.file:
+    path: /etc/netvisor-agent/CAPTURE_DISABLED
+    state: absent
+
+- name: Install hardened systemd unit
+  ansible.builtin.copy:
+    src: netvisor-agent.service
+    dest: /etc/systemd/system/netvisor-agent.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - reload systemd
+    - restart netvisor-agent
+
+- name: Enable and start the agent
+  ansible.builtin.systemd:
+    name: netvisor-agent
+    enabled: true
+    state: started
+
+# ---------------------------------------------------------------------------
+# Firewall: inbound port open for the NV IP ONLY.
+# ---------------------------------------------------------------------------
+- name: Allow NV inbound on the agent port (nftables)
+  ansible.builtin.lineinfile:
+    path: /etc/nftables.conf
+    line: "tcp dport {{ netvisor_agent_listen_port }} ip saddr {{ netvisor_agent_nv_ip }} accept"
+    insertafter: "chain input"
+  notify: reload nftables
+
+- name: Drop other inbound on the agent port (nftables)
+  ansible.builtin.lineinfile:
+    path: /etc/nftables.conf
+    line: "tcp dport {{ netvisor_agent_listen_port }} drop"
+    insertafter: "chain input"
+  notify: reload nftables
