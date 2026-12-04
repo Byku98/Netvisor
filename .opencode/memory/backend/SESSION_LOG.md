@@ -110,6 +110,61 @@ Read this file at the start of every session for context.
   no Linux/WSL/Docker; target: home k3s or a VM, needs the Branch 2 backend first.
 - GA4 Realtime verification (user step) still pending from v1.13.1.
 
+## 2026-12-04 — AFTERNOON ADDENDUM: Branch 2 slice 2 IN PROGRESS (halted by owner) + the VISIBILITY PROTOCOL (spinner rule) + bb CLI gotchas + evidence-based progress checking
+
+**Branch 2 slice 2 state at halt (all UNCOMMITTED in the MAIN checkout, branch
+feat/capture-mission-service @ d02a8e0):**
+- Mission thread thr_dp3hwb58ua (BB kanban, its own worktree env) did slice 2
+  milestone A: `mission_service.py` (create/list/get/stop + limits: mandatory
+  reason, duration #22, per-agent concurrency #20 → 409, filter validated against
+  approved manifest + capability sheet), `mission_protocol.py` (build payload +
+  signed envelope via slice-1 canonicalizer, key_id = pubkey sha256 fingerprint),
+  dialer stub, schemas + owner-scoped REST (POST/GET /api/capture/missions,
+  detail, stop), `tests/test_capture_missions.py` (+35). Thread self-reported
+  pytest 388 passed + ruff clean — ORCHESTRATOR GATE NOT RUN (halted first).
+- Milestone B (outbound mTLS dialer) PARTIAL, writer went silent at 16:08:44:
+  `dialer.py` + `frame_codec.py` + `tests/test_capture_dialer.py` written;
+  `capture_ca.py` + `config.py` + `routes/capture.py` + `schemas/capture.py` edited.
+- Owner ordered full stop ~16:1x; WIP snapshotted as wip commit (see git log).
+  NEXT SESSION: review/finish milestone B IN THE OPEN, run pytest+ruff gates,
+  one feat(capture) commit, push, then slices 3–4 (same open mode), review gate,
+  merge, then Branch 3 FE.
+
+**Process lessons burned into protocol (user demanded visibility twice, rightfully):**
+- **NO SILENT LONG-RUNNING SUBAGENTS** — anything > minutes runs in a VISIBLE
+  BB kanban thread; user watches live.
+- **SPINNER RULE**: a thread must NEVER end its turn with background work running
+  without posting `RUNNING IN BACKGROUND: what · since HH:MM · expected duration ·
+  idle is normal`; on completion it posts files-touched + gate results immediately;
+  its last message always states what it is waiting on and since when.
+- **EVIDENCE OVER NARRATION**: "running in background" claims are worthless without
+  proof — the stall was caught by file mtimes (nothing written 16:08→16:14) and
+  confirmed when the thread's claimed subagent session turned out NOT TO EXIST
+  (session-not-found error ses_dbe91616...). agent_traces showed ZERO tracked
+  subagents. New amendment: a background claim without evidence = treat as stalled;
+  liveness check within 3 minutes of starting any helper, else do the work in the
+  open foreground.
+- Owner chose MIXED mode in the formal dialog (subagents may write; verification
+  runs in visible foreground; per-file board notes per milestone).
+- The mission thread works in the MAIN checkout (its BB worktree
+  thr_dp3hwb58ua-1 is STALE at eeac448 = pre-slice-1) — accepted: main checkout
+  is on the right branch; worktree left for cleanup, thread told to ignore it.
+
+**bb CLI gotchas (cost real time — do not rediscover):**
+- PATH `bb.exe` = Electron GUI wrapper: spawns GPU-cache stderr noise, produces
+  NO stdout — cannot confirm `thread tell` delivery, cannot read thread status.
+- The REAL CLI: `$env:BB_CLI` =
+  `...\bb-app\host-daemon\dist\bb` (extensionless — PowerShell `&` fails with
+  "Cannot run a document"; use the `bb.cmd` shim via `cmd /c "bb ..."`) —
+  `bb thread status <id>` works and `bb thread tell <id> --message-file <path>`
+  returns "Thread ... steered" on success.
+- Message content that looks like flags (e.g. "pytest -q" inside a tell) gets
+  parsed as CLI options → always use `--message-file`.
+- `agent_traces` cannot route to another thread without an active turn id;
+  it DID work with explicit threadId + view turns/turn=N from Code Mode.
+- User-heartbeat automations (every-1-min prompt wakes) work but were deleted at
+  owner request; minimum interval is 1 minute (30 s unsupported).
+
 ---
 
 ## 2026-12-02 — LIVE CAPTURE AGENTS (entry 2 of 2 for the date — AFTER the INFRA session below): feature grilled + specced, design FROZEN, spec on main (26ae594), `feat/capture-agent` cut — implementation starts next session

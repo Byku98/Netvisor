@@ -212,11 +212,19 @@ Prioritized task list for NetVisor Backend.
   registry service (upsert/capability/online-offline) + record_audit()
   funnel + `POST /api/agents/csr` (Bearer capture_deploy_token, 403 when
   unset, token never logged)
-- [ ] **SLICE 2 — mission API + dialer + signing issuance** (owner-scoped
-  create/list/stop/detail; limits #20/#22; payload compose = sorted
-  ports/hosts + interfaces ALWAYS emitted; NV client cert CN
-  netvisor-mission-service issued at dialer init; outbound TLS 1.3 with
-  CA verification + CN match; ping ≤5 s per PROTOCOL §5)
+- [ ] **SLICE 2 — mission API + dialer + signing issuance** — ⚠️ IN PROGRESS,
+  HALTED 2026-12-04 by owner; WIP UNCOMMITTED→snapshotted as wip commit on the
+  branch: milestone A (mission_service.py + mission_protocol.py + owner-scoped
+  REST + schemas + 35 tests; thread self-reported 388 passed + ruff clean —
+  ORCHESTRATOR GATE NOT YET RUN) + milestone B PARTIAL (dialer.py,
+  frame_codec.py, test_capture_dialer.py; capture_ca.py/config.py/routes/
+  schemas edited; writer went silent 16:08:44, thread's claimed background
+  subagent session turned out nonexistent). NEXT SESSION: finish B IN THE OPEN
+  (foreground), review A+B diffs, run pytest -q + ruff, one feat(capture)
+  commit, push. Contract notes: payload compose = sorted ports/hosts +
+  interfaces ALWAYS emitted; NV client cert CN netvisor-mission-service issued
+  at dialer init; outbound TLS 1.3 with CA verification + CN match; ping ≤5 s
+  per PROTOCOL §5 (thread implemented 4 s)
 - [ ] **SLICE 3 — chunk ingest + live graph** (gzipped chunk frames,
   ack by (mission_id, seq) idempotent + re-ack on reconnect, seq
   ordering; parse via existing engine → incremental topology deltas →
@@ -227,6 +235,12 @@ Prioritized task list for NetVisor Backend.
   transitions; update .opencode/knowledge/contract/api-contract.md)
 - [ ] Pre-merge review gate (code-review skill) before squash-merge →
   then Branch 3 FE (`feat/capture-live-ui` — see FE TODO)
+- **Process rules for this branch (locked 2026-12-04, see SESSION_LOG):**
+  work happens in the VISIBLE kanban thread thr_dp3hwb58ua (it works in the
+  MAIN checkout — its BB worktree thr_dp3hwb58ua-1 is STALE at eeac448,
+  clean up at session close); spinner rule + evidence-over-narration
+  (file mtimes / agent_traces, never trust "running in background" claims);
+  bb CLI = `$env:BB_CLI` via `cmd /c "bb ..."`, NOT the GUI bb.exe.
 
 ### Branch 3 of 3 — `feat/capture-live-ui` (P3, frontend — see FE TODO)
 
