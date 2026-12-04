@@ -73,6 +73,7 @@ from src.services import (
     agent_registry,
     capture_audit,
     capture_ca,
+    chunk_ingest,
     frame_codec,
     mission_protocol,
     mission_service,
@@ -800,19 +801,13 @@ class AgentConnection:
         _SessionFailed when the session must end on a protocol error (the
         reconnect backoff must NOT reset — module docstring)."""
         if frame_type == frame_codec.CHUNK:
-            # Slice-3 work: chunk ingest. Ignoring a chunk is NOT a
-            # protocol violation — the agent retries then parks per §4,
-            # so the connection must stay up (no ack, no close).
+            # Slice 3 (milestone A): persist-then-ack (PROTOCOL.md §4,
+            # decision #16). A chunk is NEVER a protocol violation: bad
+            # payloads and unknown missions are logged + audited and left
+            # unacked — the agent retries then parks them (§4), and a
+            # reconnect re-delivers the parked bytes.
             self._chunks_seen += 1
-            if self._chunks_seen == 1:
-                log.info(
-                    "chunk received from agent %s; ingest lands in slice 3, not acked yet",
-                    self.cn,
-                )
-            else:
-                log.debug(
-                    "chunk received from agent %s (#%d)", self.cn, self._chunks_seen
-                )
+            await self._handle_chunk_frame(writer, payload)
             return
         try:
             message = json.loads(payload.decode("utf-8"))
@@ -900,6 +895,66 @@ class AgentConnection:
         )
         await self._send_error(writer, "bad_request", "unknown frame type")
         raise _SessionFailed(f"unknown frame type 0x{frame_type:02x}") from None
+
+    async def _handle_chunk_frame(
+        self, writer: asyncio.StreamWriter, payload: bytes
+    ) -> None:
+        """One CHUNK frame (PROTOCOL.md §4): parse, persist durably on a
+        worker thread, THEN ack. The session loop awaits this, so acks go
+        out strictly after their bytes are durable — the agent frees the
+        chunk on ack (decision #16) and an ack-before-durable would lose
+        capture data on the retry boundary.
+
+        No-ack paths keep the connection up (the agent's own recovery):
+        - malformed payload: audit + log (chunk_ingest.record_malformed_chunk);
+        - unknown mission: audit + log inside ingest_chunk (e.g. after an
+          NV DB loss — parked chunks get re-delivered on reconnect);
+        - storage failure (disk/DB): logged, NOT acked — the agent retries
+          the identical bytes later.
+
+        Chunks arriving after a stop was requested are still stored+acked:
+        §3 graceful stop has the agent flush the partial chunk and deliver
+        buffered chunks best-effort AFTER the stop, so mission state is
+        deliberately not checked here — only mission existence is.
+        """
+        try:
+            chunk = chunk_ingest.parse_chunk_payload(payload)
+        except chunk_ingest.ChunkPayloadError as exc:
+            await asyncio.to_thread(
+                chunk_ingest.record_malformed_chunk, self.cn, len(payload), str(exc)
+            )
+            return
+        try:
+            result = await asyncio.to_thread(
+                chunk_ingest.ingest_chunk,
+                self.cn,
+                chunk.mission_id,
+                chunk.seq,
+                chunk.gzip_data,
+            )
+        except Exception:
+            # Never ack unproven durability; the reconnect loop must NOT
+            # treat a storage hiccup as a session failure either, so the
+            # exception is fully absorbed here.
+            log.exception(
+                "chunk ingest failed (agent %s, mission %s, seq %d); not acked",
+                self.cn,
+                chunk.mission_id,
+                chunk.seq,
+            )
+            return
+        if result.outcome == "unknown_mission":
+            # Already audited inside ingest_chunk.
+            return
+        # "stored" and "duplicate" both carry durable bytes: the ack is
+        # idempotent for duplicates (PROTOCOL.md §4 — re-ack MUST be a
+        # no-op), which covers reconnect re-delivery (identical bytes for
+        # a given (mission_id, seq), §4) and lost-ack redelivery.
+        await self._send_json(
+            writer,
+            frame_codec.CHUNK_ACK,
+            {"type": "chunk_ack", "mission_id": chunk.mission_id, "seq": chunk.seq},
+        )
 
     async def _send_json(
         self, writer: asyncio.StreamWriter, frame_type: int, message: dict

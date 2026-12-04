@@ -1,0 +1,287 @@
+"""Chunk ingest service tests (slice 3 milestone A).
+
+Direct exercises of src.services.chunk_ingest (no dialer): payload
+parsing per PROTOCOL.md section 4, persist-then-ack outcomes, the
+(mission_id, agent_cn, seq) idempotency anchor, duplicate / unknown-
+mission handling and the audit trail. Chunk bodies are REAL gzipped
+classic-pcap files (PROTOCOL.md section 7) built with struct.
+"""
+
+import gzip
+import hashlib
+import struct
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import pytest
+
+from src.config import settings
+from src.db.engine import SessionLocal
+from src.db.models import CaptureAudit, CaptureChunk, CaptureMission, User
+from src.services import chunk_ingest
+from src.services.chunk_ingest import ChunkPayloadError, MissionChunkStats
+
+
+def _pcap_gz(n_packets: int = 2) -> bytes:
+    """A tiny classic pcap, gzipped (PROTOCOL.md section 7): little-endian
+    magic d4 c3 b2 a1 on disk, version 2.4, LINKTYPE_ETHERNET, microsecond
+    timestamps. mtime=0 keeps the bytes deterministic so conflicting-
+    payload tests can craft provably different captures."""
+    header = struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1)
+    body = b""
+    for i in range(n_packets):
+        frame = (
+            b"\xaa\xbb\xcc\xdd\xee\xff"
+            + b"\x11\x22\x33\x44\x55\x66"
+            + struct.pack(">H", 0x0800)
+            + b"payload-%d" % i
+        )
+        body += struct.pack("<IIII", 1764800000 + i, 0, len(frame), len(frame)) + frame
+    return gzip.compress(header + body, mtime=0)
+
+
+def _payload(mission_id: str, seq: int, gzip_data: bytes | None = None) -> bytes:
+    """Wire-shaped chunk payload: id_len u8 | mission_id | seq uint32 BE | gz."""
+    ident = mission_id.encode("utf-8")
+    return (
+        struct.pack(">B", len(ident)) + ident + struct.pack(">I", seq) + (gzip_data or _pcap_gz())
+    )
+
+
+@pytest.fixture()
+def ingest_env(tmp_path, monkeypatch):
+    """Isolated chunk dir + clean stats + one owned mission per test."""
+    monkeypatch.setattr(settings, "capture_chunks_dir", tmp_path / "chunks")
+    chunk_ingest.reset_stats()
+    suffix = uuid.uuid4().hex[:8]
+    with SessionLocal() as db:
+        user = User(username=f"chunk-{suffix}", email=f"chunk-{suffix}@example.com")
+        db.add(user)
+        db.flush()
+        mission = CaptureMission(
+            owner_user_id=user.id, reason="chunk ingest test", state="running"
+        )
+        db.add(mission)
+        db.commit()
+        mission_id = mission.id
+    yield mission_id
+    chunk_ingest.reset_stats()
+
+
+class TestParseChunkPayload:
+    def test_valid_roundtrip(self):
+        gz = _pcap_gz()
+        parsed = chunk_ingest.parse_chunk_payload(_payload("a" * 36, 7, gz))
+        assert parsed.mission_id == "a" * 36
+        assert parsed.seq == 7
+        assert parsed.gzip_data == gz
+
+    def test_seq_boundaries(self):
+        for seq in (0, 0xFFFFFFFF):
+            parsed = chunk_ingest.parse_chunk_payload(_payload("a" * 36, seq))
+            assert parsed.seq == seq
+
+    def test_empty_payload_rejected(self):
+        with pytest.raises(ChunkPayloadError):
+            chunk_ingest.parse_chunk_payload(b"")
+
+    def test_short_payload_rejected(self):
+        with pytest.raises(ChunkPayloadError):
+            chunk_ingest.parse_chunk_payload(b"\x05ab")  # no room for seq
+
+    def test_zero_id_len_rejected(self):
+        with pytest.raises(ChunkPayloadError):
+            chunk_ingest.parse_chunk_payload(b"\x00" + struct.pack(">I", 0) + _pcap_gz())
+
+    def test_truncated_header_rejected(self):
+        # id_len claims 10 bytes of mission id but the payload ends early.
+        payload = struct.pack(">B", 10) + b"short" + struct.pack(">I", 1)
+        with pytest.raises(ChunkPayloadError):
+            chunk_ingest.parse_chunk_payload(payload)
+
+    def test_oversized_id_len_rejected(self):
+        payload = struct.pack(">B", 0xFF) + b"x" * 10
+        with pytest.raises(ChunkPayloadError):
+            chunk_ingest.parse_chunk_payload(payload)
+
+    def test_non_utf8_mission_id_rejected(self):
+        payload = struct.pack(">B", 2) + b"\xff\xfe" + struct.pack(">I", 0) + _pcap_gz()
+        with pytest.raises(ChunkPayloadError):
+            chunk_ingest.parse_chunk_payload(payload)
+
+    def test_bad_gzip_magic_rejected(self):
+        payload = struct.pack(">B", 3) + b"abc" + struct.pack(">I", 0) + b"PK\x03\x04zz"
+        with pytest.raises(ChunkPayloadError):
+            chunk_ingest.parse_chunk_payload(payload)
+
+
+class TestIngestChunk:
+    def test_store_file_row_and_stats(self, ingest_env):
+        mission_id = ingest_env
+        gz = _pcap_gz()
+        result = chunk_ingest.ingest_chunk("worker-a", mission_id, 0, gz)
+        assert result.outcome == "stored"
+        assert result.ack is True
+        assert result.size_bytes == len(gz)
+        assert result.sha256 == hashlib.sha256(gz).hexdigest()
+
+        path = Path(chunk_ingest.chunk_file_path(mission_id, "worker-a", 0))
+        assert path.read_bytes() == gz  # byte-identical persistence
+
+        with SessionLocal() as db:
+            row = db.query(CaptureChunk).filter_by(mission_id=mission_id).one()
+            assert row.agent_cn == "worker-a"
+            assert row.seq == 0
+            assert row.size_bytes == len(gz)
+            assert row.sha256 == result.sha256
+            assert row.received_at is not None
+            # Volume rule: a plain store is NOT audited (only duplicate /
+            # unknown-mission / malformed chunk events are).
+            audits = (
+                db.query(CaptureAudit).filter_by(mission_id=mission_id).all()
+            )
+            assert audits == []
+
+        assert chunk_ingest.mission_stats(mission_id) == MissionChunkStats(
+            received=1, acked=1, duplicates=0, unknown=0, stored_bytes=len(gz)
+        )
+
+    def test_file_layout_is_mission_and_agent_scoped(self, ingest_env):
+        mission_id = ingest_env
+        chunk_ingest.ingest_chunk("worker-a", mission_id, 7, _pcap_gz())
+        expected = (
+            settings.capture_chunks_dir
+            / mission_id
+            / "worker-a"
+            / "00000007.pcap.gz"
+        )
+        assert Path(chunk_ingest.chunk_file_path(mission_id, "worker-a", 7)) == expected
+        assert expected.exists()
+
+    def test_path_sanitized_against_traversal(self, ingest_env):
+        """A hostile agent CN cannot escape the chunks directory."""
+        mission_id = ingest_env
+        result = chunk_ingest.ingest_chunk("../../evil", mission_id, 0, _pcap_gz())
+        assert result.outcome == "stored"
+        path = Path(chunk_ingest.chunk_file_path(mission_id, "../../evil", 0))
+        assert ".." not in path.parts
+        assert path.exists()
+        assert settings.capture_chunks_dir in path.parents
+
+    def test_duplicate_delivery_noop_but_reported(self, ingest_env):
+        mission_id = ingest_env
+        gz = _pcap_gz()
+        first = chunk_ingest.ingest_chunk("worker-a", mission_id, 3, gz)
+        second = chunk_ingest.ingest_chunk("worker-a", mission_id, 3, gz)
+        assert first.outcome == "stored"
+        assert second.outcome == "duplicate"
+        assert second.ack is True  # re-ack is mandatory (idempotent)
+
+        with SessionLocal() as db:
+            rows = db.query(CaptureChunk).filter_by(mission_id=mission_id).all()
+            assert len(rows) == 1  # no second row
+            dup_audits = (
+                db.query(CaptureAudit)
+                .filter_by(mission_id=mission_id, action="chunk_duplicate")
+                .all()
+            )
+            assert len(dup_audits) == 1
+            assert dup_audits[0].agent_cn == "worker-a"
+            assert dup_audits[0].detail["conflict"] is False
+
+        path = Path(chunk_ingest.chunk_file_path(mission_id, "worker-a", 3))
+        assert path.read_bytes() == gz  # untouched by the redelivery
+        stats = chunk_ingest.mission_stats(mission_id)
+        assert (stats.received, stats.acked, stats.duplicates) == (2, 1, 1)
+
+    def test_conflicting_duplicate_keeps_first_capture(self, ingest_env):
+        """§4: payloads are identical bytes for a given (mission_id, seq).
+        A redelivery with different bytes must never overwrite the stored
+        capture; it is audited as a conflict and still re-acked."""
+        mission_id = ingest_env
+        gz1, gz2 = _pcap_gz(2), _pcap_gz(3)
+        assert gz1 != gz2
+        first = chunk_ingest.ingest_chunk("worker-a", mission_id, 0, gz1)
+        second = chunk_ingest.ingest_chunk("worker-a", mission_id, 0, gz2)
+        assert first.outcome == "stored"
+        assert second.outcome == "duplicate"
+        assert second.ack is True
+
+        with SessionLocal() as db:
+            row = db.query(CaptureChunk).filter_by(mission_id=mission_id).one()
+            assert row.sha256 == hashlib.sha256(gz1).hexdigest()
+            dup_audits = (
+                db.query(CaptureAudit)
+                .filter_by(mission_id=mission_id, action="chunk_duplicate")
+                .all()
+            )
+            assert len(dup_audits) == 1
+            assert dup_audits[0].detail["conflict"] is True
+
+        path = Path(chunk_ingest.chunk_file_path(mission_id, "worker-a", 0))
+        assert path.read_bytes() == gz1  # the FIRST stored capture wins
+
+    def test_unknown_mission_not_stored_not_acked(self, ingest_env, tmp_path):
+        ghost = "f0000000-0000-0000-0000-00000000000f"
+        result = chunk_ingest.ingest_chunk("worker-a", ghost, 3, _pcap_gz())
+        assert result.outcome == "unknown_mission"
+        assert result.ack is False  # never acked: the agent will retry
+
+        with SessionLocal() as db:
+            assert db.query(CaptureChunk).filter_by(mission_id=ghost).all() == []
+            audits = (
+                db.query(CaptureAudit)
+                .filter_by(mission_id=ghost, action="chunk_unknown_mission")
+                .all()
+            )
+            assert len(audits) == 1
+            assert audits[0].agent_cn == "worker-a"
+            assert audits[0].detail["seq"] == 3
+            assert audits[0].detail["size_bytes"] > 0
+
+        # Nothing was written under the unknown mission's scope.
+        assert not (settings.capture_chunks_dir / chunk_ingest._safe_component(ghost)).exists()
+        stats = chunk_ingest.mission_stats(ghost)
+        assert (stats.received, stats.unknown) == (1, 1)
+
+    def test_out_of_order_seqs_stored(self, ingest_env):
+        mission_id = ingest_env
+        for seq in (5, 2, 9, 0):
+            result = chunk_ingest.ingest_chunk("worker-a", mission_id, seq, _pcap_gz())
+            assert result.outcome == "stored"
+        with SessionLocal() as db:
+            rows = chunk_ingest.mission_chunk_rows(db, mission_id)
+        assert [row.seq for row in rows] == [0, 2, 5, 9]  # seq-ordered seam for milestone B
+        for seq in (0, 2, 5, 9):
+            assert Path(chunk_ingest.chunk_file_path(mission_id, "worker-a", seq)).exists()
+
+    def test_mission_chunk_rows_filters_by_agent(self, ingest_env):
+        mission_id = ingest_env
+        chunk_ingest.ingest_chunk("worker-a", mission_id, 0, _pcap_gz())
+        chunk_ingest.ingest_chunk("worker-b", mission_id, 0, _pcap_gz())
+        with SessionLocal() as db:
+            rows_a = chunk_ingest.mission_chunk_rows(db, mission_id, agent_cn="worker-a")
+            rows_all = chunk_ingest.mission_chunk_rows(db, mission_id)
+        assert [row.agent_cn for row in rows_a] == ["worker-a"]
+        assert [row.agent_cn for row in rows_all] == ["worker-a", "worker-b"]
+
+    def test_concurrent_same_seq_single_row(self, ingest_env):
+        """Racing deliveries of the same (mission, agent, seq): the unique
+        constraint guarantees exactly one row; the loser is a duplicate."""
+        mission_id = ingest_env
+        gz = _pcap_gz()
+
+        def deliver():
+            return chunk_ingest.ingest_chunk("worker-a", mission_id, 0, gz)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = [f.result() for f in (pool.submit(deliver), pool.submit(deliver))]
+
+        outcomes = sorted(r.outcome for r in results)
+        assert outcomes in (["duplicate", "stored"], ["stored", "stored"])
+        assert all(r.ack for r in results)  # both deliveries get acked
+        with SessionLocal() as db:
+            rows = db.query(CaptureChunk).filter_by(mission_id=mission_id).all()
+            assert len(rows) == 1
+        assert Path(chunk_ingest.chunk_file_path(mission_id, "worker-a", 0)).exists()

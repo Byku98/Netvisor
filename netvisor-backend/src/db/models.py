@@ -3,7 +3,17 @@
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import JSON, DateTime, Float, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import (
+    JSON,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -268,6 +278,59 @@ class CaptureMissionTask(Base):
     state: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
 
     mission: Mapped["CaptureMission"] = relationship(back_populates="tasks")
+
+
+class CaptureChunk(Base):
+    """One durably persisted mission chunk (live capture, slice 3).
+
+    Written by the dialer's chunk path (PROTOCOL.md section 4) BEFORE the
+    chunk_ack goes out (decision #16, ack-then-delete: the agent frees the
+    chunk on ack, so acking anything not yet durable would lose capture
+    data on the retry boundary). milestone A stores the raw gzipped
+    classic-pcap bytes; milestone B merges them per mission.
+
+    Idempotency anchor: UNIQUE (mission_id, agent_cn, seq) — deliberately
+    NOT (mission_id, seq) alone. A mission may span several agent hosts
+    (one CaptureMissionTask each) and every host streams its own
+    independent seq namespace for the SAME mission_id (PROTOCOL.md §4:
+    seq increments "per mission" as each agent counts it; missions are
+    independent streams). A bare (mission_id, seq) anchor would make host
+    B's seq 0 a "duplicate" of host A's and silently drop its capture.
+
+    agent_cn is the DELIVERING agent's cert CN (who actually captured the
+    bytes) and a plain string, not an FK — chunk provenance must survive
+    agent-row deletion, same rationale as the capture_audit columns.
+    """
+
+    __tablename__ = "capture_chunks"
+    __table_args__ = (
+        UniqueConstraint(
+            "mission_id",
+            "agent_cn",
+            "seq",
+            name="uq_capture_chunks_mission_agent_seq",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    mission_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("capture_missions.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    agent_cn: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    seq: Mapped[int] = mapped_column(Integer, nullable=False)
+    received_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_now, index=True
+    )
+    # Compressed (gzipped) payload size as delivered on the wire. The
+    # protocol size-cap metric counts UNCOMPRESSED pcap bytes
+    # (capture_missions.bundled_bytes) — milestone B fills that in when it
+    # decompresses; storing gzip bytes here keeps both meanings apart.
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    # sha256 of the exact delivered bytes: duplicate detection + integrity.
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
 
 
 class CaptureAudit(Base):

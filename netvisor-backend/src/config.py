@@ -132,6 +132,11 @@ class Settings(BaseSettings):
     capture_ca_key: Path | None = None
     capture_signing_key: Path | None = None
     capture_ca_dir: Path = data_dir / "capture-ca"
+    # Mission chunk store (slice 3 milestone A): raw gzipped classic-pcap
+    # chunk files as delivered by agents, scoped per (mission, agent).
+    # Milestone B merges them into the bundled pcap. Created lazily on
+    # first write — like pcapstore_dir, it stays absent until used.
+    capture_chunks_dir: Path = data_dir / "capture-chunks"
     # Static deploy token protecting the machine-facing CSR endpoint
     # (Authorization: Bearer). Unset = CSR endpoint disabled (403 always).
     # Never served via GET /api/config and never logged.
