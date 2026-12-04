@@ -1,0 +1,815 @@
+"""Mission finalization, orphan sweep and retention tests (slice 4).
+
+Covers the mission_complete -> standard-session finalization through the
+EXISTING pipeline (multi-pcap merge + pcapstore + sessions row, design
+decision #6), counter reconciliation against NV's own chunk state, the
+idempotent finalize guard (a repeat mission_complete / sweep re-run can
+never create a second session), graceful-stop finalization from the
+flushed partial chunk, the orphan sweep (PROTOCOL.md section 5: stale
+agent connection -> ORPHANED -> partial capture finalized), and the
+capture-artifact retention sweep. Chunk bodies are REAL classic pcaps
+carrying IP/UDP frames (same builder as test_mission_live) so the
+finalized session is asserted against parsing the same packets directly.
+NETVISOR_PACKET_SOURCE is forced to "scapy" like the other parser tests
+(tshark may be absent in CI).
+"""
+
+import gzip
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+# Reuse the TLS loopback FakeAgent + helpers from the dialer suite (the
+# same harness the real agent traffic runs through). The dialer_env
+# fixture lives in tests/conftest.py (shared by both suites).
+from test_capture_dialer import (  # noqa: E402
+    FakeAgent,
+    _auth_cookie,
+    _make_dial_agent,
+    _unique_cn,
+    wait_task_state,
+    wait_until,
+)
+from test_mission_live import _BASE_TS, Flow, _chunk_gz  # noqa: E402
+
+from src.config import settings
+from src.db.engine import SessionLocal
+from src.db.models import (
+    CaptureAgent,
+    CaptureAudit,
+    CaptureChunk,
+    CaptureMission,
+    CaptureMissionTask,
+)
+from src.db.models import (
+    Session as SessionModel,
+)
+from src.services import (
+    capture_lifecycle,
+    chunk_ingest,
+    mission_live,
+    pcap_store,
+)
+from src.services import (
+    dialer as dialer_module,
+)
+from src.services.parser import parse_pcap_bytes
+from src.services.topology import build_topology
+
+# Host vocabulary: A<->B then B<->C flows, strictly increasing timestamps
+# across chunks so the chronological merge order is deterministic and the
+# finalized topology must equal parsing the chunks in seq order directly.
+F_A_B = Flow("10.0.0.5", "10.0.0.9", dport=443)
+F_B_C = Flow("10.0.0.9", "10.0.0.7", dport=443)
+F_A_C = Flow("10.0.0.5", "10.0.0.7", dport=443)
+
+
+@pytest.fixture()
+def finalize_env(tmp_path, monkeypatch):
+    """Isolated chunk dir + cold live state + scapy engine (like the
+    mission_live fixture); the background orphan sweeper stays disabled
+    (conftest env) so tests drive the sweep deterministically."""
+    monkeypatch.setattr(settings, "capture_chunks_dir", tmp_path / "chunks")
+    monkeypatch.setenv("NETVISOR_PACKET_SOURCE", "scapy")
+    chunk_ingest.reset_stats()
+    mission_live.reset_live_state()
+    capture_lifecycle._finalize_backoff.clear()
+    yield tmp_path
+    chunk_ingest.reset_stats()
+    mission_live.reset_live_state()
+
+
+def _db_read(query_fn):
+    with SessionLocal() as session:
+        return query_fn(session)
+
+
+def _sessions_for_mission(mission_id: str) -> list[SessionModel]:
+    """Every session row whose capture_meta names this mission."""
+
+    def query(session):
+        rows = session.query(SessionModel).all()
+        return [
+            row
+            for row in rows
+            if (row.capture_meta or {}).get("mission_id") == mission_id
+        ]
+
+    return _db_read(query)
+
+
+def _audit_actions(mission_id: str) -> list[str]:
+    def query(session):
+        return [
+            row.action
+            for row in session.query(CaptureAudit)
+            .filter_by(mission_id=mission_id)
+            .order_by(CaptureAudit.id.asc())
+            .all()
+        ]
+
+    return _db_read(query)
+
+
+def _audit_rows(mission_id: str, action: str) -> list[CaptureAudit]:
+    def query(session):
+        return (
+            session.query(CaptureAudit)
+            .filter_by(mission_id=mission_id, action=action)
+            .all()
+        )
+
+    return _db_read(query)
+
+
+def _latest_mission(cn: str) -> CaptureMission | None:
+    def query(session):
+        task = (
+            session.query(CaptureMissionTask)
+            .filter_by(agent_cn=cn)
+            .order_by(CaptureMissionTask.id.desc())
+            .first()
+        )
+        return session.get(CaptureMission, task.mission_id) if task else None
+
+    return _db_read(query)
+
+
+def _latest_task(cn: str) -> CaptureMissionTask | None:
+    def query(session):
+        return (
+            session.query(CaptureMissionTask)
+            .filter_by(agent_cn=cn)
+            .order_by(CaptureMissionTask.id.desc())
+            .first()
+        )
+
+    return _db_read(query)
+
+
+def _ensure_agent(cn: str, *, status: str = "unknown") -> None:
+    with SessionLocal() as session:
+        agent = session.get(CaptureAgent, cn)
+        if agent is None:
+            session.add(CaptureAgent(cn=cn, status=status))
+        else:
+            agent.status = status
+        session.commit()
+
+
+def _store_chunk(mission_id: str, agent_cn: str, seq: int, gz: bytes) -> None:
+    result = chunk_ingest.ingest_chunk(
+        agent_cn, mission_id=mission_id, seq=seq, gzip_data=gz
+    )
+    assert result.outcome == "stored", result.outcome
+
+
+def _make_mission(owner_id: str, agent_cn: str, *, task_state: str = "completed") -> str:
+    """A mission + one task in the given state, committed (direct-DB path
+    for the deterministic finalize/sweep/retention tests)."""
+    with SessionLocal() as session:
+        mission = CaptureMission(
+            owner_user_id=owner_id,
+            reason="finalize test",
+            state=task_state,
+        )
+        session.add(mission)
+        session.flush()
+        session.add(
+            CaptureMissionTask(
+                mission_id=mission.id,
+                agent_cn=agent_cn,
+                filter_json={"proto": "tcp", "ports": [443], "capture_all": False},
+                state=task_state,
+            )
+        )
+        session.commit()
+        return mission.id
+
+
+def _sorted_elements(elements: dict) -> dict:
+    """Order-insensitive element comparison (merge order must not leak
+    into the assertion)."""
+    return {
+        "nodes": sorted((n["data"]["id"], n["data"]) for n in elements["nodes"]),
+        "edges": sorted((e["data"]["id"], e["data"]) for e in elements["edges"]),
+    }
+
+
+def _mission_body(cn: str, reason: str) -> dict:
+    return {
+        "reason": reason,
+        "duration_sec": 300,
+        "tasks": [{"agent_cn": cn, "filter": {"proto": "tcp", "ports": [443]}}],
+    }
+
+
+# ── Happy path end-to-end (TLS loopback FakeAgent) ──────────────────────
+
+
+class TestHappyPathFinalization:
+    def test_complete_finalizes_into_standard_session(
+        self, dialer_env, db, user, client
+    ):
+        """mission -> chunks streamed -> mission_complete -> ONE session in
+        pcapstore with the mission metadata, browsable with the standard
+        topology/packets endpoints; counters reconciled; one audit row per
+        transition."""
+        _, token = user
+        cn = _unique_cn()
+        chunk_bodies = {
+            0: _chunk_gz([F_A_B]),
+            1: _chunk_gz([F_B_C, F_A_C], base_ts=_BASE_TS + 1.0),
+        }
+        expected_packets = []
+        for seq in (0, 1):  # strict seq order per agent (PROTOCOL.md §4)
+            expected_packets += parse_pcap_bytes(gzip.decompress(chunk_bodies[seq]))
+        expected = build_topology(expected_packets, "expected")
+
+        with FakeAgent(
+            cn,
+            auto_complete=True,
+            chunk_plan=[0, 1],
+            chunk_bodies=chunk_bodies,
+            # closing counters that MATCH what NV stored (reconciliation
+            # passes silently on the happy path)
+            complete_stats={"packets": 3, "bytes": 360, "chunks_sent": 2},
+        ) as agent:
+            _make_dial_agent(db, cn, agent.port)
+            resp = client.post(
+                "/api/capture/missions",
+                json=_mission_body(cn, "investigate prometheus scrape path"),
+                cookies=_auth_cookie(token),
+            )
+            assert resp.status_code == 201
+            mission_id = resp.json()["id"]
+
+            wait_task_state(cn, "completed")
+            # Finalization runs synchronously in the complete handler.
+            wait_until(
+                lambda: _latest_mission(cn).session_id is not None,
+                message="mission was never finalized into a session",
+            )
+            mission = _latest_mission(cn)
+            assert mission.state == "completed"
+            assert mission.ended_at is not None
+            session_id = mission.session_id
+
+            # Exactly ONE session, linked on the mission row.
+            sessions = _sessions_for_mission(mission_id)
+            assert len(sessions) == 1
+            session_row = sessions[0]
+            assert session_row.id == session_id
+
+            # Landed in the content-addressed pcapstore like any upload.
+            assert pcap_store.is_blob_path(session_row.pcap_path)
+            assert Path(session_row.pcap_path).exists()
+            # The session never expires (logged-in owner, decision #14).
+            assert session_row.user_id == user[0].id
+            assert session_row.expires_at is None
+
+            # Mission metadata on the session (queryable for the UI; the
+            # FE branch decides what to surface).
+            meta = session_row.capture_meta
+            assert meta["mission_id"] == mission_id
+            assert meta["reason"] == "investigate prometheus scrape path"
+            assert meta["owner"] == user[0].username
+            assert meta["agents"] == [cn]
+            assert meta["filters"][cn]["ports"] == [443]
+            assert meta["counters"][cn]["chunks_sent"] == 2
+            assert meta["counters"][cn]["chunks_dropped"] == 0
+            # source_files = per-chunk provenance in merge order.
+            assert [f["name"] for f in session_row.source_files] == [
+                f"{cn}/00000000.pcap.gz",
+                f"{cn}/00000001.pcap.gz",
+            ]
+
+            # Browsable: standard topology endpoint == parsing the same
+            # packets directly.
+            topo = client.get(f"/api/sessions/{session_id}").json()
+            assert _sorted_elements(topo["elements"]) == _sorted_elements(
+                expected.model_dump()["elements"]
+            )
+            assert topo["stats"] == expected.model_dump()["stats"]
+            # Packet-table tooling works on the finalized session too.
+            packets = client.get(f"/api/sessions/{session_id}/packets").json()
+            assert packets["total"] == expected.stats.totalPackets
+
+            # Mission API exposes the linkage + per-host counters (FE
+            # branch navigates with them).
+            resp = client.get(
+                f"/api/capture/missions/{mission_id}", cookies=_auth_cookie(token)
+            )
+            assert resp.status_code == 200
+            assert resp.json()["session_id"] == session_id
+            assert resp.json()["tasks"][0]["detail"]["chunks_sent"] == 2
+            assert resp.json()["tasks"][0]["detail"]["packets"] == 3
+
+            # ONE audit row per transition on the happy path (the agent's
+            # post-accept status(running) frame is state-idempotent —
+            # no audit row for it).
+            assert _audit_actions(mission_id) == [
+                "mission_created",
+                "mission_offered",
+                "mission_accepted",
+                "mission_complete",
+                "mission_finalized",
+            ]
+            finalized = _audit_rows(mission_id, "mission_finalized")
+            assert len(finalized) == 1
+            assert finalized[0].detail["session_id"] == session_id
+            assert finalized[0].detail["chunks_merged"] == 2
+            # bundled_bytes = UNCOMPRESSED pcap bytes (apply loop).
+            assert mission.bundled_bytes > 0
+
+    def test_duplicate_complete_never_creates_a_second_session(
+        self, dialer_env, db, user, client
+    ):
+        """Idempotent finalize: a duplicate mission_complete is ignored
+        (terminal task guard) and the session count stays at one."""
+        _, token = user
+        cn = _unique_cn()
+        chunk_bodies = {0: _chunk_gz([F_A_B])}
+        with FakeAgent(
+            cn,
+            auto_complete=True,
+            chunk_plan=[0],
+            chunk_bodies=chunk_bodies,
+            complete_stats={"chunks_sent": 1},
+        ) as agent:
+            _make_dial_agent(db, cn, agent.port)
+            resp = client.post(
+                "/api/capture/missions",
+                json=_mission_body(cn, "dup complete test"),
+                cookies=_auth_cookie(token),
+            )
+            mission_id = resp.json()["id"]
+            wait_until(
+                lambda: _latest_mission(cn).session_id is not None,
+                message="mission was never finalized",
+            )
+            first_session = _latest_mission(cn).session_id
+
+            # Duplicate mission_complete (reconnect race / agent retry):
+            # ignored outright — no second audit row, no second finalize.
+            dialer_module._handle_mission_complete(
+                cn,
+                mission_id,
+                {
+                    "type": "mission_complete",
+                    "mission_id": mission_id,
+                    "state": "completed",
+                    "chunks_sent": 1,
+                },
+            )
+            assert len(_audit_rows(mission_id, "mission_complete")) == 1
+
+            # A re-run of the orphan sweep must not create a session either.
+            capture_lifecycle.run_orphan_sweep()
+            sessions = _sessions_for_mission(mission_id)
+            assert len(sessions) == 1
+            assert sessions[0].id == first_session
+
+
+# ── Finalize internals (direct-DB, deterministic) ───────────────────────
+
+
+class TestFinalizeIdempotency:
+    def test_double_finalize_and_sweep_rerun_create_one_session(
+        self, finalize_env, user
+    ):
+        u, _ = user
+        cn = _unique_cn()
+        mission_id = _make_mission(u.id, cn)
+        _store_chunk(mission_id, cn, 0, _chunk_gz([F_A_B]))
+        _store_chunk(mission_id, cn, 1, _chunk_gz([F_B_C], base_ts=_BASE_TS + 1.0))
+
+        first = capture_lifecycle.finalize_mission(mission_id)
+        assert first["status"] == "finalized"
+        assert first["session_id"]
+        second = capture_lifecycle.finalize_mission(mission_id)
+        assert second["status"] == "already"
+        assert second["session_id"] == first["session_id"]
+
+        # The sweep's retry scan skips finalized missions.
+        capture_lifecycle.run_orphan_sweep()
+        sessions = _sessions_for_mission(mission_id)
+        assert len(sessions) == 1
+        assert len(_audit_rows(mission_id, "mission_finalized")) == 1
+
+    def test_finalize_requires_all_tasks_terminal(self, finalize_env, user):
+        """A finalize call for a still-live mission must not stamp a
+        session mid-capture (defense-in-depth aggregate recompute)."""
+        u, _ = user
+        cn = _unique_cn()
+        mission_id = _make_mission(u.id, cn, task_state="running")
+        _ensure_agent(cn, status="online")
+        with SessionLocal() as session:
+            agent = session.get(CaptureAgent, cn)
+            agent.last_seen_at = datetime.now(UTC)  # fresh: never swept
+            session.commit()
+        _store_chunk(mission_id, cn, 0, _chunk_gz([F_A_B]))
+
+        outcome = capture_lifecycle.finalize_mission(mission_id)
+        assert outcome["status"] == "not_terminal"
+        assert _sessions_for_mission(mission_id) == []
+        assert len(_audit_rows(mission_id, "mission_finalized")) == 0
+
+    def test_zero_chunk_mission_finalizes_without_session(self, finalize_env, user):
+        """A terminal mission with NO stored chunks (everything dropped /
+        never delivered) finalizes WITHOUT a session — stamped + audited,
+        never retried into existence."""
+        u, _ = user
+        cn = _unique_cn()
+        mission_id = _make_mission(u.id, cn)
+        outcome = capture_lifecycle.finalize_mission(mission_id)
+        assert outcome["status"] == "finalized"
+        assert outcome["session_id"] is None
+        rows = _audit_rows(mission_id, "mission_finalized")
+        assert len(rows) == 1
+        assert rows[0].detail["session_id"] is None
+        assert _sessions_for_mission(mission_id) == []
+        # Idempotent: a re-run stays sessionless and writes no new audit.
+        again = capture_lifecycle.finalize_mission(mission_id)
+        assert again["status"] == "already"
+        assert len(_audit_rows(mission_id, "mission_finalized")) == 1
+
+
+# ── Counter reconciliation ──────────────────────────────────────────────
+
+
+class TestCounterReconciliation:
+    def test_chunks_dropped_audited_and_finalize_not_blocked(
+        self, dialer_env, db, user, client, caplog
+    ):
+        """chunks_dropped > 0 -> its own audit row with the count; a
+        chunks_sent mismatch is logged (never blocks); the mission still
+        finalizes from what NV has."""
+        _, token = user
+        cn = _unique_cn()
+        chunk_bodies = {0: _chunk_gz([F_A_B])}
+        with FakeAgent(
+            cn,
+            auto_complete=True,
+            chunk_plan=[0],
+            chunk_bodies=chunk_bodies,
+            # agent claims 3 sent / 2 dropped while NV stored 1
+            complete_stats={"chunks_sent": 3, "chunks_dropped": 2},
+        ) as agent:
+            _make_dial_agent(db, cn, agent.port)
+            resp = client.post(
+                "/api/capture/missions",
+                json=_mission_body(cn, "dropped chunks test"),
+                cookies=_auth_cookie(token),
+            )
+            mission_id = resp.json()["id"]
+            wait_until(
+                lambda: _latest_mission(cn).session_id is not None,
+                message="finalize was blocked by counter mismatch",
+            )
+            assert _latest_mission(cn).state == "completed"
+
+            drops = _audit_rows(mission_id, "agent_chunks_dropped")
+            assert len(drops) == 1
+            assert drops[0].agent_cn == cn
+            assert drops[0].detail["count"] == 2
+            assert drops[0].detail["chunks_sent"] == 3
+            assert drops[0].detail["nv_chunks_stored"] == 1
+
+            # The shortfall is visible in the finalize audit detail.
+            finalized = _audit_rows(mission_id, "mission_finalized")[0]
+            assert finalized.detail["chunks_stored"] == 1
+            assert finalized.detail["chunks_merged"] == 1
+
+            # Mismatch logged, finalize not blocked.
+            assert any("counter mismatch" in r.getMessage() for r in caplog.records)
+
+    def test_status_counters_persisted_on_the_task(
+        self, dialer_env, db, user, client
+    ):
+        """Progress counters from mission_status frames persist on the
+        task (agent_stats) and flow through the mission API detail."""
+        _, token = user
+        cn = _unique_cn()
+        with FakeAgent(cn) as agent:  # holds the mission running
+            _make_dial_agent(db, cn, agent.port)
+            resp = client.post(
+                "/api/capture/missions",
+                json=_mission_body(cn, "counter persistence test"),
+                cookies=_auth_cookie(token),
+            )
+            mission_id = resp.json()["id"]
+            wait_task_state(cn, "running")
+            # The accept -> status(running) flow carries no counters, so
+            # agent_stats is still null; a status frame WITH counters must
+            # land on the task.
+            task = _latest_task(cn)
+            assert task.agent_stats is None
+            dialer_module._handle_mission_status(
+                cn,
+                mission_id,
+                {
+                    "type": "mission_status",
+                    "mission_id": mission_id,
+                    "state": "running",
+                    "detail": "progress",
+                    "packets": 1203,
+                    "bytes": 98304,
+                    "chunks_sent": 3,
+                    "chunks_acked": 3,
+                    "chunks_buffered": 0,
+                    "chunks_dropped": 0,
+                },
+            )
+            task = _latest_task(cn)
+            assert task.agent_stats["chunks_sent"] == 3
+            assert task.agent_stats["chunks_acked"] == 3
+            assert task.agent_stats["packets"] == 1203
+
+            resp = client.get(
+                f"/api/capture/missions/{mission_id}", cookies=_auth_cookie(token)
+            )
+            detail = resp.json()["tasks"][0]["detail"]
+            assert detail["chunks_acked"] == 3
+
+
+# ── Graceful stop (flush partial chunk -> status stopped -> finalize) ──
+
+
+class TestGracefulStopFinalization:
+    def test_stop_finalizes_from_the_flushed_partial_chunk(
+        self, dialer_env, db, user, client
+    ):
+        _, token = user
+        cn = _unique_cn()
+        chunk_bodies = {0: _chunk_gz([F_A_B])}
+        with FakeAgent(cn, chunk_after_stop=True, chunk_bodies=chunk_bodies) as agent:
+            _make_dial_agent(db, cn, agent.port)
+            resp = client.post(
+                "/api/capture/missions",
+                json=_mission_body(cn, "graceful stop test"),
+                cookies=_auth_cookie(token),
+            )
+            mission_id = resp.json()["id"]
+            wait_task_state(cn, "running")
+            resp = client.post(
+                f"/api/capture/missions/{mission_id}/stop",
+                cookies=_auth_cookie(token),
+            )
+            assert resp.status_code == 200
+
+            wait_task_state(cn, "stopped")
+            wait_until(
+                lambda: _latest_mission(cn).session_id is not None,
+                message="graceful stop never finalized the partial capture",
+            )
+            mission = _latest_mission(cn)
+            assert mission.state == "stopped"
+            session_row = _sessions_for_mission(mission_id)[0]
+
+            # The session holds exactly the flushed partial chunk.
+            expected = build_topology(
+                parse_pcap_bytes(gzip.decompress(chunk_bodies[0])), "expected"
+            )
+            topo = client.get(f"/api/sessions/{session_row.id}").json()
+            assert topo["stats"] == expected.model_dump()["stats"]
+
+            # Audit: stop requested AND confirmed (the status(stopped)
+            # frame is a REAL transition: stopping -> stopped), then
+            # finalized. The post-accept status(running) frame is
+            # state-idempotent (no row).
+            assert _audit_actions(mission_id) == [
+                "mission_created",
+                "mission_offered",
+                "mission_accepted",
+                "mission_stop_requested",
+                "mission_status",
+                "mission_finalized",
+            ]
+
+    def test_refused_mission_finalizes_without_a_session(self, finalize_env, user):
+        """A refusal that makes every task terminal finalizes the (data
+        free) mission without a session; the refusal code persists on the
+        task detail."""
+        u, _ = user
+        cn = _unique_cn()
+        mission_id = _make_mission(u.id, cn, task_state="starting")
+        dialer_module._handle_mission_refuse(
+            cn, mission_id, "filter_not_allowed", "ports [22] not in approved list"
+        )
+        mission = _db_read(lambda s: s.get(CaptureMission, mission_id))
+        assert mission.state == "failed"
+        assert mission.finalized_at is not None
+        assert mission.session_id is None
+        assert _sessions_for_mission(mission_id) == []
+        task = _latest_task(cn)
+        assert task.state == "failed"
+        assert task.agent_stats["refuse_code"] == "filter_not_allowed"
+        assert task.agent_stats["refuse_detail"] == "ports [22] not in approved list"
+
+
+# ── Orphan sweep (PROTOCOL.md §5) ───────────────────────────────────────
+
+
+class TestOrphanSweep:
+    def test_stale_agent_task_orphaned_and_partial_capture_finalized(
+        self, finalize_env, user, monkeypatch
+    ):
+        """Connection dead beyond the threshold -> task ORPHANED, audit
+        row, partial capture finalized into a session, status published."""
+        u, _ = user
+        cn = _unique_cn()
+        mission_id = _make_mission(u.id, cn, task_state="running")
+        _ensure_agent(cn, status="offline")
+        with SessionLocal() as session:
+            agent = session.get(CaptureAgent, cn)
+            agent.last_seen_at = datetime.now(UTC) - timedelta(
+                seconds=settings.capture_orphan_threshold_sec + 60
+            )
+            session.commit()
+        _store_chunk(mission_id, cn, 0, _chunk_gz([F_A_B]))
+        _store_chunk(mission_id, cn, 1, _chunk_gz([F_B_C], base_ts=_BASE_TS + 1.0))
+
+        published: list[tuple] = []
+        monkeypatch.setattr(
+            mission_live, "publish_status", lambda *args, **kw: published.append(args)
+        )
+
+        transitions = capture_lifecycle.run_orphan_sweep()
+        # Mission-scoped: other tests' stale rows may legitimately be
+        # swept too (shared DB) — this mission must be among them.
+        assert {"mission_id": mission_id, "agent_cn": cn} in transitions
+
+        mission = _db_read(lambda s: s.get(CaptureMission, mission_id))
+        assert mission.state == "orphaned"
+        assert mission.ended_at is not None
+        task = _latest_task(cn)
+        assert task.state == "orphaned"
+
+        # Partial capture (the 2 delivered chunks) finalized.
+        assert mission.session_id is not None
+        assert len(_sessions_for_mission(mission_id)) == 1
+
+        orphaned = _audit_rows(mission_id, "mission_orphaned")
+        assert len(orphaned) == 1
+        assert orphaned[0].agent_cn == cn
+        assert orphaned[0].detail["threshold_sec"] == (
+            settings.capture_orphan_threshold_sec
+        )
+        assert len(_audit_rows(mission_id, "mission_finalized")) == 1
+
+        # The orphan transition surfaced through the mission status events.
+        assert any(
+            args[0] == mission_id and args[1] == "orphaned" for args in published
+        )
+
+    def test_sweep_is_idempotent_and_spares_fresh_agents(self, finalize_env, user):
+        """A second sweep run must not re-orphan or double-audit; an agent
+        seen recently (within the threshold) is left alone."""
+        u, _ = user
+        cn = _unique_cn()
+        mission_id = _make_mission(u.id, cn, task_state="running")
+        _ensure_agent(cn, status="online")
+        with SessionLocal() as session:
+            agent = session.get(CaptureAgent, cn)
+            agent.last_seen_at = datetime.now(UTC) - timedelta(seconds=2)
+            session.commit()
+
+        assert capture_lifecycle.run_orphan_sweep() == []
+        assert _latest_task(cn).state == "running"
+
+        # Now the agent goes silent beyond the threshold; the first sweep
+        # orphans, the second is a no-op (mission-scoped assertions — the
+        # shared DB may hold other tests' stale rows).
+        with SessionLocal() as session:
+            agent = session.get(CaptureAgent, cn)
+            agent.status = "offline"
+            agent.last_seen_at = datetime.now(UTC) - timedelta(
+                seconds=settings.capture_orphan_threshold_sec + 10
+            )
+            session.commit()
+        mine = [
+            t
+            for t in capture_lifecycle.run_orphan_sweep()
+            if t["mission_id"] == mission_id
+        ]
+        assert len(mine) == 1
+        assert not [
+            t
+            for t in capture_lifecycle.run_orphan_sweep()
+            if t["mission_id"] == mission_id
+        ]
+        assert len(_audit_rows(mission_id, "mission_orphaned")) == 1
+
+    def test_sweep_retries_unfinalized_terminal_missions(
+        self, finalize_env, user, monkeypatch
+    ):
+        """A terminal mission whose earlier finalize attempt failed
+        (mission_finalize_failed) is picked up by the sweep's retry scan —
+        throttled by the failure backoff (no audit spam)."""
+        u, _ = user
+        cn = _unique_cn()
+        mission_id = _make_mission(u.id, cn)  # completed task -> terminal
+        _store_chunk(mission_id, cn, 0, _chunk_gz([F_A_B]))
+        real_build = capture_lifecycle._build_merged_capture
+
+        def failing_build(candidate):
+            if candidate == mission_id:
+                raise RuntimeError("simulated storage failure")
+            return real_build(candidate)
+
+        monkeypatch.setattr(capture_lifecycle, "_build_merged_capture", failing_build)
+        with pytest.raises(RuntimeError):
+            capture_lifecycle.finalize_mission(mission_id)
+        assert _db_read(lambda s: s.get(CaptureMission, mission_id)).finalized_at is None
+        assert len(_audit_rows(mission_id, "mission_finalize_failed")) == 1
+
+        # Sweep with the failure still in place: the backoff suppresses
+        # both the retry and the audit spam.
+        capture_lifecycle.run_orphan_sweep()
+        assert _db_read(lambda s: s.get(CaptureMission, mission_id)).finalized_at is None
+        assert len(_audit_rows(mission_id, "mission_finalize_failed")) == 1
+
+        # Backoff cleared -> the sweep's retry scan finalizes it for real.
+        monkeypatch.setattr(capture_lifecycle, "_build_merged_capture", real_build)
+        capture_lifecycle._finalize_backoff[mission_id] = 0.0
+        capture_lifecycle.run_orphan_sweep()
+        mission = _db_read(lambda s: s.get(CaptureMission, mission_id))
+        assert mission.session_id is not None
+        assert len(_sessions_for_mission(mission_id)) == 1
+
+
+# ── Retention (capture_retention_days) ──────────────────────────────────
+
+
+class TestRetentionSweep:
+    def test_expired_finalized_mission_loses_chunk_files(
+        self, finalize_env, user, monkeypatch
+    ):
+        u, _ = user
+        cn = _unique_cn()
+        mission_id = _make_mission(u.id, cn)
+        _store_chunk(mission_id, cn, 0, _chunk_gz([F_A_B]))
+        outcome = capture_lifecycle.finalize_mission(mission_id)
+        assert outcome["session_id"]
+        monkeypatch.setattr(settings, "capture_retention_days", 1)
+        with SessionLocal() as session:
+            mission = session.get(CaptureMission, mission_id)
+            mission.ended_at = datetime.now(UTC) - timedelta(days=2)
+            session.commit()
+
+        mission_dir = settings.capture_chunks_dir / mission_id
+        assert list(mission_dir.glob("**/*.pcap.gz"))  # files exist before
+
+        with SessionLocal() as db:
+            pruned = capture_lifecycle.sweep_capture_artifacts(db)
+        assert pruned["missions"] == [mission_id]
+        assert pruned["files_removed"] == 1
+        assert not list(mission_dir.glob("**/*.pcap.gz"))
+        # topology.json (persisted live graph) and the chunk rows stay —
+        # the mission's final live view and counters keep working.
+        assert (mission_dir / "topology.json").exists()
+        with SessionLocal() as session:
+            assert (
+                session.query(CaptureChunk).filter_by(mission_id=mission_id).count()
+                == 1
+            )
+        # One audit row for the prune.
+        assert len(_audit_rows(mission_id, "capture_artifacts_pruned")) == 1
+        # Second run: nothing left to remove, no new audit row.
+        with SessionLocal() as db:
+            again = capture_lifecycle.sweep_capture_artifacts(db)
+        assert again["files_removed"] == 0
+        assert len(_audit_rows(mission_id, "capture_artifacts_pruned")) == 1
+
+    def test_infinite_retention_removes_nothing(self, finalize_env, user, monkeypatch):
+        u, _ = user
+        cn = _unique_cn()
+        mission_id = _make_mission(u.id, cn)
+        _store_chunk(mission_id, cn, 0, _chunk_gz([F_A_B]))
+        capture_lifecycle.finalize_mission(mission_id)
+        monkeypatch.setattr(settings, "capture_retention_days", 0)
+        with SessionLocal() as db:
+            pruned = capture_lifecycle.sweep_capture_artifacts(db)
+        assert pruned == {"missions": [], "files_removed": 0}
+        assert list((settings.capture_chunks_dir / mission_id).glob("**/*.pcap.gz"))
+
+    def test_unfinalized_missions_are_never_pruned(
+        self, finalize_env, user, monkeypatch
+    ):
+        """Without a session the raw chunks are the ONLY copy — retention
+        must not touch them even when the mission is ancient."""
+        u, _ = user
+        cn = _unique_cn()
+        mission_id = _make_mission(u.id, cn)
+        _store_chunk(mission_id, cn, 0, _chunk_gz([F_A_B]))
+        monkeypatch.setattr(settings, "capture_retention_days", 1)
+        with SessionLocal() as session:
+            mission = session.get(CaptureMission, mission_id)
+            mission.ended_at = datetime.now(UTC) - timedelta(days=30)
+            session.commit()
+        with SessionLocal() as db:
+            pruned = capture_lifecycle.sweep_capture_artifacts(db)
+        assert pruned["files_removed"] == 0
+        assert list((settings.capture_chunks_dir / mission_id).glob("**/*.pcap.gz"))

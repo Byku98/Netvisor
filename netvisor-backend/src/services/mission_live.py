@@ -657,6 +657,7 @@ def _mission_brief(mission: CaptureMission | None, mission_id: str) -> dict:
             "started_at": None,
             "ended_at": None,
             "bundled_bytes": 0,
+            "session_id": None,
         }
     return {
         "id": mission.id,
@@ -666,6 +667,9 @@ def _mission_brief(mission: CaptureMission | None, mission_id: str) -> dict:
         ),
         "ended_at": mission.ended_at.isoformat() if mission.ended_at else None,
         "bundled_bytes": int(mission.bundled_bytes or 0),
+        # Slice 4: set once the mission finalized into a standard session —
+        # the FE branch navigates mission -> session through it.
+        "session_id": mission.session_id,
     }
 
 

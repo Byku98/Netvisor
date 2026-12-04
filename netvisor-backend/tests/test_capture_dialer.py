@@ -52,31 +52,6 @@ def wait_until(predicate, timeout=15.0, interval=0.2, message="condition not met
     raise AssertionError(f"{message} within {timeout}s")
 
 
-@pytest.fixture()
-def dialer_env(tmp_path, monkeypatch):
-    """Isolated capture material + cold caches + a fresh dialer thread,
-    reset before AND after each test (mirrors capture_env in
-    test_capture_registry_csr.py, plus the dialer singleton)."""
-    ca_dir = tmp_path / "capture-ca"
-    monkeypatch.setattr(settings, "capture_ca_dir", ca_dir)
-    monkeypatch.setattr(settings, "capture_ca_cert", None)
-    monkeypatch.setattr(settings, "capture_ca_key", None)
-    monkeypatch.setattr(settings, "capture_signing_key", None)
-    monkeypatch.setattr(settings, "capture_heartbeat_interval_sec", 4)
-    dialer_module.reset_dialer()
-    capture_ca.reset_capture_ca_cache()
-    chunk_ingest.reset_stats()
-    mission_live.reset_live_state()
-    # Warm the CA cache in the main thread BEFORE any dialer/agent thread
-    # can load-or-generate concurrently: two racing generators would write
-    # different CA material and fail every handshake.
-    capture_ca.get_capture_ca()
-    yield ca_dir
-    dialer_module.reset_dialer()
-    capture_ca.reset_capture_ca_cache()
-    mission_live.reset_live_state()
-
-
 def _unique_cn(prefix: str = "agent") -> str:
     """Unique agent CN per test (the test DB is shared across tests and
     route commits persist — see _unique_cn in test_capture_missions.py)."""
@@ -170,6 +145,7 @@ class FakeAgent:
         chunk_after_stop: bool = False,
         bogus_starting: bool = False,
         chunk_bodies: dict[int, bytes] | None = None,
+        complete_stats: dict | None = None,
     ):
         self.cn = cn
         self.protocol = protocol
@@ -214,6 +190,10 @@ class FakeAgent:
         # Send a bogus mission_status(starting) right after status(running)
         # (status-downgrade guard test).
         self.bogus_starting = bogus_starting
+        # Overrides for the auto mission_complete closing stats (defaults
+        # mirror the protocol example). Used by the finalization tests to
+        # produce matching / mismatching / dropped-counter scenarios.
+        self.complete_stats = complete_stats or {}
         self.received: list[dict] = []
         self.received_times: list[float] = []  # monotonic, aligned with received
         self.received_types: list[int] = []
@@ -538,23 +518,32 @@ class FakeAgent:
                     asyncio.create_task(self._stream_chunks(writer, mission_id))
                 )
             if self.auto_complete:
+                complete = {
+                    "type": "mission_complete",
+                    "mission_id": mission_id,
+                    "state": "completed",
+                    "detail": "window_end",
+                    "packets": 3,
+                    "bytes": 120,
+                    "chunks_sent": 1,
+                    "chunks_dropped": 0,
+                }
+                complete.update(self.complete_stats)
                 await self._send(
                     writer,
                     frame_codec.MISSION_COMPLETE,
-                    {
-                        "type": "mission_complete",
-                        "mission_id": mission_id,
-                        "state": "completed",
-                        "detail": "window_end",
-                        "packets": 3,
-                        "bytes": 120,
-                        "chunks_sent": 1,
-                        "chunks_dropped": 0,
-                    },
+                    complete,
                 )
         elif frame_type == frame_codec.MISSION_STOP:
             if self.silent_stop:
                 return  # recorded above; never confirmed
+            if self.chunk_after_stop:
+                # §3 graceful stop: the agent flushes the partial chunk
+                # and delivers buffered chunks BEFORE reporting status
+                # stopped ("...flushes the partial chunk, delivers
+                # buffered chunks best-effort, then reports status
+                # stopped").
+                await self._send_chunk(writer, message.get("mission_id"), 0)
             await self._send(
                 writer,
                 frame_codec.MISSION_STATUS,
@@ -565,10 +554,6 @@ class FakeAgent:
                     "detail": "stopped",
                 },
             )
-            if self.chunk_after_stop:
-                # §3 graceful stop: the partial-chunk flush + buffered
-                # delivery happen AFTER the stop was acknowledged.
-                await self._send_chunk(writer, message.get("mission_id"), 0)
         # ERROR / unknown types: recorded only, no response.
 
     async def _send(self, writer: asyncio.StreamWriter, frame_type: int, message: dict) -> None:

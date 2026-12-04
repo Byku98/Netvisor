@@ -47,6 +47,11 @@ os.environ["NETVISOR_LLM_API_KEY"] = ""
 # exercise it monkeypatch settings.ga4_measurement_id explicitly).
 os.environ["NETVISOR_GA4_MEASUREMENT_ID"] = ""
 os.environ["NETVISOR_JWT_SECRET"] = "test-secret"
+# Slice 4: the background orphan sweeper (owned by the dialer thread) is
+# DISABLED in tests — tests that exercise orphan handling call
+# capture_lifecycle.run_orphan_sweep() directly for determinism instead of
+# racing a background thread.
+os.environ["NETVISOR_CAPTURE_ORPHAN_SWEEP_ENABLED"] = "false"
 
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -91,6 +96,34 @@ def client():
 
 def auth_cookie(token: str) -> dict:
     return {"access_token": token}
+
+
+@pytest.fixture()
+def dialer_env(tmp_path, monkeypatch):
+    """Isolated capture material + cold caches + a fresh dialer thread,
+    reset before AND after each test (shared by the dialer loopback suite
+    and the finalization suite — both drive real TLS agent traffic)."""
+    from src.services import capture_ca, chunk_ingest, mission_live
+    from src.services import dialer as dialer_module
+
+    ca_dir = tmp_path / "capture-ca"
+    monkeypatch.setattr(settings, "capture_ca_dir", ca_dir)
+    monkeypatch.setattr(settings, "capture_ca_cert", None)
+    monkeypatch.setattr(settings, "capture_ca_key", None)
+    monkeypatch.setattr(settings, "capture_signing_key", None)
+    monkeypatch.setattr(settings, "capture_heartbeat_interval_sec", 4)
+    dialer_module.reset_dialer()
+    capture_ca.reset_capture_ca_cache()
+    chunk_ingest.reset_stats()
+    mission_live.reset_live_state()
+    # Warm the CA cache in the main thread BEFORE any dialer/agent thread
+    # can load-or-generate concurrently: two racing generators would write
+    # different CA material and fail every handshake.
+    capture_ca.get_capture_ca()
+    yield ca_dir
+    dialer_module.reset_dialer()
+    capture_ca.reset_capture_ca_cache()
+    mission_live.reset_live_state()
 
 
 @pytest.fixture()

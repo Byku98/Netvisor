@@ -86,8 +86,10 @@ class MissionCreateRequest(BaseModel):
 class MissionTaskOut(BaseModel):
     """Per-host task as returned by the mission API.
 
-    detail stays null until the mission_status/mission_refuse frames of a
-    later slice start carrying per-host detail.
+    detail carries the agent-reported per-host record the dialer persists
+    (slice 4): the mission_complete closing counters (packets, bytes,
+    chunks_sent/acked/dropped per PROTOCOL.md §3) and/or the mission_refuse
+    code/detail. null until the agent reports something.
     """
 
     id: int
@@ -109,4 +111,8 @@ class MissionOut(BaseModel):
     ended_at: datetime | None = None
     requested_duration_sec: int | None = None
     bundled_bytes: int = 0
+    # Slice 4: id of the standard session the mission finalized into
+    # (null until then — finalization creates it through the regular
+    # session pipeline once every task is terminal).
+    session_id: str | None = None
     tasks: list[MissionTaskOut] = []

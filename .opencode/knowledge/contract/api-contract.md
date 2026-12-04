@@ -77,6 +77,129 @@ belong to their session alone. Topology JSON stays per-session
 - `POST /api/auth/register|login|google|logout`, `GET /api/auth/me`
 - `GET  /api/users/me/sessions` — auth-required session list
 
+## Live capture (Branch 2 mission service — wire protocol v1; ground truth: netvisor-agent/docs/PROTOCOL.md)
+
+Machine-facing CSR (NOT user-JWT auth — protected by the static deploy
+token `NETVISOR_CAPTURE_DEPLOY_TOKEN` via `Authorization: Bearer`;
+endpoint disabled entirely, always 403, when the token is unset):
+- `POST /api/agents/csr` — body `{csr_pem, listen_addr?, listen_port?}`.
+  Issues the agent's host client certificate (CN = host identity) from the
+  capture CA (external via NETVISOR_CAPTURE_CA_CERT/KEY, auto-generated
+  self-signed CA under capture_ca_dir otherwise) and upserts the agent
+  registry row. 200 `{cert_pem}`; 403 invalid/missing deploy token (the
+  token is never logged); 400 unparseable/self-inconsistent CSR; 422 no
+  commonName (or >255 chars). Audit row `agent_issued`.
+
+Owner-scoped mission API (JWT cookie; decision #21 strict per-user
+ownership — foreign or missing ids answer 404, no existence leak):
+- `POST /api/capture/missions` — body `{reason` (mandatory, whitespace
+  stripped, non-empty), `duration_sec?` (<= capture_max_mission_duration_sec,
+  default 900), `tasks: [{agent_cn, interfaces?, filter}]`}; filter =
+  `{proto: tcp|udp|any, ports?: [int], hosts?: [ip], capture_all: bool}`
+  (PROTOCOL.md §8 — an empty filter matches NOTHING, so missions must
+  constrain ports or set capture_all; hosts = bare IPs, single address
+  family). 201 MissionOut. 400 validation (unknown agent, no listen
+  endpoint, no approved manifest, port not in the agent's approved_ports,
+  unfiltered capture not allowed, bad host/interface); 409 per-agent
+  concurrency cap (capture_max_concurrent_per_agent, default 2 —
+  "stopping" tasks still hold their slot until the agent confirms).
+  The dialer dispatches signed offers fire-and-forget after commit.
+- MissionOut shape (create/list/detail/stop): `{id, reason, state,
+  created_at, started_at, ended_at, requested_duration_sec, bundled_bytes,
+  session_id, tasks: [{id, agent_cn, state, filter_json, interfaces,
+  detail}]}`. `bundled_bytes` = UNCOMPRESSED pcap bytes (the protocol
+  size-cap metric). `session_id` = id of the standard session the mission
+  finalized into (null until then). task `detail` = the agent-reported
+  per-host record the dialer persists: mission_complete closing counters
+  (`packets, bytes, chunks_sent, chunks_acked, chunks_buffered,
+  chunks_dropped, detail` — whichever the frame carried) and/or
+  mission_refuse (`refuse_code, refuse_detail`); null until reported.
+- `GET  /api/capture/missions` — the caller's own missions, newest first.
+- `GET  /api/capture/missions/{id}` — detail, 404 own-only.
+- `POST /api/capture/missions/{id}/stop` — records the stop REQUEST:
+  every non-terminal task flips to the NV-internal `stopping` state (the
+  stop survives reconnects — the dialer re-sends mission_stop), audit
+  `mission_stop_requested`, dialer delivery. 409 when already terminal.
+  The agent's mission_status frames drive the actual transition.
+- `GET  /api/capture/missions/{id}/stream` — SSE live topology stream,
+  owner-scoped like the other mission endpoints (cookie auth works with
+  EventSource), media type text/event-stream. Events:
+  - `snapshot` — the CURRENT full state, on connect and as the FINAL
+    event before a clean close on a terminal state:
+    `{mission: {id, state, started_at, ended_at, bundled_bytes,
+    session_id}, topology: {sessionId, filename, elements: {nodes,
+    edges}, stats}, counters: {chunks_stored, chunks_applied,
+    chunk_bytes, bundled_bytes}}` — `topology` is byte-shape-compatible
+    with GET /api/sessions/{id}/topology (Cytoscape nodes/edges/stats).
+  - `delta` — as chunks are applied; carries ONLY the new/updated
+    elements (the FE merges by element id): `{seq, agent_cn, elements:
+    {nodes, edges}, stats, counters}`.
+  - `status` — mission state changes: `{state, detail?}`.
+  - `: keepalive` comment every NETVISOR_CAPTURE_SSE_KEEPALIVE_SEC
+    (default 15) while idle; the stream CLOSES cleanly right after the
+    final snapshot once the mission is terminal.
+
+Mission state machine (PROTOCOL.md §3; the mission state AGGREGATES its
+per-host tasks, never flipped directly):
+- task states: `pending` -> `starting` -> `running` -> terminal
+  `completed | stopped | orphaned | failed` (failed = agent refusal /
+  no-show). NV-internal `stopping` = stop requested, agent not yet
+  confirmed. Agent frames (mission_accept/refuse/status/complete) drive
+  the transitions idempotently: terminal tasks accept nothing, a
+  `stopping` task accepts only terminal confirmations, bogus downgrades
+  are ignored. mission_complete is the FINAL frame (closing counters).
+- mission aggregate: any active/stopping task -> `running` (only
+  `pending` while nothing has left pending); all-terminal -> the WORST
+  outcome wins: failed > orphaned > stopped > completed.
+- Finalization: when EVERY task is terminal the mission finalizes —
+  chunks assembled in strict seq order per agent, merged across agents
+  with the same chronological multi-PCAP merge uploads use (mergecap,
+  scapy fallback), then created through the STANDARD session pipeline:
+  pcapstore blob + sessions row (same schema as any upload, never
+  expires — logged-in owner) + topology JSON. `sessions.capture_meta`
+  (JSON, populated ONLY on mission-finalized sessions) carries
+  `{mission_id, reason, owner, state, agents, filters, counters,
+  bundled_bytes, finalized_at}` — not part of any response schema yet
+  (the FE branch decides what to surface). The mission row stores
+  `session_id` + `finalized_at` — the idempotency anchor: a duplicate
+  mission_complete, a sweep re-run or a finalize retry can never create
+  a second session. Finalized session filename = `<reason> [mission
+  <id8>]`. Partial data finalizes too (orphans/drops): fewer chunks than
+  the agent reported sent still produces a session from what NV has, with
+  the shortfall audited — never blocked. A mission with NO usable data
+  finalizes WITHOUT a session (stamped + audited).
+- Orphan handling (PROTOCOL.md §5, the agent will NOT resume): a task in
+  `starting/running/stopping` whose agent connection is down (agent row
+  missing/offline, or last_seen older than
+  NETVISOR_CAPTURE_ORPHAN_THRESHOLD_SEC, default 300 — matched to the
+  agent's orphan_buffer_seconds window so NV never finalizes while the
+  agent might still re-deliver buffered chunks) is marked ORPHANED by the
+  periodic sweep, audited (`mission_orphaned`), and its mission finalizes
+  from the chunks already delivered.
+- Retention: NETVISOR_CAPTURE_RETENTION_DAYS (0 = infinite). A startup
+  sweep (alongside the expired-anonymous-session cleanup) removes
+  finalized missions' raw .pcap.gz chunk files once their session exists
+  in pcapstore; the persisted mission topology.json, the capture_chunks
+  rows (provenance/UI counters) and the mission/audit rows are KEPT
+  (missions/audit are never retention-deleted in v1; audit is
+  append-only).
+- Audit (append-only capture_audit): one row per transition —
+  mission_created, mission_offered, mission_accepted, mission_refused,
+  mission_status, mission_stop_requested, mission_complete,
+  agent_chunks_dropped (when the agent reports chunks_dropped > 0),
+  mission_orphaned, mission_finalized (with session_id),
+  mission_finalize_failed (retryable failures),
+  capture_artifacts_pruned (retention), plus chunk-level rows
+  (chunk_duplicate, chunk_malformed, chunk_unknown_mission,
+  chunk_apply_failed). Counter mismatches (agent chunks_sent vs chunks
+  NV stored) log a warning and NEVER block finalization.
+- Engine note: session/mission TOPOLOGY is always built by the scapy
+  parse engine (services.parser -> services.topology); the tshark/scapy
+  mode switch (NETVISOR_PACKET_SOURCE) governs the packet-TABLE filter
+  endpoints only — topology shape is identical either way. Mission
+  chunks are gzipped classic pcap (PROTOCOL.md §7, approved deviation
+  from the design spec's pcapng).
+
 Packet filter query params (BOTH /packets and /packets/endpoints):
 - protocol, protocol_exclude (comma lists; OR within, AND across)
 - port, src_port, dst_port (OR syntax: "443, 8443", "443||8443"; STRICT equality —

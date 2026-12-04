@@ -22,14 +22,16 @@ growing graph per mission, design decisions #7/#19):
 - ``event: snapshot`` — the CURRENT full state, sent on connect and once
   more as the FINAL event before a clean close on a terminal state:
     {"mission": {"id", "state", "started_at", "ended_at",
-                 "bundled_bytes"},
+                 "bundled_bytes", "session_id"},
      "topology": {"sessionId", "filename", "elements": {"nodes": [...],
                  "edges": [...]}, "stats": {...}},     # TopologyResponse
      "counters": {"chunks_stored", "chunks_applied", "chunk_bytes",
                   "bundled_bytes"}}
   ``topology`` is byte-shape-compatible with GET /api/sessions/{id}/
   topology (Cytoscape nodes/edges/stats), so the FE paints it with the
-  same renderer; ``bundled_bytes`` counts UNCOMPRESSED pcap bytes.
+  same renderer; ``bundled_bytes`` counts UNCOMPRESSED pcap bytes;
+  ``session_id`` is null until the mission finalized into its standard
+  session (slice 4).
 - ``event: delta`` — sent as chunks are applied; carries ONLY the
   new/updated elements (the FE merges by element id):
     {"seq": <agent chunk seq just applied>, "agent_cn": "<host>",
@@ -194,10 +196,10 @@ def _task_to_dict(task) -> dict:
         "state": task.state,
         "filter_json": task.filter_json,
         "interfaces": task.interfaces,
-        # Per-host detail (refusal codes, counters) starts flowing with
-        # Per-host detail (refusal codes, counters) flows in with the
-        # dialer's mission_status/mission_refuse handling (audit rows).
-        "detail": None,
+        # Per-host detail persisted by the dialer (slice 4): the
+        # mission_complete closing counters (packets, bytes, chunks_sent /
+        # acked / dropped) and the mission_refuse code/detail.
+        "detail": task.agent_stats,
     }
 
 
@@ -213,6 +215,9 @@ def mission_to_dict(mission: CaptureMission) -> dict:
         "ended_at": mission.ended_at,
         "requested_duration_sec": mission.requested_duration_sec,
         "bundled_bytes": mission.bundled_bytes,
+        # Slice 4: set once the mission finalized into its standard session
+        # (the FE navigates mission -> session through it).
+        "session_id": mission.session_id,
         "tasks": [_task_to_dict(task) for task in mission.tasks],
     }
 

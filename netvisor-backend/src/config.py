@@ -145,6 +145,20 @@ class Settings(BaseSettings):
     # cadence so idle proxies do not kill the stream. Deployments behind
     # aggressive idle-timeout proxies can lower it via env.
     capture_sse_keepalive_sec: int = 15
+    # Orphan handling (slice 4, PROTOCOL.md §5): a task in
+    # starting/running/stopping whose agent connection is down (or has
+    # sent no frames) for longer than this is marked ORPHANED by the NV
+    # sweep and the mission finalizes from the chunks already delivered.
+    # The agent itself orphans at ~15 s of missed pings and frees its
+    # chunk buffer after orphan_buffer_seconds (agent default 300 s) —
+    # the NV threshold deliberately matches that retention window, so NV
+    # never finalizes while the agent might still re-deliver buffered
+    # chunks on a reconnect.
+    capture_orphan_threshold_sec: int = 300
+    # Master switch for the background orphan/retention sweeper thread
+    # (owned by the dialer thread lifecycle). Tests disable it via env to
+    # drive the sweep deterministically; production leaves it on.
+    capture_orphan_sweep_enabled: bool = True
 
     # Visitor analytics (GA4) — DEMO-ONLY by policy: the Measurement ID is
     # delivered only to the operator's public demo deployment via the CI

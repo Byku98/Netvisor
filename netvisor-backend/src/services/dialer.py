@@ -67,12 +67,18 @@ from cryptography.x509.oid import NameOID
 
 from src.config import settings
 from src.db.engine import SessionLocal
-from src.db.models import CaptureMission, CaptureMissionTask, User
+from src.db.models import (
+    CaptureChunk,
+    CaptureMission,
+    CaptureMissionTask,
+    User,
+)
 from src.logging import get_logger
 from src.services import (
     agent_registry,
     capture_audit,
     capture_ca,
+    capture_lifecycle,
     chunk_ingest,
     frame_codec,
     mission_live,
@@ -280,13 +286,12 @@ def _pending_stops(cn: str) -> list[str]:
     state (stop-across-reconnect + the notify path when the connection
     was down). NOT for running missions in general.
 
-    Known issue (B4, fixed in slice 4): a task can stay "stopping"
-    forever when the mission was orphaned agent-side during an outage —
-    the agent answers mission_stop for an unknown/orphaned mission with
-    an audit event only (PROTOCOL.md section 3, no status frame), so
-    nothing ever confirms the stop and the task keeps holding its
-    concurrency slot. The re-send below keeps trying on every reconnect;
-    proper reconciliation lands in slice 4.
+    Slice 4: a "stopping" task whose agent can no longer confirm (the
+    agent orphans unknown/orphaned missions with an audit event only —
+    PROTOCOL.md section 3, no status frame) is un-stuck by the orphan
+    sweep (services/capture_lifecycle.run_orphan_sweep) once the agent
+    connection has been down beyond capture_orphan_threshold_sec; the
+    re-send below keeps trying on every live reconnect until then.
     """
     with _db_session() as db:
         rows = (
@@ -320,6 +325,96 @@ def _settle_mission(mission: CaptureMission) -> None:
     mission.state = mission_service.compute_mission_state(mission.tasks)
     if mission.state in mission_service.TERMINAL_TASK_STATES and mission.ended_at is None:
         mission.ended_at = datetime.now(UTC)
+
+
+# Counters carried by mission_status / mission_complete frames that are
+# persisted on the task (agent_stats) and reconciled on completion
+# (PROTOCOL.md section 3). Non-int / bool values are ignored.
+_COUNTER_KEYS = (
+    "packets",
+    "bytes",
+    "chunks_sent",
+    "chunks_acked",
+    "chunks_buffered",
+    "chunks_dropped",
+)
+
+
+def _frame_has_counters(message: dict) -> bool:
+    """True when the frame carries at least one integer counter."""
+    return any(
+        isinstance(message.get(key), int) and not isinstance(message.get(key), bool)
+        for key in _COUNTER_KEYS
+    )
+
+
+def _record_agent_counters(task: CaptureMissionTask, message: dict) -> None:
+    """Merge the frame's counters into the task's agent_stats (the
+    per-host detail the mission API serves; latest report wins per key)."""
+    stats = dict(task.agent_stats or {})
+    for key in _COUNTER_KEYS:
+        value = message.get(key)
+        if isinstance(value, int) and not isinstance(value, bool):
+            stats[key] = value
+    if message.get("detail"):
+        stats["detail"] = str(message["detail"])
+    task.agent_stats = stats
+
+
+def _reconcile_counters(db, cn: str, mission_id: str, message: dict) -> None:
+    """Reconcile the agent's closing counters against NV's own chunk
+    state (slice 4): chunks_dropped > 0 gets its own audit row with the
+    count; a chunks_sent mismatch vs the chunks NV actually stored is
+    logged + flagged but NEVER blocks anything (the shortfall is audited
+    by the finalizer's detail either way)."""
+    agent_sent = message.get("chunks_sent")
+    agent_dropped = message.get("chunks_dropped")
+    nv_stored = (
+        db.query(CaptureChunk.id)
+        .filter(CaptureChunk.mission_id == mission_id, CaptureChunk.agent_cn == cn)
+        .count()
+    )
+    if isinstance(agent_dropped, int) and not isinstance(agent_dropped, bool):
+        if agent_dropped > 0:
+            capture_audit.record_audit(
+                db,
+                "agent_chunks_dropped",
+                mission_id=mission_id,
+                agent_cn=cn,
+                detail={
+                    "count": agent_dropped,
+                    "chunks_sent": agent_sent if isinstance(agent_sent, int) else None,
+                    "nv_chunks_stored": nv_stored,
+                },
+            )
+            log.warning(
+                "agent %s dropped %d chunk(s) for mission %s",
+                cn,
+                agent_dropped,
+                mission_id,
+            )
+    if isinstance(agent_sent, int) and not isinstance(agent_sent, bool):
+        if agent_sent != nv_stored:
+            log.warning(
+                "counter mismatch for mission %s (agent %s): agent chunks_sent=%d, "
+                "NV stored %d (never blocks; shortfall audited at finalization)",
+                mission_id,
+                cn,
+                agent_sent,
+                nv_stored,
+            )
+
+
+def _finalize_if_terminal(mission: CaptureMission, *, retry: bool = False) -> str | None:
+    """Finalize the mission when ALL its tasks are terminal (slice 4) and
+    return the created session id (None otherwise). NEVER raises: a
+    finalization failure is logged + audited and the mission stays
+    terminal-but-unfinalized for the sweep's retry scan. Runs on the
+    handler's worker thread (asyncio.to_thread) — never on the session
+    loop; the merge/parse cost of one mission is bounded by its size cap."""
+    if mission.state not in mission_service.TERMINAL_TASK_STATES:
+        return None
+    return capture_lifecycle.finalize_terminal_mission(mission.id, retry=retry)
 
 
 def _handle_mission_accept(cn: str, mission_id) -> None:
@@ -375,6 +470,14 @@ def _handle_mission_refuse(cn: str, mission_id, code, detail) -> None:
         task.state = "failed"
         mission = task.mission
         _settle_mission(mission)
+        # Slice 4: persist the refusal on the task (served through
+        # MissionTaskOut.detail) and finalize when the refusal made every
+        # task terminal (a failed mission has no capture data — the
+        # finalizer stamps it finished without a session).
+        refuse_stats = {"refuse_code": str(code)}
+        if detail is not None:
+            refuse_stats["refuse_detail"] = str(detail)
+        task.agent_stats = dict(task.agent_stats or {}, **refuse_stats)
         capture_audit.record_audit(
             db,
             "mission_refused",
@@ -383,11 +486,21 @@ def _handle_mission_refuse(cn: str, mission_id, code, detail) -> None:
             detail={"code": code, "detail": detail},
         )
         db.commit()
-        mission_live.publish_status(mission.id, mission.state, str(code))
-        log.warning("mission %s refused by agent %s (code=%s)", mission.id, cn, code)
+        session_id = _finalize_if_terminal(mission)
+        finalize_detail = f"session {session_id}" if session_id else None
+        mission_live.publish_status(
+            mission.id, mission.state, str(code) or finalize_detail
+        )
+        log.warning(
+            "mission %s refused by agent %s (code=%s)%s",
+            mission.id,
+            cn,
+            code,
+            f" -> {finalize_detail}" if finalize_detail else "",
+        )
 
 
-def _handle_mission_status(cn: str, mission_id, state, detail) -> None:
+def _handle_mission_status(cn: str, mission_id, message: dict) -> None:
     """mission_status: map the agent state onto the task ONLY when it
     differs (idempotent — no audit spam for repeated progress reports).
 
@@ -398,6 +511,8 @@ def _handle_mission_status(cn: str, mission_id, state, detail) -> None:
     "starting" status after mission_accept set "running" is bogus and
     would downgrade the task and emit a bogus audit transition).
     """
+    state = message.get("state")
+    detail = message.get("detail")
     if state not in _AGENT_TASK_STATES:
         log.warning("agent %s reported unknown mission state %r; ignoring", cn, state)
         return
@@ -409,6 +524,13 @@ def _handle_mission_status(cn: str, mission_id, state, detail) -> None:
             )
             return
         if task.state == state:
+            # Idempotent on the state (the agent's post-accept
+            # status(running) is routine — PROTOCOL.md section 3 sends a
+            # status on every transition) but the frame can still carry
+            # ADVANCING counters: harvest them without an audit row.
+            if _frame_has_counters(message):
+                _record_agent_counters(task, message)
+                db.commit()
             return
         if task.state in mission_service.TERMINAL_TASK_STATES:
             log.warning(
@@ -440,6 +562,7 @@ def _handle_mission_status(cn: str, mission_id, state, detail) -> None:
             )
             return
         previous = task.state
+        _record_agent_counters(task, message)
         task.state = state
         mission = task.mission
         _settle_mission(mission)
@@ -451,13 +574,36 @@ def _handle_mission_status(cn: str, mission_id, state, detail) -> None:
             detail={"state": state, "detail": detail},
         )
         db.commit()
-        mission_live.publish_status(mission.id, mission.state, detail)
-        log.info("mission %s task (agent %s): %s -> %s", mission.id, cn, previous, state)
+        # Slice 4: a status frame can be the stop CONFIRMATION (§3
+        # graceful stop: the agent reports "stopped" after flushing the
+        # partial chunk) — when that makes every task terminal, finalize
+        # the mission into its standard session before publishing so the
+        # terminal status event carries the session id.
+        session_id = _finalize_if_terminal(mission)
+        finalize_detail = f"session {session_id}" if session_id else None
+        mission_live.publish_status(
+            mission.id, mission.state, detail or finalize_detail
+        )
+        if finalize_detail and detail:
+            mission_live.publish_status(mission.id, mission.state, finalize_detail)
+        log.info(
+            "mission %s task (agent %s): %s -> %s%s",
+            mission.id,
+            cn,
+            previous,
+            state,
+            f" -> {finalize_detail}" if finalize_detail else "",
+        )
 
 
 def _handle_mission_complete(cn: str, mission_id, message: dict) -> None:
     """mission_complete: the FINAL message of a finished mission —
-    terminal transition + closing stats into the audit trail."""
+    terminal transition per the state machine, closing counters persisted
+    on the task (agent_stats, queryable for the UI), reconciliation
+    against NV's own chunk state, audit row, and — when this was the
+    mission's last terminal task — FINALIZATION into a standard session
+    (slice 4). Idempotent: an already-terminal task ignores a duplicate
+    complete (no second audit row, no second finalize attempt)."""
     state = message.get("state")
     if state not in mission_service.TERMINAL_TASK_STATES:
         log.warning(
@@ -475,6 +621,15 @@ def _handle_mission_complete(cn: str, mission_id, message: dict) -> None:
                 mission_id,
             )
             return
+        if task.state in mission_service.TERMINAL_TASK_STATES:
+            log.warning(
+                "mission_complete ignored: task (agent %s, mission %s) already %s",
+                cn,
+                mission_id,
+                task.state,
+            )
+            return
+        _record_agent_counters(task, message)
         task.state = state
         mission = task.mission
         _settle_mission(mission)
@@ -488,9 +643,27 @@ def _handle_mission_complete(cn: str, mission_id, message: dict) -> None:
         capture_audit.record_audit(
             db, "mission_complete", mission_id=mission.id, agent_cn=cn, detail=detail
         )
+        _reconcile_counters(db, cn, mission.id, message)
         db.commit()
-        mission_live.publish_status(mission.id, mission.state, str(message.get("detail") or ""))
-        log.info("mission %s complete (agent %s): %s", mission.id, cn, state)
+        # Slice 4: last terminal task -> merge the chunks into a standard
+        # session (blocking work, but this handler already runs on a
+        # to_thread worker; the session id rides along in the published
+        # detail). Failure never breaks the state transition: the sweep's
+        # retry scan picks the mission up.
+        session_id = _finalize_if_terminal(mission)
+        finalize_detail = f"session {session_id}" if session_id else None
+        agent_detail = str(message.get("detail") or "")
+        details = [d for d in (agent_detail, finalize_detail) if d]
+        mission_live.publish_status(
+            mission.id, mission.state, "; ".join(details) or None
+        )
+        log.info(
+            "mission %s complete (agent %s): %s%s",
+            mission.id,
+            cn,
+            state,
+            f" -> {finalize_detail}" if finalize_detail else "",
+        )
 
 
 # ── Connection handler ─────────────────────────────────────────────────
@@ -872,8 +1045,7 @@ class AgentConnection:
                 _handle_mission_status,
                 self.cn,
                 message.get("mission_id"),
-                message.get("state"),
-                message.get("detail"),
+                message,
             )
             return
         if frame_type == frame_codec.MISSION_COMPLETE:
@@ -1025,6 +1197,11 @@ class DialerThread:
         self._thread.start()
         if not self._ready.wait(timeout=10):
             log.error("dialer thread failed to start its event loop")
+        # Slice 4: the orphan/retention-of-stuck-missions sweep rides on
+        # the dialer's lifecycle (there is nothing to sweep before the
+        # first mission, and tests disable it explicitly via env).
+        if settings.capture_orphan_sweep_enabled:
+            capture_lifecycle.start_orphan_sweeper()
 
     def _run(self) -> None:
         self._loop = asyncio.new_event_loop()
@@ -1061,6 +1238,7 @@ class DialerThread:
 
     def shutdown(self) -> None:
         """Cancel all connection tasks and stop the loop (tests only)."""
+        capture_lifecycle.stop_orphan_sweeper()
         if self._loop_is_running():
             try:
                 asyncio.run_coroutine_threadsafe(self._cancel_all(), self._loop).result(

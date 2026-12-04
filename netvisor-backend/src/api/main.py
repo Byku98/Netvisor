@@ -52,6 +52,18 @@ def startup_init():
         cleaned = cleanup_expired_sessions(db)
         if cleaned:
             logger.info("Startup cleanup: removed %d expired sessions", cleaned)
+        # Slice 4: capture-artifact retention (capture_retention_days,
+        # 0 = infinite no-op) — raw chunk files of finalized missions past
+        # the horizon are removable once their session exists in pcapstore.
+        from src.services.capture_lifecycle import sweep_capture_artifacts
+
+        pruned = sweep_capture_artifacts(db)
+        if pruned["files_removed"]:
+            logger.info(
+                "Startup cleanup: pruned %d capture artifact file(s) for missions %s",
+                pruned["files_removed"],
+                pruned["missions"],
+            )
     finally:
         db.close()
 

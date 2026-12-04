@@ -74,6 +74,13 @@ class Session(Base):
     # Multi-file uploads: [{name, checksum}, ...] in upload order (name =
     # possibly-renamed display name sent by the FE). NULL for legacy rows.
     source_files: Mapped[list[dict] | None] = mapped_column(JSON, nullable=True)
+    # Live-capture provenance (slice 4): populated ONLY for sessions created
+    # by mission finalization — {mission_id, reason, owner, agents, filters,
+    # counters, finalized_at}. NULL for every uploaded session (zero impact
+    # on the upload path). Deliberately NOT part of the TopologyResponse /
+    # SessionListItem schemas (frontend types stay untouched); the FE branch
+    # may expose it later (noted in the api-contract).
+    capture_meta: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     pcap_path: Mapped[str] = mapped_column(Text, nullable=False)
     topology_json_path: Mapped[str] = mapped_column(Text, nullable=False, default="")
 
@@ -244,6 +251,18 @@ class CaptureMission(Base):
     # (protocol: the size-cap metric).
     bundled_bytes: Mapped[int] = mapped_column(Integer, default=0)
 
+    # Finalization (slice 4): the STANDARD session (sessions.id, plain
+    # string on purpose — no FK — so the linkage survives session
+    # deletion/retention exactly like the audit columns) the mission's
+    # chunks were merged into. Set atomically with finalized_at by the
+    # guarded finalize claim; NULL = not finalized yet. The pair is the
+    # idempotency anchor: a repeat mission_complete / orphan sweep /
+    # finalize retry can never create a second session.
+    session_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    finalized_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
     tasks: Mapped[list["CaptureMissionTask"]] = relationship(
         back_populates="mission", cascade="all, delete-orphan"
     )
@@ -277,6 +296,13 @@ class CaptureMissionTask(Base):
     # Per-task state; mirrors the protocol mission_status states for this
     # host (the mission's state aggregates its tasks).
     state: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    # Agent-reported per-host detail, persisted by the dialer (slice 4) and
+    # served through MissionTaskOut.detail: the mission_complete closing
+    # counters (packets, bytes, chunks_sent/acked/dropped per PROTOCOL.md
+    # §3) and the mission_refuse code/detail. NULL until the agent reports
+    # something; merged per event (complete counters overwrite the refuse
+    # stub of the same task).
+    agent_stats: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     mission: Mapped["CaptureMission"] = relationship(back_populates="tasks")
 
