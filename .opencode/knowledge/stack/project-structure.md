@@ -10,6 +10,13 @@ NetVisor/
 │   ├── memory/                  # Cross-session memory: backend/, frontend/
 │   │   └── (SESSION_LOG.md + TODO.md per stack, architecture.md, plans/)
 │   └── command/                 # /session-start, /session-log commands
+├── netvisor-agent/                # Go capture agent (live capture Branch 1, merged
+│   │                              #   2026-12-04; wire contract docs/PROTOCOL.md)
+│   ├── cmd/agent/                 # main: TLS listener wiring, SIGTERM
+│   ├── internal/                  # agent, allowlist, audit, buffer, capability,
+│   │                              #   capture, chunker, config, protocol,
+│   │                              #   signature, watchdog (tests alongside)
+│   └── deploy/                    # hardened systemd unit + reference Ansible role
 ├── netvisor-backend/
 │   ├── src/
 │   │   ├── api/

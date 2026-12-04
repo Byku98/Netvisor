@@ -17,6 +17,19 @@ Frontend (`netvisor-frontend/`, Node, npm):
 - Auth: Google Identity via @react-oauth/google; JWT in httpOnly cookie (single 7-day
   token, Secure auto-detected)
 
+Capture agent (`netvisor-agent/`, added 2026-12-04, live capture Branch 1):
+- Go 1.21+ module (toolchain 1.27), **STDLIB-ONLY — zero third-party deps** (user trust
+  decision: auditable by conservative admins; `go list -m all` = one module)
+- One static binary, cross-compiled `CGO_ENABLED=0 GOOS=linux` (amd64+arm64); target
+  hosts need NOTHING installed (systemd unit grants CAP_NET_RAW + CAP_NET_ADMIN)
+- AF_PACKET capture, structured filters → cBPF + userspace double-check; gzip
+  classic-pcap chunks; 2MB rolling buffer, ack-then-delete; mTLS TLS 1.3 listener;
+  ed25519 signed missions (canonical JSON, pinned by test); mission-scoped watchdog;
+  panic-file killswitch; JSONL audit + syslog. Wire contract:
+  `netvisor-agent/docs/PROTOCOL.md` — the mission service (Branch 2) implements
+  against it; signature canonicalization is pinned by
+  `internal/signature/signature_test.go` — field order MUST NOT drift.
+
 Production (`netvisor.tomaszbyczek.pl`, SEOHost.pl shared hosting):
 - LiteSpeed serves frontend from `public_html`; Passenger routes `/backend/*` to the
   app via `passenger_wsgi.py` + custom ASGI→WSGI bridge (`src/wsgi_bridge.py`)
