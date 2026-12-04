@@ -39,11 +39,12 @@ user-announced "MAJOR new feature" got grilled + specced; the full
 
 **Gotchas:**
 
-- **BLOCKED until the backend contract lands** — branch order:
-  P1 `feat/capture-agent` (Go agent; the wire-protocol contract doc
-  lives THERE) → P2 `feat/capture-mission-service` (mission API +
-  SSE live stream + api-contract update). Do NOT start the FE before
-  the wire protocol + API contract exist.
+- **UNBLOCKED 2026-12-05: the backend contract LANDED** — Branch 2
+  `feat/capture-mission-service` COMPLETE + review-gated @ 7f5b778
+  (merge pending user sign-off; api-contract.md now has the full Live
+  capture section: mission endpoints, SSE event shapes, state
+  machine). Next FE session: cut `feat/capture-live-ui` from main
+  AFTER the squash-merge, implement per the frozen spec + FE TODO.
 - The spec is FROZEN — implement it as written; do not re-litigate
   settled decisions.
 

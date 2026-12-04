@@ -1,0 +1,409 @@
+# NetVisor — architecture &amp; flows
+
+> grounded in .opencode/knowledge + memory TODOs · 2026-12-05
+
+Each diagram below is rendered from the Mermaid source in
+[`diagrams.json`](diagrams.json) — the single source of truth.
+Edit the JSON, then regenerate with this project's `project-viz` renderer.
+
+**Legend:**
+
+| ● | meaning |
+|---|---------|
+| <img src="svg/legend-impl.svg" width="14" alt="implemented"> | implemented |
+| <img src="svg/legend-planned.svg" width="14" alt="designed / planned"> | designed / planned |
+| <img src="svg/legend-future.svg" width="14" alt="deferred / out of scope"> | deferred / out of scope |
+| <img src="svg/legend-ext.svg" width="14" alt="external service"> | external service |
+
+---
+
+## Contents
+
+1. [Scope & implementation](#1-scope--implementation)
+2. [System architecture](#2-system-architecture)
+3. [Process: PCAP upload & dedup](#3-process-pcap-upload--dedup)
+4. [Process: session lifecycle & capture storage](#4-process-session-lifecycle--capture-storage)
+5. [Process: packet filtering & search](#5-process-packet-filtering--search)
+6. [Process: AI assistant round-trip](#6-process-ai-assistant-round-trip)
+7. [Process: auth & session ownership](#7-process-auth--session-ownership)
+8. [Process: release pipeline](#8-process-release-pipeline)
+9. [Process: capture agent mission run (implemented)](#9-process-capture-agent-mission-run-implemented)
+10. [Process: live capture end-to-end](#10-process-live-capture-end-to-end)
+11. [Process: NV mission pipeline (Branch 2 backend)](#11-process-nv-mission-pipeline-branch-2-backend)
+
+---
+
+## 1. Scope &amp; implementation
+
+*agent merged 873bdff · mission service COMPLETE + review-gated (Branch 2) · FE capture page next*
+
+![Scope &amp; implementation](svg/01-scope-implementation.svg)
+<details><summary>Mermaid source</summary>
+```mermaid
+flowchart TB
+  classDef impl fill:#e9f7ef,stroke:#2f9e5f,color:#14532d
+  classDef planned fill:#e8f0fc,stroke:#4a7fd4,color:#1e3a8a
+  classDef future fill:#fdf5e0,stroke:#c99a35,color:#854d0e,stroke-dasharray:5 4
+
+  subgraph S1["Capture intake"]
+    direction LR
+    UP["PCAP upload<br/>multi-file · dedup · rename"]
+    AGT["Capture agent binary<br/>Go · stdlib-only · signed missions"]
+    MS["Mission service<br/>CA · registry · CSR · ingest · SSE"]
+    CUI["Capture page UI<br/>missions · live graph"]
+  end
+  subgraph S2["Analysis"]
+    direction LR
+    TOP["Topology graph"]
+    PKT["Packet table<br/>search · drill-down · streams"]
+    FIL["Filter stack<br/>scope · IP · port · protocols · flags · time"]
+  end
+  subgraph S3["AI layer"]
+    direction LR
+    AIC["Chat · insights · apply-to-filters"]
+    AIA["Analyze node/stream<br/>explain-packet"]
+  end
+  subgraph S4["Platform"]
+    direction LR
+    AUTH["Auth — cookie · Google OAuth"]
+    REL["Release pipeline · Docker · K8s"]
+    EDB["External database"]
+  end
+
+  UP --> TOP
+  UP --> PKT
+  PKT --> FIL
+  TOP --> AIC
+
+  class UP,TOP,PKT,FIL,AIC,AUTH,REL,AGT,MS impl
+  class CUI,AIA planned
+  class EDB future
+```
+</details>
+
+## 2. System architecture
+
+*agent merged 873bdff · mission service complete + review-gated on branch 7f5b778*
+
+![System architecture](svg/02-system-architecture.svg)
+<details><summary>Mermaid source</summary>
+```mermaid
+flowchart LR
+  classDef impl fill:#e9f7ef,stroke:#2f9e5f,color:#14532d
+  classDef ext fill:#f1f3f7,stroke:#aab2bf,color:#374151
+  classDef planned fill:#e8f0fc,stroke:#4a7fd4,color:#1e3a8a
+
+  BR(["Browser"]) --> SPA
+  subgraph FE["netvisor-frontend · React 19 + Vite"]
+    SPA["SPA — Cytoscape graph<br/>stores · i18n EN/PL"]
+  end
+  subgraph BE["netvisor-backend · FastAPI"]
+    API["routes/ — pcap · sessions · auth · config"]
+    SRC["packet_source dispatcher"]
+    TSH["tshark engine"]
+    SCY["scapy engine"]
+    PAR["parser · topology · device_classifier"]
+    MSR["mission service — CA · registry · CSR<br/>missions · dialer · chunk ingest · live graph · SSE · finalize"]
+  end
+  subgraph AGM["netvisor-agent · Go stdlib-only · merged"]
+    AGC["mTLS listener · mission runner"]
+    AGK["AF_PACKET capture · chunker<br/>buffer · watchdog · allowlist · audit"]
+  end
+  subgraph STORE["data · runtime"]
+    DB[("SQLite<br/>sessions · users · ai_usage")]
+    PS[("pcapstore blobs<br/>content-addressed")]
+    TJ[("topology JSON<br/>per session")]
+    CH[("capture-chunks<br/>per mission · applied markers")]
+  end
+  EXT["Google OAuth"]
+  GA["GA4 — demo only"]
+  HOST["Deployments — shared host · k3s cluster"]
+  HST["Target hosts — VMs · bare metal"]
+
+  SPA -->|"REST /api"| API
+  API --> SRC
+  SRC --> TSH
+  SRC --> SCY
+  API --> PAR --> TJ
+  API --> DB
+  API --> PS
+  API --> CH
+  API -.-> EXT
+  SPA -.-> GA
+  API --- HOST
+  MSR ==>|"outbound mTLS · NV dials"| AGC
+  AGC --- AGK
+  AGC -.->|"signed missions · gzipped chunks"| MSR
+  AGK --- HST
+
+  class SPA,API,SRC,TSH,SCY,PAR,AGC,AGK,MSR,CH impl
+  class BR,EXT,GA,HOST,HST ext
+```
+</details>
+
+## 3. Process: PCAP upload &amp; dedup
+
+*validated against api-contract.md*
+
+![Process: PCAP upload &amp; dedup](svg/03-pcap-upload-dedup.svg)
+<details><summary>Mermaid source</summary>
+```mermaid
+flowchart TB
+  classDef impl fill:#e9f7ef,stroke:#2f9e5f,color:#14532d
+  classDef ext fill:#f1f3f7,stroke:#aab2bf,color:#374151
+
+  U(["User drops 1..N files"]) --> V["Validate — extensions · sizes · bundle cap"]
+  V -->|"400/413 naming file"| ERR["Error to user"]
+  V --> DED["SHA256 dedup — single file or sorted joined set"]
+  DED -->|"existing checksum + owner"| EX["Return existing session<br/>cached topology"]
+  DED -->|"new"| PARSE["Deep parse — all-or-nothing"]
+  PARSE -->|"400 naming file"| ERR
+  PARSE -->|"N >= 2"| MERGE["Merge chronologically — mergecap, scapy fallback"]
+  MERGE --> BLOB
+  PARSE -->|"single"| BLOB["Store blob in pcapstore<br/>sha256 blobkey"]
+  BLOB --> SESS["Create session row<br/>auto-label or user label"]
+  SESS --> RESP["TopologyResponse — nodes · edges · stats"]
+  RESP --> U2(["Graph renders"])
+
+  class U,U2,ERR ext
+  class V,DED,EX,PARSE,MERGE,BLOB,SESS,RESP impl
+```
+</details>
+
+## 4. Process: session lifecycle &amp; capture storage
+![Process: session lifecycle &amp; capture storage](svg/04-session-lifecycle-capture-storage.svg)
+<details><summary>Mermaid source</summary>
+```mermaid
+flowchart TB
+  classDef impl fill:#e9f7ef,stroke:#2f9e5f,color:#14532d
+
+  SESS["Session created"] --> REF["pcapstore blob refcount +1"]
+  REF --> USE["Load topology from JSON<br/>self-edges stripped"]
+  USE --> LIVE["Session active — packets · filters · AI"]
+  LIVE -->|"user deletes"| GC["Reference-release GC<br/>lock-guarded"]
+  LIVE -->|"anonymous 24h expiry"| GC2["Startup cleanup<br/>expired sessions"]
+  GC -->|"zero refs remain"| DEL["Unlink blob"]
+  GC -->|"other sessions share it"| KEEP["Blob stays"]
+  GC2 --> DEL
+  DEL --> DONE(["DB row · blob · topology removed"])
+  KEEP --> LIVE
+
+  class SESS,REF,USE,LIVE,GC,GC2,DEL,KEEP impl
+```
+</details>
+
+## 5. Process: packet filtering &amp; search
+
+*both engines must stay identical*
+
+![Process: packet filtering &amp; search](svg/05-packet-filtering-search.svg)
+<details><summary>Mermaid source</summary>
+```mermaid
+flowchart TB
+  classDef impl fill:#e9f7ef,stroke:#2f9e5f,color:#14532d
+
+  UI(["Left panel filters<br/>or searchbar"]) --> DRAFT["Draft state — applied on Apply<br/>search live-applies 400ms debounce"]
+  DRAFT --> API["GET packets or packets/endpoints<br/>query params"]
+  API --> SAN["search_terms sanitizer<br/>strip quotes caret whitespace"]
+  API --> FLAGS["parse_flag_filter — AND semantics"]
+  API --> IPF["parse_ip_filter — octet prefix"]
+  API --> DISP{"Engine dispatch<br/>NETVISOR_PACKET_SOURCE"}
+  DISP -->|"tshark available"| TS["Build display filter<br/>version-aware WSRE"]
+  DISP -->|"fallback"| SC["Python filtering<br/>scapy packets"]
+  TS --> PAG["Paginated rows + endpoint IPs"]
+  SC --> PAG
+  PAG --> GRAPH["Graph prunes to endpoints<br/>packet table updates"]
+
+  class UI,GRAPH ext
+  class DRAFT,API,SAN,FLAGS,IPF,DISP,TS,SC,PAG impl
+```
+</details>
+
+## 6. Process: AI assistant round-trip
+
+*slice 1+2 shipped*
+
+![Process: AI assistant round-trip](svg/06-ai-assistant-round-trip.svg)
+<details><summary>Mermaid source</summary>
+```mermaid
+flowchart TB
+  classDef impl fill:#e9f7ef,stroke:#2f9e5f,color:#14532d
+  classDef planned fill:#e8f0fc,stroke:#4a7fd4,color:#1e3a8a
+  classDef ext fill:#f1f3f7,stroke:#aab2bf,color:#374151
+
+  Q(["User asks in panel"]) --> KEY{"Key source"}
+  KEY -->|"personal"| PK["BYO key — encrypted in DB"]
+  KEY -->|"enterprise"| EK["Env key + rate limit 20/15min"]
+  PK --> ASK["POST sessions/id/ask"]
+  EK --> ASK
+  ASK --> CTX["Context builder — topology summary<br/>question focus · packet sample ~4k budget"]
+  CTX --> LLM["Provider adapter — OpenAI-compat or Anthropic"]
+  LLM -->|"429"| BAN["Banner with provider reason"]
+  LLM --> RESP["Answer markdown + fenced JSON insights"]
+  RESP --> INSP["Parse insights — filter intents + highlight"]
+  INSP --> APPLY["One-click APPLY — patch filters · graph highlight layer"]
+  RESP --> HIST["Chat history — export md · delete"]
+  AIA["Analyze node/stream · explain-packet"]
+
+  class Q,APPLY,HIST,AIA ext
+  class KEY,PK,EK,ASK,CTX,LLM,RESP,INSP impl
+```
+</details>
+
+## 7. Process: auth &amp; session ownership
+
+*cookie/OAuth/JWT*
+
+![Process: auth &amp; session ownership](svg/07-auth-session-ownership.svg)
+<details><summary>Mermaid source</summary>
+```mermaid
+flowchart TB
+  classDef impl fill:#e9f7ef,stroke:#2f9e5f,color:#14532d
+  classDef ext fill:#f1f3f7,stroke:#aab2bf,color:#374151
+
+  GO(["Visitor"]) -->|"no login"| ANON["Anonymous — netvisor_session cookie<br/>sessions expire 24h"]
+  GO -->|"email"| REG["Register / login — JWT"]
+  GO -->|"Google"| OAUTH["Google Identity — token verification<br/>client id served via config endpoint"]
+  OAUTH --> LOGIN["7-day httpOnly Secure cookie"]
+  REG --> LOGIN
+  LOGIN --> OWN["Owner-scoped everything —<br/>sessions · dedup · rename · AI keys"]
+  ANON --> OWN2["Owner-scoped by cookie"]
+
+  class GO,OAUTH ext
+  class ANON,REG,LOGIN,OWN,OWN2 impl
+```
+</details>
+
+## 8. Process: release pipeline
+![Process: release pipeline](svg/08-release-pipeline.svg)
+<details><summary>Mermaid source</summary>
+```mermaid
+flowchart TB
+  classDef impl fill:#e9f7ef,stroke:#2f9e5f,color:#14532d
+  classDef ext fill:#f1f3f7,stroke:#aab2bf,color:#374151
+
+  T(["Tag push vN.N.N"]) --> GATES["Gates — ruff · pytest xdist · tsc"]
+  GATES -->|"fail"| STOP(["Release blocked"])
+  GATES --> BUILD["Build — build:prod + backend package"]
+  BUILD --> GHREL["GitHub Release — changelog body · artifacts"]
+  GHREL --> FTP["FTP deploy to shared host<br/>data and env protected"]
+  FTP --> DOCKER["Docker image build · smoke · push<br/>version tag + latest"]
+  DOCKER --> SMOKE["Prod smoke — health 200 · config version equals tag<br/>429-aware poll 10min"]
+  SMOKE --> DONE(["Release live"])
+
+  class T,GATES,STOP,BUILD,GHREL,FTP,DOCKER,SMOKE,DONE impl
+  class T ext
+```
+</details>
+
+## 9. Process: capture agent mission run (implemented)
+
+*merged 873bdff · wire contract PROTOCOL.md*
+
+![Process: capture agent mission run (implemented)](svg/09-capture-agent-mission-run.svg)
+<details><summary>Mermaid source</summary>
+```mermaid
+flowchart TB
+  classDef impl fill:#e9f7ef,stroke:#2f9e5f,color:#14532d
+  classDef ext fill:#f1f3f7,stroke:#aab2bf,color:#374151
+
+  NV(["NV dials agent :7600<br/>TLS 1.3 · client cert CN checked"]) --> HELLO["hello — identity + version<br/>capability sheet: interfaces · IPs · MTU · listening ports<br/>passive sysfs + /proc/net only"]
+  HELLO --> OFFER["NV offers signed mission<br/>ed25519 over canonical JSON"]
+  OFFER --> VER{"Verify — signature · pinned NV key<br/>host CN · window · caps · slot"}
+  VER -->|"fail"| REF["Explicit refusal code<br/>+ audit event"]
+  VER -->|"pass"| ALLOW{"Allowlist — approved ports<br/>+ interfaces · panic file"}
+  ALLOW -->|"violation"| REF
+  ALLOW -->|"pass"| CAP["AF_PACKET capture on interfaces<br/>kernel BPF + userspace matcher"]
+  CAP --> CHUNK["Chunk rotate — 5s or 5MB first<br/>gzip classic pcap"]
+  CHUNK --> BUF["2MB rolling buffer<br/>4 retries · ack-then-delete<br/>overflow drops oldest + audit"]
+  BUF -->|"chunk frames"| ACK{"NV ack by id + seq"}
+  ACK -->|"yes"| DEL["Chunk freed"]
+  ACK -->|"no · x4"| PARK["Chunk parked<br/>reconnect resets retries"]
+  PING["NV pings every 5s"] --> WD{"3 missed?"}
+  WD -->|"yes"| ORPH["Agent stops capture itself<br/>buffer retained · mission orphaned"]
+  WD -->|"no"| CAP
+  STOPC["NV stop · SIGTERM · panic file"] --> END["Graceful stop<br/>terminal status + mission_complete frame"]
+  AUD["Every transition → JSONL audit<br/>+ host syslog/journald"]
+
+  class NV,ACK ext
+  class HELLO,OFFER,VER,REF,ALLOW,CAP,CHUNK,BUF,DEL,PARK,PING,WD,ORPH,STOPC,END,AUD impl
+```
+</details>
+
+## 10. Process: live capture end-to-end
+
+*NV side COMPLETE + review-gated · FE Capture page (planned) consumes the SSE stream*
+
+![Process: live capture end-to-end](svg/10-live-capture-end-to-end.svg)
+<details><summary>Mermaid source</summary>
+```mermaid
+flowchart TB
+  classDef impl fill:#e9f7ef,stroke:#2f9e5f,color:#14532d
+  classDef planned fill:#e8f0fc,stroke:#4a7fd4,color:#1e3a8a
+  classDef future fill:#fdf5e0,stroke:#c99a35,color:#854d0e,stroke-dasharray:5 4
+  classDef ext fill:#f1f3f7,stroke:#aab2bf,color:#374151
+
+  OP(["Operator opens Capture page"]) --> REG2["Registry — agents online · capability sheets"]
+  REG2 --> SEL["Click interfaces + approved ports<br/>optional IP constraints"]
+  SEL --> REASON["Mandatory reason — audited"]
+  REASON --> SIGN["NV signs mission — id · filter · window · limits"]
+  SIGN --> DIAL["NV dials agent over mTLS"]
+  DIAL --> CAPA["Agent mission run — see agent internals diagram"]
+  CAPA -->|"gzipped chunks"| ING["Chunk ingest — ack idempotent<br/>re-ack on reconnect"]
+  ING --> DELTA["Parse chunk — incremental topology deltas"]
+  DELTA --> SSE["SSE push — one merged growing graph"]
+  SSE --> STOPU(["Operator STOP ALL or per-host stop"])
+  STOPU --> FINISH["Chunks assembled → standard session<br/>pcapstore · per-host attribution"]
+  CAPA -->|"NV lost 15s"| ORPH["Mission orphaned<br/>partial data per retention config"]
+  PODC["Pod-netns capture"]
+
+  class CAPA,ORPH,REG2,SEL,REASON,SIGN,DIAL,ING,DELTA,SSE,FINISH impl
+  class OP,STOPU ext
+  class PODC future
+```
+</details>
+
+## 11. Process: NV mission pipeline (Branch 2 backend)
+
+*Branch 2 complete @ 7f5b778 · pytest 488 · both review axes PASS-WITH-NOTES*
+
+![Process: NV mission pipeline (Branch 2 backend)](svg/11-nv-mission-pipeline.svg)
+<details><summary>Mermaid source</summary>
+```mermaid
+flowchart TB
+  classDef impl fill:#e9f7ef,stroke:#2f9e5f,color:#14532d
+  classDef planned fill:#e8f0fc,stroke:#4a7fd4,color:#1e3a8a
+  classDef ext fill:#f1f3f7,stroke:#aab2bf,color:#374151
+
+  U(["Operator — POST /capture/missions"]) --> VAL["Validate — reason · owner · limits"]
+  VAL --> STATE["Mission + per-host tasks created<br/>SQLite · 6-state machine"]
+  STATE --> SIGN["Sign envelope — ed25519<br/>canonical JSON · sorted filters"]
+  SIGN --> LIVE{"Agent connection live?"}
+  LIVE -->|"yes"| DIRECT["Direct dispatch on live connection<br/>session-live gate · dispatch lock"]
+  LIVE -->|"no"| DIAL["Dialer thread dials agent<br/>TLS 1.3 · CA + peer-CN check"]
+  DIAL --> HELLO["hello + capability sheet"]
+  HELLO --> OFFERD["Dispatch offers, then stops"]
+  DIRECT --> RUN["Chunks stream in"]
+  OFFERD --> RUN
+  RUN --> ING["Persist chunk — fsync, DB row<br/>then ack by (mission, agent, seq)"]
+  ING -->|"redelivery"| REACK["Re-ack no-op · conflict audited"]
+  ING --> APPLY["Ordered apply by seq<br/>gap stalls · retries fill it"]
+  APPLY --> MERGE["ONE merged growing graph<br/>classifier folds incrementally"]
+  MERGE --> SSEP["SSE stream — snapshot then deltas<br/>owner-scoped · keepalive · clean close"]
+  SSEP --> UI(["FE Capture page — planned"])
+  RUN -->|"agent silent 300s"| SWEEP["Orphan sweep — mission orphaned<br/>partial capture finalized"]
+  RUN -->|"mission_complete"| CNT["Reconcile counters<br/>chunks_dropped audited"]
+  CNT --> FINAL["Finalize — assemble per agent by seq<br/>merge → pcapstore"]
+  FINAL --> SESS["Standard session + capture_meta<br/>browsable with all existing tooling"]
+  FINAL --> RET["Retention sweep — chunk files<br/>removed once session exists"]
+  AUD["Every transition → append-only audit"]
+
+  class U,UI ext
+  class VAL,STATE,SIGN,DIRECT,DIAL,HELLO,OFFERD,ING,REACK,APPLY,MERGE,SSEP,SWEEP,CNT,FINAL,SESS,RET,AUD impl
+```
+</details>
+
+---
+
+*Regenerate the SVGs with the project-viz renderer — it reads `diagrams.json`,
+so never edit the SVGs or this file's diagram sections by hand.*

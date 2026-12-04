@@ -80,11 +80,15 @@ Prioritized task list for NetVisor Backend.
 >    archive/feat/capture-agent), pre-merge review gate exercised
 >    (spec review FAIL → all 14 findings fixed in ffd4cb0), zero
 >    third-party deps, linux amd64+arm64 cross-compiles green.
->    Branch 2 `feat/capture-mission-service` cut; SLICE 1 of 4 landed
->    (dc59d8d + d1f9e6f, pushed; pytest 353 + ruff clean). Slices
->    2–4 next, owned by VISIBLE kanban thread thr_dp3hwb58ua (no
->    silent long-running subagents — user rule 2026-12-04). Branch 3
->    (FE) after.** Full checklist in the "Priority 1 — LIVE CAPTURE
+>    Branch 2 `feat/capture-mission-service` — **ALL 4 SLICES COMPLETE +
+>    REVIEW-GATED, MERGE-READY @ 7f5b778** (2026-12-04/05: slices landed
+>    dc59d8d/d1f9e6f → 6bd192e → a5fd167 → ad7ce95 → d284eed → review
+>    fixes 7f5b778; gates climbed 353→404→425→451→475→490→488 passed
+>    [−2 dead-seam tests], ruff clean, every number an orchestrator
+>    run; review gate Standards + Spec both PASS-WITH-NOTES, must-fix
+>    fixed, one waiver). Squash-merge PENDING USER SIGN-OFF. Branch 3
+>    (FE) after, then release/deploy/agent-test on the minipc.** Full
+>    checklist in the "Priority 1 — LIVE CAPTURE
 >    AGENTS" section below
 > 10. **P3 — Deployment-infra cleanup backlog** (home k3s cluster —
 >    see the "Deployment infra" section below)
@@ -246,10 +250,25 @@ Prioritized task list for NetVisor Backend.
   capture_orphan_threshold_sec=300], retention startup sweep, audit
   completeness, api-contract.md Live capture section, migration d4e5f6a7b8c9;
   schemas/topology.py untouched — no FE types needed. 475 → 490 passed.)
-- [ ] Pre-merge review gate (code-review skill) before squash-merge →
-  then Branch 3 FE (`feat/capture-live-ui` — see FE TODO)
-  ⚠️ GATE IN FLIGHT 2026-12-04 (standards + spec reviewers running in
-  parallel on diff main...HEAD = 32 files +11.6k).
+- [x] Pre-merge review gate (code-review skill) — ✅ DONE 2026-12-04/05.
+  Standards PASS-WITH-NOTES + Spec PASS-WITH-NOTES (spec reviewer
+  independently re-ran all 173 capture tests green). Must-fix (missions on a
+  live agent connection were never dispatched — test had codified the gap as
+  intended, WRONG) + should-fixes ALL ADDRESSED in 7f5b778; final gates
+  pytest 488 + ruff clean (orchestrator's own runs). WAIVED by orchestrator
+  (user sign-off requested): standards #7 mission_live re-implements
+  build_topology aggregation — guarded by e2e parity tests, shared-fold
+  refactor deferred. Branch merge-ready @ 7f5b778 (10 commits → squash to
+  one). ⏳ SQUASH-MERGE PENDING USER SIGN-OFF.
+- [ ] After merge: Branch 3 FE (`feat/capture-live-ui` — see FE TODO,
+  UNBLOCKED — backend contract landed); then release (⚠️ 4 new migrations:
+  b8c9d0e1f2a3, c9d0e1f2a3b4, d0e1f2a3b4c5, d4e5f6a7b8c9 — CHANGELOG must
+  flag), cluster deploy via MCP (restart supergateway bridge first — dies
+  on reboot; verify PVC covers capture-ca + capture-chunks dirs;
+  NETVISOR_CAPTURE_* env vars), manual agent deploy on the minipc
+  (playground agreed 2026-12-04: build linux binary, scp, on-host key gen +
+  CSR flow by hand; Ansible role stays a commercial deliverable, NOT used
+  for the test), then USER UI TEST end-to-end.
 - **Process rules for this branch (locked 2026-12-04, see SESSION_LOG):**
   work happens in the VISIBLE kanban thread thr_dp3hwb58ua (it works in the
   MAIN checkout — its BB worktree thr_dp3hwb58ua-1 is STALE at eeac448,
