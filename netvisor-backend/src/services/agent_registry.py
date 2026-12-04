@@ -93,12 +93,3 @@ def refresh_last_seen(db: DbSession, cn: str) -> CaptureAgent | None:
 
 def get_agent(db: DbSession, cn: str) -> CaptureAgent | None:
     return db.query(CaptureAgent).filter(CaptureAgent.cn == cn).first()
-
-
-def list_agents(db: DbSession) -> list[CaptureAgent]:
-    """All registered agents, newest first."""
-    return (
-        db.query(CaptureAgent)
-        .order_by(CaptureAgent.created_at.desc())
-        .all()
-    )

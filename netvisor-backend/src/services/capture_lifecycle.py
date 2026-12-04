@@ -84,7 +84,7 @@ from src.services import (
     mission_service,
     pcap_store,
 )
-from src.services.chunk_ingest import _safe_component
+from src.services.chunk_ingest import safe_component
 from src.services.mission_protocol import rfc3339_utc
 from src.services.parser import parse_pcap_bytes
 from src.services.pcap_merge import merge_pcaps
@@ -188,7 +188,7 @@ def _build_merged_capture(mission_id: str) -> MergedCapture:
                     exc,
                 )
                 continue
-            temp = Path(tmp_name) / f"{_safe_component(row.agent_cn)}-{row.seq:08d}.pcap"
+            temp = Path(tmp_name) / f"{safe_component(row.agent_cn)}-{row.seq:08d}.pcap"
             temp.write_bytes(raw)
             inputs.append(temp)
 
@@ -606,19 +606,14 @@ def run_orphan_sweep(db: DbSession | None = None) -> list[dict]:
                 {"mission_id": task.mission_id, "agent_cn": task.agent_cn}
             )
 
-        # Settle the aggregates of every touched mission + stamp ended_at.
+        # Settle the aggregates of every touched mission + stamp ended_at
+        # (shared mission_service.settle_mission).
         touched_missions: dict[str, str] = {}
         for mission_id in dict.fromkeys(t["mission_id"] for t in transitions):
             mission = db.get(CaptureMission, mission_id)
             if mission is None:
                 continue
-            tasks = db.query(CaptureMissionTask).filter_by(mission_id=mission_id).all()
-            mission.state = mission_service.compute_mission_state(tasks)
-            if (
-                mission.state in mission_service.TERMINAL_TASK_STATES
-                and mission.ended_at is None
-            ):
-                mission.ended_at = datetime.now(UTC)
+            mission_service.settle_mission(mission)
             touched_missions[mission_id] = mission.state
 
         # Retry scan: terminal missions that were never finalized (a
@@ -739,7 +734,7 @@ def sweep_capture_artifacts(db: DbSession) -> dict:
     removed_total = 0
     touched: list[str] = []
     for mission in missions:
-        mission_dir = settings.capture_chunks_dir / _safe_component(mission.id)
+        mission_dir = settings.capture_chunks_dir / safe_component(mission.id)
         if not mission_dir.is_dir():
             continue
         removed = 0

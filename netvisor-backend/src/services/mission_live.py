@@ -70,12 +70,12 @@ from src.schemas.topology import (
 )
 from src.services import capture_audit, chunk_ingest, mission_service
 
-# _safe_component is chunk_ingest's path-sanitizer (defensive filesystem
+# safe_component is chunk_ingest's path-sanitizer (defensive filesystem
 # component building) — the persisted topology lives INSIDE the mission's
 # chunk directory, so it must use the exact same sanitization.
-from src.services.chunk_ingest import _safe_component
+from src.services.chunk_ingest import safe_component
 from src.services.device_classifier import (
-    _IpBehavior,
+    IpBehavior,
     accumulate_packet,
     classify_behaviors,
 )
@@ -106,7 +106,7 @@ class MissionGraphState:
     edge_data: dict[tuple[str, str], dict] = field(default_factory=dict)
     protocol_counts: dict[str, int] = field(default_factory=dict)
     # Per-IP behavior for the device classifier (accumulate_packet).
-    behaviors: dict[str, _IpBehavior] = field(default_factory=dict)
+    behaviors: dict[str, IpBehavior] = field(default_factory=dict)
     total_packets: int = 0
     total_bytes: int = 0
     min_ts: float | None = None
@@ -352,7 +352,7 @@ def reset_live_state() -> None:
 def mission_topology_path(mission_id: str) -> Path:
     """Persisted merged graph for one mission, next to its chunks:
     {capture_chunks_dir}/{mission_id}/topology.json"""
-    return settings.capture_chunks_dir / _safe_component(mission_id) / "topology.json"
+    return settings.capture_chunks_dir / safe_component(mission_id) / "topology.json"
 
 
 def _applied_fingerprint(db, mission_id: str) -> dict:

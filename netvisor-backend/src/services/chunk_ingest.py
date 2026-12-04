@@ -36,7 +36,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session as DbSession
 
 from src.config import settings
 from src.db.engine import SessionLocal
@@ -107,7 +106,7 @@ def parse_chunk_payload(payload: bytes) -> ParsedChunk:
 _SAFE_COMPONENT = re.compile(r"[^A-Za-z0-9._-]")
 
 
-def _safe_component(value: str) -> str:
+def safe_component(value: str) -> str:
     """Filesystem-safe directory component for a mission id / agent CN.
 
     Both values are NV-controlled (mission ids are NV-issued UUIDs, agent
@@ -124,8 +123,8 @@ def chunk_file_path(mission_id: str, agent_cn: str, seq: int) -> Path:
     {capture_chunks_dir}/{mission_id}/{agent_cn}/{seq:08d}.pcap.gz"""
     return (
         settings.capture_chunks_dir
-        / _safe_component(mission_id)
-        / _safe_component(agent_cn)
+        / safe_component(mission_id)
+        / safe_component(agent_cn)
         / f"{seq:08d}.pcap.gz"
     )
 
@@ -226,12 +225,6 @@ class IngestResult:
     outcome: str  # "stored" | "duplicate" | "unknown_mission"
     size_bytes: int
     sha256: str
-
-    @property
-    def ack(self) -> bool:
-        """True when this outcome allows sending chunk_ack (the bytes are
-        durably stored — now, or on an earlier identical delivery)."""
-        return self.outcome in ("stored", "duplicate")
 
 
 def ingest_chunk(agent_cn: str, mission_id: str, seq: int, gzip_data: bytes) -> IngestResult:
@@ -367,14 +360,3 @@ def record_malformed_chunk(agent_cn: str, payload_size: int, reason: str) -> Non
     with _STATS_LOCK:
         _MALFORMED_COUNT += 1
     log.warning("malformed chunk from agent %s (%d bytes): %s", agent_cn, payload_size, reason)
-
-
-def mission_chunk_rows(
-    db: DbSession, mission_id: str, agent_cn: str | None = None
-) -> list[CaptureChunk]:
-    """Stored chunk rows for a mission (optionally one agent), seq-ordered
-    — the seam milestone B's merger consumes."""
-    query = db.query(CaptureChunk).filter_by(mission_id=mission_id)
-    if agent_cn is not None:
-        query = query.filter_by(agent_cn=agent_cn)
-    return query.order_by(CaptureChunk.seq.asc()).all()

@@ -212,29 +212,44 @@ Prioritized task list for NetVisor Backend.
   registry service (upsert/capability/online-offline) + record_audit()
   funnel + `POST /api/agents/csr` (Bearer capture_deploy_token, 403 when
   unset, token never logged)
-- [ ] **SLICE 2 — mission API + dialer + signing issuance** — ⚠️ IN PROGRESS,
-  HALTED 2026-12-04 by owner; WIP UNCOMMITTED→snapshotted as wip commit on the
-  branch: milestone A (mission_service.py + mission_protocol.py + owner-scoped
-  REST + schemas + 35 tests; thread self-reported 388 passed + ruff clean —
-  ORCHESTRATOR GATE NOT YET RUN) + milestone B PARTIAL (dialer.py,
-  frame_codec.py, test_capture_dialer.py; capture_ca.py/config.py/routes/
-  schemas edited; writer went silent 16:08:44, thread's claimed background
-  subagent session turned out nonexistent). NEXT SESSION: finish B IN THE OPEN
-  (foreground), review A+B diffs, run pytest -q + ruff, one feat(capture)
-  commit, push. Contract notes: payload compose = sorted ports/hosts +
-  interfaces ALWAYS emitted; NV client cert CN netvisor-mission-service issued
-  at dialer init; outbound TLS 1.3 with CA verification + CN match; ping ≤5 s
-  per PROTOCOL §5 (thread implemented 4 s)
-- [ ] **SLICE 3 — chunk ingest + live graph** (gzipped chunk frames,
-  ack by (mission_id, seq) idempotent + re-ack on reconnect, seq
-  ordering; parse via existing engine → incremental topology deltas →
-  ONE merged growing graph; SSE GET /api/capture/missions/{id}/stream)
-- [ ] **SLICE 4 — finalization + audit + contract** (mission_complete →
-  assemble chunks → existing pipeline (pcapstore) as standard session
-  with mission metadata #6/#19; orphan handling + retention; audit all
-  transitions; update .opencode/knowledge/contract/api-contract.md)
+- [x] **SLICE 2 — mission API + dialer + signing issuance** — ✅ DONE
+  2026-12-04 (later session; wip 1607568 + fixes 6bd192e, PUSHED).
+  Milestone A: mission_service.py + mission_protocol.py + owner-scoped REST +
+  schemas. Milestone B: dialer.py + frame_codec.py. Orchestrator gate run
+  PERSONALLY: pytest 425 passed (was 404 pre-fixes), ruff clean. Explorer gap
+  analysis vs PROTOCOL.md found 3 real bugs + 3 hardening items, ALL FIXED in
+  6bd192e: FIXED-interval ping cadence (silence-triggered pings would orphan
+  healthy streaming missions — agent refreshes watchdog only on NV frames),
+  dispatch send-failure reverts unsent offers to pending (no stuck-"starting"),
+  error frames/malformed JSON/unknown types/unanswered pings count as FAILED
+  sessions for backoff (no 2 s busy-retry hammer), pong seq validation, hello
+  agent_id==peer-CN spoofing guard, mission_status downgrade guard. +21 tests.
+  Work done in worktree C:\Users\Byczki\AppData\Local\Temp\opencode\wt\
+  netvisor-capture-mission-service (main checkout contested by the docs/viz
+  session, now sitting on main). B4 known issue (stopping-task stuck after
+  orphan-during-outage) documented in dialer.py docstring → slice 4.
+- [x] **SLICE 3 — chunk ingest + live graph** — ✅ DONE 2026-12-04
+  (3A a5fd167: chunk_ingest.py persist-then-ack, idempotency anchor
+  UNIQUE (mission_id, agent_cn, seq) [multi-host missions share mission_id,
+  each agent counts seq from 0 — naive (mission_id, seq) would drop host B's
+  capture], migration c9d0e1f2a3b4; 3B ad7ce95: mission_live.py strict
+  seq-ordered apply + ONE merged growing graph (TopologyResponse-shaped) +
+  SSE GET /api/capture/missions/{id}/stream (snapshot/deltas/status,
+  owner-scoped, keepalive) + capture_chunks.applied migration d0e1f2a3b4c5 +
+  device_classifier incremental refactor (faithful extraction, verified by
+  orchestrator). 451 → 475 passed.
+- [x] **SLICE 4 — finalization + audit + contract** — ✅ DONE 2026-12-04
+  (d284eed: capture_lifecycle.py finalize_mission [strict (agent_cn, seq)
+  assembly → existing pcap_merge → pcapstore → STANDARD SessionModel with
+  capture_meta, idempotent claim, zero-data finalizes w/o session], counter
+  reconciliation, orphan sweep [retires the B4 known issue,
+  capture_orphan_threshold_sec=300], retention startup sweep, audit
+  completeness, api-contract.md Live capture section, migration d4e5f6a7b8c9;
+  schemas/topology.py untouched — no FE types needed. 475 → 490 passed.)
 - [ ] Pre-merge review gate (code-review skill) before squash-merge →
   then Branch 3 FE (`feat/capture-live-ui` — see FE TODO)
+  ⚠️ GATE IN FLIGHT 2026-12-04 (standards + spec reviewers running in
+  parallel on diff main...HEAD = 32 files +11.6k).
 - **Process rules for this branch (locked 2026-12-04, see SESSION_LOG):**
   work happens in the VISIBLE kanban thread thr_dp3hwb58ua (it works in the
   MAIN checkout — its BB worktree thr_dp3hwb58ua-1 is STALE at eeac448,

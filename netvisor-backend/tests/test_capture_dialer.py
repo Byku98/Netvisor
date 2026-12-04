@@ -1043,9 +1043,16 @@ class TestRefusal:
 
 
 class TestReconnect:
-    def test_reconnect_reoffers_pending_restops_stopping_keeps_running(
+    def test_live_missions_dispatch_immediately_unsent_ones_reoffered(
         self, dialer_env, db, user, client, monkeypatch
     ):
+        """A mission created while the agent is CONNECTED is dispatched
+        immediately on the live connection (the frozen user story: mission
+        -> live graph assembling, no wait for a connection drop). The
+        fresh-connection dispatch remains the fallback for offers that
+        could NOT be sent live: a mission created while the agent is
+        unreachable stays pending and is offered by the next fresh
+        connection — which never re-offers RUNNING missions."""
         monkeypatch.setattr(settings, "capture_max_concurrent_per_agent", 4)
         _, token = user
         cn = _unique_cn()
@@ -1066,18 +1073,36 @@ class TestReconnect:
             assert row is not None
             return row.state
 
+        def offered(agent):
+            return [
+                m["payload"]["mission_id"]
+                for m in agent.received
+                if m.get("type") == "mission"
+            ]
+
         # Cycle 0: agent1 holds the first connection. A becomes running;
-        # D is created while the connection is up, so it stays pending
-        # (dispatch only happens on a fresh connection).
+        # D is created while the connection is LIVE and its envelope goes
+        # out on that live connection immediately (no reconnect needed).
         with FakeAgent(cn) as agent1:
             _make_dial_agent(db, cn, agent1.port)
             mission_a = create_mission()
             wait_task_state(cn, "running")
             mission_d = create_mission()
-            assert task_state(mission_d) == "pending"
+            wait_until(
+                lambda: task_state(mission_d) == "running",
+                message="mission created on a live connection was not dispatched",
+            )
+            assert offered(agent1) == [mission_a, mission_d]
+            assert agent1.signature_results == [True, True]
+            assert task_state(mission_a) == "running"
 
-        # Cycle 1 (agent2): A is RUNNING -> must NOT be re-offered; the
-        # pending D IS re-offered and becomes running.
+        # Between cycles: agent1 is GONE — a mission created while nothing
+        # can be sent stays PENDING (it could not be delivered live).
+        mission_e = create_mission()
+        assert task_state(mission_e) == "pending"
+
+        # Cycle 1 (agent2): the pending E IS offered by the fresh
+        # connection; the running A and D are NOT re-offered.
         with FakeAgent(cn, silent_stop=True) as agent2:
             with SessionLocal() as session:
                 agent_registry.upsert_agent(
@@ -1085,22 +1110,25 @@ class TestReconnect:
                 )
                 session.commit()
             wait_until(
-                lambda: task_state(mission_d) == "running",
+                lambda: task_state(mission_e) == "running",
                 timeout=25,
-                message="pending mission D was not re-offered after reconnect",
+                message="pending mission E was not offered by the fresh connection",
             )
-            offered1 = [
-                m["payload"]["mission_id"]
-                for m in agent2.received
-                if m.get("type") == "mission"
-            ]
-            assert offered1 == [mission_d]  # running A was never re-offered
+            assert offered(agent2) == [mission_e]
             assert task_state(mission_a) == "running"
+            assert task_state(mission_d) == "running"
 
-            # B stays pending (created on a live connection); stopping A
-            # stays "stopping" (the silent agent never confirms).
+            # B is created on the LIVE agent2 connection -> dispatched
+            # immediately, without a reconnect.
             mission_b = create_mission()
-            assert task_state(mission_b) == "pending"
+            wait_until(
+                lambda: task_state(mission_b) == "running",
+                message="mission created on a live connection was not dispatched",
+            )
+            assert offered(agent2) == [mission_e, mission_b]
+
+            # Stopping A stays "stopping" (the silent agent never
+            # confirms); its stop reached the live connection directly.
             resp = client.post(
                 f"/api/capture/missions/{mission_a}/stop", cookies=_auth_cookie(token)
             )
@@ -1112,9 +1140,9 @@ class TestReconnect:
             stops2 = [m for m in agent2.received if m.get("type") == "mission_stop"]
             assert [m["mission_id"] for m in stops2] == [mission_a]
 
-        # Cycle 2 (agent3): pending B re-offered, stopping A gets its
-        # mission_stop re-sent (and confirmed this time), running D left
-        # alone.
+        # Cycle 2 (agent3): nothing is pending anymore — NO offer at all;
+        # the stopping A gets its mission_stop re-sent (and confirmed this
+        # time); the running B/D/E are left alone.
         with FakeAgent(cn) as agent3:
             with SessionLocal() as session:
                 agent_registry.upsert_agent(
@@ -1122,25 +1150,17 @@ class TestReconnect:
                 )
                 session.commit()
             wait_until(
-                lambda: task_state(mission_b) == "running",
-                timeout=25,
-                message="pending mission B was not re-offered after reconnect",
-            )
-            wait_until(
                 lambda: task_state(mission_a) == "stopped",
                 timeout=25,
                 message="stopping mission A never got its stop re-sent/confirmed",
             )
+            assert task_state(mission_b) == "running"
             assert task_state(mission_d) == "running"
-            offered2 = [
-                m["payload"]["mission_id"]
-                for m in agent3.received
-                if m.get("type") == "mission"
-            ]
-            assert offered2 == [mission_b]  # running D was never re-offered
+            assert task_state(mission_e) == "running"
+            assert offered(agent3) == []  # running missions were never re-offered
             stops3 = [m for m in agent3.received if m.get("type") == "mission_stop"]
             assert [m["mission_id"] for m in stops3] == [mission_a]
-            assert agent3.signature_results == [True]  # exactly one offer
+            assert agent3.signature_results == []  # exactly zero offers
 
     def test_dispatch_send_failure_reverts_tasks_to_pending(
         self, dialer_env, db, user, client, monkeypatch
@@ -1794,11 +1814,14 @@ class TestStatusDowngradeGuard:
                     .all()
                 )
 
-            # NOTE: no "running" status audit row is expected either —
-            # mission_accept already set the task state, so the legit
-            # status(running) is an idempotent no-op. The guard must have
-            # ALSO swallowed the bogus starting frame: no audit row may
-            # carry state=starting.
+            # NOTE: exactly ONE "running" status audit row is expected —
+            # mission_accept leaves the task "starting", so the legit
+            # status(running) frame is the REAL starting -> running
+            # promotion (one audit row). The guard must have ALSO
+            # swallowed the bogus starting frame: no audit row may carry
+            # state=starting.
+            assert len(status_audits()) == 1
+            assert status_audits()[0].detail["state"] == "running"
             assert all(
                 row.detail.get("state") != "starting" for row in status_audits()
             ), "bogus starting downgrade was applied/audited"

@@ -1688,7 +1688,7 @@ def _lookup_oui(mac: str) -> tuple[str, float] | None:
 # ── Per-IP Behavior Tracking ───────────────────────────────────────────
 
 @dataclass
-class _IpBehavior:
+class IpBehavior:
     """Tracks observed behavior for a single IP address."""
     macs: set[str] = field(default_factory=set)
     ports_as_server: set[int] = field(default_factory=set)  # ports this IP responds on
@@ -1711,7 +1711,7 @@ def _is_real_mac(mac: str) -> bool:
     return not mac.startswith(("ff:ff:ff", "00:00:00", "01:00:5e", "33:33"))
 
 
-def accumulate_packet(behaviors: dict[str, _IpBehavior], pkt: RawPacket) -> None:
+def accumulate_packet(behaviors: dict[str, IpBehavior], pkt: RawPacket) -> None:
     """Fold ONE packet into the per-IP behavior aggregate.
 
     The single-packet core of _collect_behavior, public so the live
@@ -1725,7 +1725,7 @@ def accumulate_packet(behaviors: dict[str, _IpBehavior], pkt: RawPacket) -> None
     """
     # Source IP behavior
     if pkt.src_ip not in behaviors:
-        behaviors[pkt.src_ip] = _IpBehavior()
+        behaviors[pkt.src_ip] = IpBehavior()
     src_b = behaviors[pkt.src_ip]
 
     if _is_real_mac(pkt.src_mac):
@@ -1764,7 +1764,7 @@ def accumulate_packet(behaviors: dict[str, _IpBehavior], pkt: RawPacket) -> None
 
     # Destination IP behavior
     if pkt.dst_ip not in behaviors:
-        behaviors[pkt.dst_ip] = _IpBehavior()
+        behaviors[pkt.dst_ip] = IpBehavior()
     dst_b = behaviors[pkt.dst_ip]
 
     if _is_real_mac(pkt.dst_mac):
@@ -1777,9 +1777,9 @@ def accumulate_packet(behaviors: dict[str, _IpBehavior], pkt: RawPacket) -> None
         dst_b.arp_mentions += 1
 
 
-def _collect_behavior(packets: list[RawPacket]) -> dict[str, _IpBehavior]:
+def _collect_behavior(packets: list[RawPacket]) -> dict[str, IpBehavior]:
     """Aggregate per-IP behavior from all packets. One pass — O(n)."""
-    behaviors: dict[str, _IpBehavior] = {}
+    behaviors: dict[str, IpBehavior] = {}
     for pkt in packets:
         accumulate_packet(behaviors, pkt)
     return behaviors
@@ -1791,7 +1791,7 @@ def _collect_behavior(packets: list[RawPacket]) -> dict[str, _IpBehavior]:
 _classification_cache: dict[str, tuple[str, float]] = {}
 
 
-def classify_device(ip: str, behavior: _IpBehavior) -> tuple[str, float]:
+def classify_device(ip: str, behavior: IpBehavior) -> tuple[str, float]:
     """Classify a device by IP using MAC OUI + observed behavior.
 
     Returns (device_type, confidence) where confidence is 0.0–1.0.
@@ -1805,7 +1805,7 @@ def classify_device(ip: str, behavior: _IpBehavior) -> tuple[str, float]:
     return result
 
 
-def _classify_device_uncached(ip: str, behavior: _IpBehavior) -> tuple[str, float]:
+def _classify_device_uncached(ip: str, behavior: IpBehavior) -> tuple[str, float]:
     """The classification ladder proper — no global cache involved.
 
     Split from classify_device so the live mission merger can RE-classify
@@ -1953,7 +1953,7 @@ def _local_prefix(ip: str) -> str | None:
 
 
 def classify_behaviors(
-    behaviors: dict[str, _IpBehavior],
+    behaviors: dict[str, IpBehavior],
 ) -> dict[str, tuple[str, float]]:
     """Classify from PRE-AGGREGATED per-IP behaviors (no cache writes,
     no mutation of the input).

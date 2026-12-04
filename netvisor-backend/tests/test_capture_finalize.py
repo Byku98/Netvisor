@@ -306,13 +306,15 @@ class TestHappyPathFinalization:
             assert resp.json()["tasks"][0]["detail"]["chunks_sent"] == 2
             assert resp.json()["tasks"][0]["detail"]["packets"] == 3
 
-            # ONE audit row per transition on the happy path (the agent's
-            # post-accept status(running) frame is state-idempotent —
-            # no audit row for it).
+            # ONE audit row per transition on the happy path: the accept
+            # confirms the (already "starting") task, and the agent's
+            # post-accept status(running) frame is the REAL
+            # starting -> running promotion — audited exactly once.
             assert _audit_actions(mission_id) == [
                 "mission_created",
                 "mission_offered",
                 "mission_accepted",
+                "mission_status",
                 "mission_complete",
                 "mission_finalized",
             ]
@@ -501,11 +503,13 @@ class TestCounterReconciliation:
             )
             mission_id = resp.json()["id"]
             wait_task_state(cn, "running")
-            # The accept -> status(running) flow carries no counters, so
-            # agent_stats is still null; a status frame WITH counters must
-            # land on the task.
+            # The accept -> status(running) flow carries no COUNTERS, so
+            # only the agent's status detail has landed on the task (the
+            # status(running) frame is the real starting -> running
+            # transition and its detail is persisted); a status frame WITH
+            # counters must merge into it.
             task = _latest_task(cn)
-            assert task.agent_stats is None
+            assert task.agent_stats == {"detail": "capture started"}
             dialer_module._handle_mission_status(
                 cn,
                 mission_id,
@@ -575,14 +579,14 @@ class TestGracefulStopFinalization:
             topo = client.get(f"/api/sessions/{session_row.id}").json()
             assert topo["stats"] == expected.model_dump()["stats"]
 
-            # Audit: stop requested AND confirmed (the status(stopped)
-            # frame is a REAL transition: stopping -> stopped), then
-            # finalized. The post-accept status(running) frame is
-            # state-idempotent (no row).
+            # Audit: the post-accept status(running) promotion, the stop
+            # request, AND its confirmation (the status(stopped) frame is
+            # a REAL transition: stopping -> stopped), then finalized.
             assert _audit_actions(mission_id) == [
                 "mission_created",
                 "mission_offered",
                 "mission_accepted",
+                "mission_status",
                 "mission_stop_requested",
                 "mission_status",
                 "mission_finalized",

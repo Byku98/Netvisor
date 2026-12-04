@@ -25,6 +25,7 @@ terminal transition. The mission state AGGREGATES its tasks
 """
 
 import ipaddress
+from datetime import UTC, datetime
 
 from fastapi import HTTPException
 from sqlalchemy import func
@@ -36,13 +37,21 @@ from src.db.models import CaptureAgent, CaptureMission, CaptureMissionTask, User
 from src.schemas.capture import MissionCreateRequest, MissionFilter
 from src.services import capture_audit
 
-# Task states that keep a mission active in the AGGREGATE (compute_mission_state).
-ACTIVE_TASK_STATES = ("pending", "starting", "running")
-# Task states that hold a per-agent concurrency slot (decision #20): a
-# stopping mission still occupies its capture slot until the agent confirms.
-SLOT_HOLDING_TASK_STATES = ("pending", "starting", "running", "stopping")
+# Task states (PROTOCOL.md §3 vocabulary plus the NV-internal "stopping").
+# A task is "pending" until its offer is dispatched, "starting" while the
+# agent took the mission and boots the capture (dispatch flip and
+# mission_accept both land here), and "running" once the agent's
+# mission_status frame reports the capture live.
+PENDING_TASK_STATE = "pending"
+STARTING_TASK_STATE = "starting"
+RUNNING_TASK_STATE = "running"
 # NV-internal task state: stop requested, agent not yet confirmed.
 STOPPING_TASK_STATE = "stopping"
+# Task states that keep a mission active in the AGGREGATE (compute_mission_state).
+ACTIVE_TASK_STATES = (PENDING_TASK_STATE, STARTING_TASK_STATE, RUNNING_TASK_STATE)
+# Task states that hold a per-agent concurrency slot (decision #20): a
+# stopping mission still occupies its capture slot until the agent confirms.
+SLOT_HOLDING_TASK_STATES = ACTIVE_TASK_STATES + (STOPPING_TASK_STATE,)
 # Terminal task states (PROTOCOL.md §3); "failed" is the NV-side state
 # for refused offers / dial failures.
 TERMINAL_TASK_STATES = ("completed", "stopped", "orphaned", "failed")
@@ -227,6 +236,15 @@ def compute_mission_state(tasks) -> str:
         if state in states:
             return state
     return "completed"
+
+
+def settle_mission(mission: CaptureMission) -> None:
+    """Recompute the aggregate state + stamp ended_at when every task is
+    terminal — the shared tail of every agent-frame handler (dialer) and
+    the orphan sweep (capture_lifecycle)."""
+    mission.state = compute_mission_state(mission.tasks)
+    if mission.state in TERMINAL_TASK_STATES and mission.ended_at is None:
+        mission.ended_at = datetime.now(UTC)
 
 
 # ── Validation helpers (raise, never write) ────────────────────────────

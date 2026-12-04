@@ -122,7 +122,6 @@ class TestIngestChunk:
         gz = _pcap_gz()
         result = chunk_ingest.ingest_chunk("worker-a", mission_id, 0, gz)
         assert result.outcome == "stored"
-        assert result.ack is True
         assert result.size_bytes == len(gz)
         assert result.sha256 == hashlib.sha256(gz).hexdigest()
 
@@ -176,7 +175,6 @@ class TestIngestChunk:
         second = chunk_ingest.ingest_chunk("worker-a", mission_id, 3, gz)
         assert first.outcome == "stored"
         assert second.outcome == "duplicate"
-        assert second.ack is True  # re-ack is mandatory (idempotent)
 
         with SessionLocal() as db:
             rows = db.query(CaptureChunk).filter_by(mission_id=mission_id).all()
@@ -206,7 +204,6 @@ class TestIngestChunk:
         second = chunk_ingest.ingest_chunk("worker-a", mission_id, 0, gz2)
         assert first.outcome == "stored"
         assert second.outcome == "duplicate"
-        assert second.ack is True
 
         with SessionLocal() as db:
             row = db.query(CaptureChunk).filter_by(mission_id=mission_id).one()
@@ -226,7 +223,6 @@ class TestIngestChunk:
         ghost = "f0000000-0000-0000-0000-00000000000f"
         result = chunk_ingest.ingest_chunk("worker-a", ghost, 3, _pcap_gz())
         assert result.outcome == "unknown_mission"
-        assert result.ack is False  # never acked: the agent will retry
 
         with SessionLocal() as db:
             assert db.query(CaptureChunk).filter_by(mission_id=ghost).all() == []
@@ -241,7 +237,7 @@ class TestIngestChunk:
             assert audits[0].detail["size_bytes"] > 0
 
         # Nothing was written under the unknown mission's scope.
-        assert not (settings.capture_chunks_dir / chunk_ingest._safe_component(ghost)).exists()
+        assert not (settings.capture_chunks_dir / chunk_ingest.safe_component(ghost)).exists()
         stats = chunk_ingest.mission_stats(ghost)
         assert (stats.received, stats.unknown) == (1, 1)
 
@@ -251,20 +247,15 @@ class TestIngestChunk:
             result = chunk_ingest.ingest_chunk("worker-a", mission_id, seq, _pcap_gz())
             assert result.outcome == "stored"
         with SessionLocal() as db:
-            rows = chunk_ingest.mission_chunk_rows(db, mission_id)
-        assert [row.seq for row in rows] == [0, 2, 5, 9]  # seq-ordered seam for milestone B
+            rows = (
+                db.query(CaptureChunk)
+                .filter_by(mission_id=mission_id)
+                .order_by(CaptureChunk.seq.asc())
+                .all()
+            )
+        assert [row.seq for row in rows] == [0, 2, 5, 9]  # milestone B orders by seq
         for seq in (0, 2, 5, 9):
             assert Path(chunk_ingest.chunk_file_path(mission_id, "worker-a", seq)).exists()
-
-    def test_mission_chunk_rows_filters_by_agent(self, ingest_env):
-        mission_id = ingest_env
-        chunk_ingest.ingest_chunk("worker-a", mission_id, 0, _pcap_gz())
-        chunk_ingest.ingest_chunk("worker-b", mission_id, 0, _pcap_gz())
-        with SessionLocal() as db:
-            rows_a = chunk_ingest.mission_chunk_rows(db, mission_id, agent_cn="worker-a")
-            rows_all = chunk_ingest.mission_chunk_rows(db, mission_id)
-        assert [row.agent_cn for row in rows_a] == ["worker-a"]
-        assert [row.agent_cn for row in rows_all] == ["worker-a", "worker-b"]
 
     def test_concurrent_same_seq_single_row(self, ingest_env):
         """Racing deliveries of the same (mission, agent, seq): the unique
@@ -280,7 +271,6 @@ class TestIngestChunk:
 
         outcomes = sorted(r.outcome for r in results)
         assert outcomes in (["duplicate", "stored"], ["stored", "stored"])
-        assert all(r.ack for r in results)  # both deliveries get acked
         with SessionLocal() as db:
             rows = db.query(CaptureChunk).filter_by(mission_id=mission_id).all()
             assert len(rows) == 1

@@ -14,11 +14,14 @@ SessionLocal sessions (SQLite, check_same_thread=False already): every
 helper opens its OWN session and closes it in finally; no session is ever
 shared across threads, and each helper commits where it writes.
 
-The mission API notifies this module fire-and-forget after committing
+The mission API notifies this module after committing
 (notify_mission_created / notify_mission_stop) — a dispatch failure never
-fails an already-committed request. notify_mission_created only dials:
-the fresh connection picks up pending offers automatically after hello
-(_pending_offers), so no queue handoff is needed.
+fails an already-committed request. notify_mission_created dispatches an
+agent's pending offers DIRECTLY on its live connection when one exists
+(same build/commit/revert semantics as the fresh-connection dispatch);
+without a live connection it dials, and the fresh connection picks up
+pending offers automatically after hello (_pending_offers) — no queue
+handoff is needed either way.
 
 Reconnect semantics (PROTOCOL.md sections 2/5): one active NV connection
 per agent. On (re)connect NV re-sends ONLY pending offers (task state
@@ -114,7 +117,10 @@ LAST_SEEN_FLUSH_SEC = 30.0
 
 # Agent-reported task states accepted on mission_status frames
 # (PROTOCOL.md section 3). Unknown values are ignored with a warning.
-_AGENT_TASK_STATES = ("starting", "running") + mission_service.TERMINAL_TASK_STATES
+_AGENT_TASK_STATES = (
+    mission_service.STARTING_TASK_STATE,
+    mission_service.RUNNING_TASK_STATE,
+) + mission_service.TERMINAL_TASK_STATES
 
 
 @contextlib.contextmanager
@@ -216,8 +222,8 @@ def _pending_offers(cn: str) -> list[tuple[str, dict]]:
             .join(User, CaptureMission.owner_user_id == User.id)
             .filter(
                 CaptureMissionTask.agent_cn == cn,
-                CaptureMissionTask.state == "pending",
-                CaptureMission.state == "pending",
+                CaptureMissionTask.state == mission_service.PENDING_TASK_STATE,
+                CaptureMission.state == mission_service.PENDING_TASK_STATE,
             )
             .all()
         )
@@ -233,7 +239,7 @@ def _pending_offers(cn: str) -> list[tuple[str, dict]]:
                 duration_sec=mission.requested_duration_sec,
             )
             envelope = mission_protocol.build_mission_envelope(payload)
-            task.state = "starting"
+            task.state = mission_service.STARTING_TASK_STATE
             capture_audit.record_audit(
                 db,
                 "mission_offered",
@@ -263,13 +269,13 @@ def _revert_unsent_offers(cn: str, mission_ids: list[str]) -> None:
             .filter(
                 CaptureMissionTask.agent_cn == cn,
                 CaptureMissionTask.mission_id.in_(mission_ids),
-                CaptureMissionTask.state == "starting",
+                CaptureMissionTask.state == mission_service.STARTING_TASK_STATE,
             )
             .all()
         )
         reverted = [task.mission_id for task in rows]
         for task in rows:
-            task.state = "pending"
+            task.state = mission_service.PENDING_TASK_STATE
         if rows:
             db.commit()
     if reverted:
@@ -317,14 +323,6 @@ def _find_task(db, cn: str, mission_id) -> CaptureMissionTask | None:
         )
         .first()
     )
-
-
-def _settle_mission(mission: CaptureMission) -> None:
-    """Recompute the aggregate state + stamp ended_at when all tasks are
-    terminal (shared tail of every agent-frame handler)."""
-    mission.state = mission_service.compute_mission_state(mission.tasks)
-    if mission.state in mission_service.TERMINAL_TASK_STATES and mission.ended_at is None:
-        mission.ended_at = datetime.now(UTC)
 
 
 # Counters carried by mission_status / mission_complete frames that are
@@ -418,8 +416,14 @@ def _finalize_if_terminal(mission: CaptureMission, *, retry: bool = False) -> st
 
 
 def _handle_mission_accept(cn: str, mission_id) -> None:
-    """mission_accept: task -> "running" (idempotent), mission.started_at
-    stamped once, aggregate recomputed, audit row appended."""
+    """mission_accept: the agent TOOK the mission — the task moves to
+    "starting" (mission.started_at stamped once, aggregate recomputed, an
+    audit row appended per accept frame). The dispatch already flipped the
+    task to "starting" BEFORE the offer went out (_pending_offers), so the
+    accept is usually a state-idempotent CONFIRMATION; the agent's
+    mission_status frames then promote starting -> running naturally. Only
+    a task still "pending" (its send failed and was reverted to pending,
+    yet the envelope still reached the agent) is flipped here."""
     with _db_session() as db:
         task = _find_task(db, cn, mission_id)
         if task is None:
@@ -427,9 +431,13 @@ def _handle_mission_accept(cn: str, mission_id) -> None:
                 "mission_accept for unknown task (agent %s, mission %s)", cn, mission_id
             )
             return
-        if task.state == "running":
-            return  # idempotent
-        if task.state not in ("starting", "pending"):
+        if task.state not in (
+            mission_service.PENDING_TASK_STATE,
+            mission_service.STARTING_TASK_STATE,
+        ):
+            # Terminal / stopping / already running: the accept cannot
+            # apply (an out-of-order replay is silently idempotent for a
+            # task a status frame already promoted).
             log.warning(
                 "mission_accept ignored: task (agent %s, mission %s) in state %s",
                 cn,
@@ -437,16 +445,21 @@ def _handle_mission_accept(cn: str, mission_id) -> None:
                 task.state,
             )
             return
-        task.state = "running"
+        accepted_from_pending = task.state == mission_service.PENDING_TASK_STATE
+        task.state = mission_service.STARTING_TASK_STATE
         mission = task.mission
         if mission.started_at is None:
             mission.started_at = datetime.now(UTC)
-        _settle_mission(mission)
+        mission_service.settle_mission(mission)
         capture_audit.record_audit(
             db, "mission_accepted", mission_id=mission.id, agent_cn=cn
         )
         db.commit()
-        mission_live.publish_status(mission.id, mission.state)
+        if accepted_from_pending:
+            # Only a real state flip changes the aggregate worth
+            # publishing; the usual starting->starting confirmation does
+            # not move anything.
+            mission_live.publish_status(mission.id, mission.state)
         log.info("mission %s accepted by agent %s", mission.id, cn)
 
 
@@ -469,7 +482,7 @@ def _handle_mission_refuse(cn: str, mission_id, code, detail) -> None:
             return
         task.state = "failed"
         mission = task.mission
-        _settle_mission(mission)
+        mission_service.settle_mission(mission)
         # Slice 4: persist the refusal on the task (served through
         # MissionTaskOut.detail) and finalize when the refusal made every
         # task terminal (a failed mission has no capture data — the
@@ -508,8 +521,8 @@ def _handle_mission_status(cn: str, mission_id, message: dict) -> None:
     bogus frame — terminal tasks accept nothing, a task with a stop in
     flight ("stopping") accepts only a terminal confirmation, and
     "starting" is accepted only while the task is pending/starting (a
-    "starting" status after mission_accept set "running" is bogus and
-    would downgrade the task and emit a bogus audit transition).
+    "starting" status for a task already promoted to "running" is bogus
+    and would downgrade the task and emit a bogus audit transition).
     """
     state = message.get("state")
     detail = message.get("detail")
@@ -552,7 +565,10 @@ def _handle_mission_status(cn: str, mission_id, message: dict) -> None:
                 state,
             )
             return
-        if state == "starting" and task.state not in ("pending", "starting"):
+        if state == mission_service.STARTING_TASK_STATE and task.state not in (
+            mission_service.PENDING_TASK_STATE,
+            mission_service.STARTING_TASK_STATE,
+        ):
             log.warning(
                 "mission_status ignored: bogus downgrade to starting for task "
                 "(agent %s, mission %s) in state %s",
@@ -565,7 +581,7 @@ def _handle_mission_status(cn: str, mission_id, message: dict) -> None:
         _record_agent_counters(task, message)
         task.state = state
         mission = task.mission
-        _settle_mission(mission)
+        mission_service.settle_mission(mission)
         capture_audit.record_audit(
             db,
             "mission_status",
@@ -632,7 +648,7 @@ def _handle_mission_complete(cn: str, mission_id, message: dict) -> None:
         _record_agent_counters(task, message)
         task.state = state
         mission = task.mission
-        _settle_mission(mission)
+        mission_service.settle_mission(mission)
         detail: dict = {"state": state}
         if message.get("detail"):
             detail["detail"] = str(message["detail"])
@@ -703,6 +719,19 @@ class AgentConnection:
         self._last_seen: datetime | None = None
         self._chunks_seen = 0
         self._writer: asyncio.StreamWriter | None = None  # live while connected
+        # True only once the handshake is complete AND the fresh-connection
+        # dispatch has claimed every pending offer — the window in which
+        # direct sends (deliver_offers / deliver_stop) may use the live
+        # connection. A direct send outside this window would either race
+        # the fresh dispatch or emit a frame before the agent's hello has
+        # been answered; anything missed here is re-covered by the next
+        # fresh dispatch (_pending_offers / _pending_stops).
+        self._session_live = False
+        # Serializes offer DISPATCHES on this connection (fresh-connection
+        # dispatch in _run_once and direct sends in send_pending_offers):
+        # two concurrent _pending_offers runs could both see a task still
+        # "pending" and both flip+send it — one claim per task, ever.
+        self._offer_dispatch_lock = asyncio.Lock()
 
     async def run(self) -> None:
         backoff = RECONNECT_BACKOFF_START_SEC
@@ -772,33 +801,42 @@ class AgentConnection:
                 return False
             # Fresh-connection dispatch: pending offers first, then stops
             # (never re-offers of running missions — module docstring).
-            dispatch = await asyncio.to_thread(_pending_offers, self.cn)
-            sent = 0
-            try:
-                for _mission_id, envelope in dispatch:
-                    await self._send_json(writer, frame_codec.MISSION, envelope)
-                    sent += 1
-            except Exception:
-                # The connection dropped mid-dispatch: revert every offer
-                # that was NOT sent back to "pending" so the reconnect
-                # loop re-offers it — a send failure must never strand a
-                # task in "starting" (nothing else ever retries it).
-                unsent = [mission_id for mission_id, _env in dispatch[sent:]]
-                log.warning(
-                    "offer dispatch to agent %s failed after %d/%d frame(s); "
-                    "reverting unsent offers to pending",
-                    self.cn,
-                    sent,
-                    len(dispatch),
-                )
-                with contextlib.suppress(Exception):
-                    await asyncio.to_thread(_revert_unsent_offers, self.cn, unsent)
-                raise
+            # The dispatch holds the per-connection offer lock so a
+            # concurrent direct dispatch (send_pending_offers) can never
+            # claim the same pending task twice.
+            async with self._offer_dispatch_lock:
+                dispatch = await asyncio.to_thread(_pending_offers, self.cn)
+                sent = 0
+                try:
+                    for _mission_id, envelope in dispatch:
+                        await self._send_json(writer, frame_codec.MISSION, envelope)
+                        sent += 1
+                except Exception:
+                    # The connection dropped mid-dispatch: revert every offer
+                    # that was NOT sent back to "pending" so the reconnect
+                    # loop re-offers it — a send failure must never strand a
+                    # task in "starting" (nothing else ever retries it).
+                    unsent = [mission_id for mission_id, _env in dispatch[sent:]]
+                    log.warning(
+                        "offer dispatch to agent %s failed after %d/%d frame(s); "
+                        "reverting unsent offers to pending",
+                        self.cn,
+                        sent,
+                        len(dispatch),
+                    )
+                    with contextlib.suppress(Exception):
+                        await asyncio.to_thread(_revert_unsent_offers, self.cn, unsent)
+                    raise
+            # Direct sends may proceed from here on: the handshake is done
+            # and this dispatch already claimed every pending offer, so a
+            # direct send can no longer race it (see _session_live).
+            self._session_live = True
             for mission_id in await asyncio.to_thread(_pending_stops, self.cn):
                 await self.send_mission_stop(mission_id)
             await self._session_loop(reader, writer)
             return True
         finally:
+            self._session_live = False
             self._writer = None
             writer.close()
             with contextlib.suppress(Exception):
@@ -1160,14 +1198,76 @@ class AgentConnection:
 
     async def send_mission_stop(self, mission_id: str) -> None:
         """Send one mission_stop on the live connection (no-op when the
-        connection is down — the reconnect path re-sends "stopping" tasks)."""
-        if self._writer is None:
+        session is not fully established — the fresh-connection dispatch
+        re-sends "stopping" tasks right after hello, and the reconnect
+        path keeps re-sending them)."""
+        if self._writer is None or not self._session_live:
             return
         await self._send_json(
             self._writer,
             frame_codec.MISSION_STOP,
             {"type": "mission_stop", "mission_id": mission_id},
         )
+
+    async def send_pending_offers(self) -> None:
+        """Dispatch this agent's pending offers DIRECTLY on the live
+        connection — the mirror of the fresh-connection dispatch in
+        _run_once, with the same semantics:
+
+        - _pending_offers builds + commits every envelope first (each task
+          flips to "starting" with its audit row BEFORE the frame is sent);
+        - the envelopes go out in order;
+        - a send failure reverts the tasks whose frame never made it onto
+          the wire back to "pending" (_revert_unsent_offers) so a dying
+          connection can never strand a task in "starting" — the reconnect
+          loop re-offers them.
+
+        Single-writer discipline: like send_mission_stop, this runs on the
+        dialer loop thread (scheduled by DialerThread.deliver_offers) and
+        reads the writer exactly once, so it never races _session_loop's
+        writer bookkeeping. The offer lock serializes the dispatch against
+        the fresh-connection dispatch (one claim per pending task).
+
+        No-op when the session is not fully established (_writer is None
+        or the handshake/dispatch has not completed): the running
+        connection task re-dispatches after its next hello — exactly the
+        mission_stop fallback.
+
+        Interleaving note: on a FRESH connection the wire order is
+        strictly offers-then-stops (_run_once). On a LIVE connection a
+        direct offer may interleave with a direct mission_stop for another
+        mission (both single frames on the same loop thread; each frame is
+        written atomically). That is accepted: the offers-before-stops
+        ordering matters only for a fresh connection where the agent has
+        seen neither mission yet — on an established session every frame
+        is independently actionable by the agent.
+        """
+        async with self._offer_dispatch_lock:
+            writer = self._writer
+            if writer is None or not self._session_live:
+                return
+            dispatch = await asyncio.to_thread(_pending_offers, self.cn)
+            sent = 0
+            try:
+                for _mission_id, envelope in dispatch:
+                    await self._send_json(writer, frame_codec.MISSION, envelope)
+                    sent += 1
+            except Exception:
+                # The connection dropped mid-dispatch: revert every offer
+                # that was NOT sent back to "pending" so the reconnect
+                # loop re-offers it — a send failure must never strand a
+                # task in "starting" (nothing else ever retries it).
+                unsent = [mission_id for mission_id, _env in dispatch[sent:]]
+                log.warning(
+                    "direct offer dispatch to agent %s failed after %d/%d "
+                    "frame(s); reverting unsent offers to pending",
+                    self.cn,
+                    sent,
+                    len(dispatch),
+                )
+                with contextlib.suppress(Exception):
+                    await asyncio.to_thread(_revert_unsent_offers, self.cn, unsent)
+                raise
 
 
 # ── DialerThread (singleton) ───────────────────────────────────────────
@@ -1236,6 +1336,19 @@ class DialerThread:
         except Exception:
             log.exception("stop delivery to agent %s failed (mission %s)", cn, mission_id)
 
+    def deliver_offers(self, cn: str) -> None:
+        """Dispatch this agent's pending offers: directly on the live
+        connection when one exists, else dial a fresh connection (its
+        post-hello dispatch sends pending offers automatically)."""
+        if not self._loop_is_running():
+            log.error("dialer loop not running; cannot dispatch offers to agent %s", cn)
+            return
+        future = asyncio.run_coroutine_threadsafe(self._deliver_offers(cn), self._loop)
+        try:
+            future.result(timeout=NOTIFY_TIMEOUT_SEC)
+        except Exception:
+            log.exception("offer dispatch to agent %s failed", cn)
+
     def shutdown(self) -> None:
         """Cancel all connection tasks and stop the loop (tests only)."""
         capture_lifecycle.stop_orphan_sweeper()
@@ -1283,6 +1396,20 @@ class DialerThread:
                     "the reconnect path will re-send it",
                     cn,
                     mission_id,
+                )
+            return
+        await self._ensure(cn)
+
+    async def _deliver_offers(self, cn: str) -> None:
+        entry = self._connections.get(cn)
+        if entry is not None and not entry.task.done():
+            try:
+                await entry.conn.send_pending_offers()
+            except Exception:
+                log.exception(
+                    "direct offer dispatch failed (agent %s); the reconnect "
+                    "path will re-send pending offers",
+                    cn,
                 )
             return
         await self._ensure(cn)
@@ -1344,17 +1471,20 @@ def _mission_stop_targets(mission_id: str) -> list[str]:
 
 
 def notify_mission_created(mission_id: str) -> None:
-    """Dial every agent holding a task of this mission (called from the
-    sync route context after commit).
+    """Dispatch the pending offers of this mission's agents (called from
+    the sync route context after commit).
 
-    The fresh connection picks up pending offers automatically after
-    hello, so no queue handoff is needed. Never raises: a dispatch
-    failure must never fail an already-committed request.
+    For each agent CN: direct dispatch on the live connection when one
+    exists (the offer goes out immediately — the frozen user story is
+    mission -> live graph assembling without waiting for a reconnect),
+    otherwise dial a fresh connection whose post-hello dispatch picks the
+    pending offers up. Never raises: a dispatch failure must never fail
+    an already-committed request.
     """
     try:
         dialer = _get_dialer()
         for cn in _mission_dial_targets(mission_id):
-            dialer.ensure_agent_connection(cn)
+            dialer.deliver_offers(cn)
     except Exception:
         log.exception("mission %s dispatch failed", mission_id)
 

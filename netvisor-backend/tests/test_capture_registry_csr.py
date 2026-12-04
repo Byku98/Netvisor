@@ -226,14 +226,6 @@ class TestAgentRegistry:
         assert agent_registry.mark_online(db, ghost) is None
         assert agent_registry.mark_offline(db, ghost) is None
 
-    def test_list_agents(self, db):
-        cn_a, cn_b = _unique_cn(), _unique_cn()
-        agent_registry.upsert_agent(db, cn_b)
-        agent_registry.upsert_agent(db, cn_a)
-        db.commit()
-        names = [a.cn for a in agent_registry.list_agents(db)]
-        assert cn_a in names and cn_b in names
-
 
 # ── Audit (append-only) ────────────────────────────────────────────────
 
