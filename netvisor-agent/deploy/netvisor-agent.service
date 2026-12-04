@@ -1,0 +1,68 @@
+# NetVisor capture agent — systemd unit (reference).
+#
+# Deployed by Ansible (see deploy/ansible/). The agent needs CAP_NET_RAW
+# (AF_PACKET capture) and CAP_NET_ADMIN (promiscuous mode membership);
+# nothing else. The unit below is the full hardening set for a
+# military/defense-platform deployment: adjust only after review.
+#
+# NOTE: journald picks up the agent's syslog write-through automatically;
+# the append-only audit file additionally lives in StateDirectory.
+
+[Unit]
+Description=NetVisor capture agent (passive capture listener)
+Documentation=https://github.com/Byku98/NetVisor/tree/main/netvisor-agent
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=netvisor-agent
+Group=netvisor-agent
+ExecStart=/usr/local/bin/netvisor-agent -config /etc/netvisor-agent/agent.json
+# Reload: the agent does not support in-place config reload. SIGHUP is NOT
+# handled and would terminate the process — use `systemctl restart` instead.
+# (SIGHUP intentionally not installed: restart re-reads config and certs.)
+Restart=on-failure
+RestartSec=5s
+
+# --- capabilities ---------------------------------------------------------
+# AF_PACKET capture + promiscuous mode only. No CAP_NET_BIND_SERVICE: the
+# agent listens on a high port from the customer's approved-ports document.
+AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN
+NoNewPrivileges=yes
+
+# --- filesystem -----------------------------------------------------------
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+# NOTE: /proc/net/{tcp,udp}* MUST stay readable for the capability sheet
+# (listening ports), so ProcSubset=pid is intentionally NOT set — it would
+# hide /proc/net.
+StateDirectory=netvisor-agent          # /var/lib/netvisor-agent (audit log)
+ConfigurationDirectory=netvisor-agent  # /etc/netvisor-agent
+
+# --- kernel / sandbox -----------------------------------------------------
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_PACKET AF_UNIX AF_INET AF_INET6
+UMask=0077
+
+# --- resource limits ------------------------------------------------------
+LimitNOFILE=8192
+TasksMax=256
+
+[Install]
+WantedBy=multi-user.target

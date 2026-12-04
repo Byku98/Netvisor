@@ -1,0 +1,14 @@
+---
+# Handlers for the netvisor-agent reference role.
+- name: reload systemd
+  ansible.builtin.systemd:
+    daemon_reload: true
+
+- name: restart netvisor-agent
+  ansible.builtin.systemd:
+    name: netvisor-agent
+    state: restarted
+
+- name: reload nftables
+  ansible.builtin.command: nft -f /etc/nftables.conf
+  changed_when: true

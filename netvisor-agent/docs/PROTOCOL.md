@@ -1,0 +1,412 @@
+# NetVisor Agent Wire Protocol v1
+
+**Status:** authoritative for protocol v1. Branch 2 (`feat/capture-mission-service`) implements
+the NV side against this document. The executable reference is
+`internal/protocol/` in this module — keep both in lockstep.
+
+Design spec: `.opencode/memory/backend/plans/2026-12-02-live-capture-design.md`
+(decisions #5, #9–#13, #15, #16, #20, #22 apply).
+
+---
+
+## 1. Transport and framing
+
+- Transport: **TLS 1.3 only**, mTLS in both directions. The agent is the
+  TLS **server**; NetVisor (NV) always dials the agent (decision #11).
+  - Agent presents its host certificate (CN = host identity).
+  - NV presents a client certificate issued by the same platform CA;
+    the agent requires **and verifies** it (`RequireAndVerifyClientCert`)
+    and additionally checks the peer CN equals its configured
+    `nv_client_cn` (default `netvisor-mission-service`) before accepting
+    missions.
+- One TCP connection carries all missions and control traffic.
+- Exactly **one active NV connection per agent**. A second concurrent
+  connection receives an `error` frame (`code=busy`) and is closed.
+- Framing (both directions):
+
+```
++----------------+--------+----------------------+
+| len: uint32 BE | type:1 | payload (len-1 bytes)|
++----------------+--------+----------------------+
+```
+
+  `len` counts the type byte plus the payload but NOT the 4 length bytes:
+  `len = 1 + len(payload)`. The total bytes on the wire for one frame are
+  `4 + len`. Maximum frame size: **8 MiB** (`8 << 20`). A frame that
+  violates the length bounds is a protocol violation: the receiver sends
+  `error` (when possible) and closes the connection.
+
+- `type` is one byte; JSON control messages and one binary frame type:
+
+| Type  | Name               | Direction    | Payload   |
+|-------|--------------------|--------------|-----------|
+| 0x01  | `hello`            | agent → NV   | JSON      |
+| 0x02  | `ping`             | NV → agent   | JSON      |
+| 0x03  | `pong`             | agent → NV   | JSON      |
+| 0x10  | `mission`          | NV → agent   | JSON (signed) |
+| 0x11  | `mission_accept`   | agent → NV   | JSON      |
+| 0x12  | `mission_refuse`   | agent → NV   | JSON      |
+| 0x13  | `mission_stop`     | NV → agent   | JSON      |
+| 0x14  | `mission_status`   | agent → NV   | JSON      |
+| 0x15  | `mission_complete` | agent → NV   | JSON      |
+| 0x20  | `chunk`            | agent → NV   | **binary**|
+| 0x21  | `chunk_ack`        | NV → agent   | JSON      |
+| 0x30  | `error`            | both         | JSON      |
+
+Unknown frame types are fatal (`error` frame, close).
+
+## 2. Connection lifecycle
+
+1. TLS handshake (see above).
+2. Agent → NV: `hello` (first frame, always).
+3. NV MUST `ping` at least every `heartbeat_interval_seconds` (default 5 s).
+   The agent answers each `ping` with a `pong` (same `seq`).
+4. Mission traffic interleaves freely with ping/pong on the same connection.
+5. Either side closes on protocol error after sending `error` when possible.
+
+### Hello
+
+```json
+{
+  "type": "hello",
+  "protocol": 1,
+  "agent_id": "worker-01",              // agent cert CN = host identity
+  "version": "1.0.0",                    // agent software version
+  "capabilities": {
+    "protocol": 1,
+    "agent_id": "worker-01",
+    "generated_at": "2026-12-02T10:00:00Z",
+    "interfaces": [
+      {"name": "eth0", "ifindex": 2, "mtu": 1500, "oper_state": "up",
+       "ips": ["10.0.0.5", "fd00::5"]}
+    ],
+    "listeners": [
+      {"proto": "tcp", "port": 443},
+      {"proto": "udp", "port": 53}
+    ]
+  }
+}
+```
+
+If `protocol != 1`, NV sends `error` (`code=protocol_version`) and closes.
+
+Capability collection is **passive**: interfaces from `/sys/class/net` +
+`getifaddrs`, listening ports from `/proc/net/{tcp,tcp6,udp,udp6}`. The
+agent sends no packets for any of this (design invariant).
+
+### Ping / Pong
+
+```json
+{"type": "ping", "seq": 12, "ts": "2026-12-02T10:00:05Z"}
+{"type": "pong", "seq": 12, "ts": "2026-12-02T10:00:05Z"}
+```
+
+`ts` is informational (sender's clock, RFC3339 UTC). Any received frame
+refreshes the agent's keepalive timestamp; `ping` is the intended carrier.
+
+## 3. Missions
+
+### Mission offer (signed)
+
+```json
+{
+  "type": "mission",
+  "key_id": "nv-mission-2026-12",       // informational; agent pins the key
+  "sig": "<base64 ed25519 signature>",
+  "payload": { ... MissionPayload ... }
+}
+```
+
+`MissionPayload`:
+
+```json
+{
+  "mission_id": "11111111-2222-3333-4444-555555555555",
+  "host": "worker-01",                   // must equal the agent's identity
+  "owner": "alice",                      // NV user from JWT
+  "reason": "investigate prometheus scrape path",
+  "interfaces": ["eth0", "ens3"],        // capture targets on THIS host
+  "filter": {
+    "proto": "tcp",                      // "tcp" | "udp" | "any"
+    "ports": [443, 9090],                // required unless capture_all
+    "hosts": ["10.0.0.5"],               // optional, single address family
+    "capture_all": false
+  },
+  "window_start": "2026-12-02T10:00:00Z",// "" or RFC3339 UTC
+  "window_end": "2026-12-02T10:05:00Z",  // RFC3339 UTC, hard end
+  "max_bytes": 104857600,
+  "chunk_seconds": 5,                    // 0 = agent default
+  "issued_at": "2026-12-02T09:59:00Z"
+}
+```
+
+#### Signature coverage (§ canonical form — IMPLEMENT EXACTLY)
+
+The signature is `ed25519.Sign(nv_priv, canonical_bytes)` where
+`canonical_bytes` is the **deterministic JSON encoding of `MissionPayload`
+only** (not the envelope, not `sig`/`key_id`):
+
+1. Serialize with Go `encoding/json` semantics over the **fixed struct
+   field order** above: `mission_id, host, owner, reason, interfaces,
+   filter, window_start, window_end, max_bytes, chunk_seconds, issued_at`.
+   Inside `filter`: `proto, ports, hosts, capture_all` (with `omitempty`
+   on `ports`, `hosts`, `capture_all`).
+2. HTML escaping **disabled** (`json.Encoder.SetEscapeHTML(false)`).
+3. Compact (no whitespace), UTF-8, no trailing newline.
+4. `ports` and `hosts` are JSON arrays of numbers/strings in the order NV
+   specifies; NV SHOULD sort them ascending before signing for
+   reproducibility, but the agent verifies whatever byte-for-byte
+   canonical form results from the received values.
+5. The verifier **re-serializes the decoded payload** (never trusts the
+   offer's raw bytes) and verifies against its **pinned** NV public key
+   (file `nv_signing_pubkey`, raw 32 bytes, base64 or hex).
+
+Reference vectors: `internal/signature/signature_test.go` pins the exact
+canonical string for a sample payload; Branch 2 must produce byte-identical
+canonicalization.
+
+### Accept / refuse
+
+```json
+{"type": "mission_accept", "mission_id": "..."}
+```
+
+```json
+{"type": "mission_refuse", "mission_id": "...",
+ "code": "filter_not_allowed", "detail": "ports [22] not in approved list"}
+```
+
+Refusal codes (stable, exhaustive):
+
+| Code                | Meaning |
+|---------------------|---------|
+| `bad_signature`     | ed25519 verification failed |
+| `bad_host`          | `payload.host` != agent identity |
+| `panic_file`        | local operator killswitch file exists |
+| `window`            | window already ended / starts too far ahead / unparseable |
+| `limits`            | duration or max_bytes exceed agent caps; bad chunk_seconds |
+| `busy`              | concurrency cap reached |
+| `unknown_interface` | interface missing on host or not allowlisted |
+| `filter_not_allowed`| filter violates the allowlist (incl. any-port, capture_all) |
+| `bad_request`       | malformed frame / wrong NV cert CN |
+| `internal`          | unexpected agent-side failure |
+
+Every accept AND refuse is written to the agent's audit log and host
+syslog (decision #13.7).
+
+### Mission stop
+
+```json
+{"type": "mission_stop", "mission_id": "..."}
+```
+
+Graceful: the agent stops capturing, flushes the partial chunk, delivers
+buffered chunks best-effort, then reports status `stopped`. Stopping an
+unknown mission is answered with an audit event only (no error frame).
+
+### Mission status (agent → NV, on every state transition)
+
+```json
+{"type": "mission_status", "mission_id": "...", "state": "running",
+ "detail": "capture started",
+ "packets": 1203, "bytes": 98304,
+ "chunks_sent": 3, "chunks_acked": 3,
+ "chunks_buffered": 0, "chunks_dropped": 0}
+```
+
+States: `starting` → `running` → `completed` | `stopped` | `orphaned` | `failed`.
+`bytes` counts uncompressed pcap bytes captured (the size-cap metric).
+
+`mission_complete` is the FINAL message of a finished mission — Branch 2's
+finalization signal. It is sent AFTER the terminal `mission_status` and
+carries the closing stats:
+
+```json
+{"type": "mission_complete", "mission_id": "...", "state": "completed",
+ "detail": "window_end",
+ "packets": 1203, "bytes": 98304,
+ "chunks_sent": 3, "chunks_dropped": 0}
+```
+
+Terminal states: `completed` | `stopped` | `orphaned` | `failed`.
+Terminal details: `window_end`, `size_cap`, `stopped`, `orphaned`,
+`failed:<reason>`, `agent_shutdown`.
+
+## 4. Chunks and acks
+
+Chunk frame (type 0x20), binary payload:
+
+```
++------------------+-------------------+-----------------+------------------+
+| id_len: u8       | mission_id bytes  | seq: uint32 BE  | gzipped pcap     |
++------------------+-------------------+-----------------+------------------+
+```
+
+`seq` starts at 0 and increments per chunk **per mission**. The payload is
+a complete, self-describing **classic pcap file, gzipped** (see §7).
+
+Ack (type 0x21):
+
+```json
+{"type": "chunk_ack", "mission_id": "...", "seq": 3}
+```
+
+Delivery semantics (decision #16, **ack-then-delete**):
+
+- The agent sends a chunk and waits up to `ack_timeout_ms` (default 3000)
+  for the ack. On success the chunk is freed immediately.
+- On failure (send error or ack timeout) the chunk enters the per-mission
+  rolling buffer (default 2 MiB) and is retried every ~2 s while a
+  connection is alive.
+- **4 retries** (`max_retries`) per chunk: after the 4th failed attempt the
+  chunk is *parked* — retained in the buffer but not actively retried.
+  When a NEW NV connection attaches, the agent unparks everything with a
+  fresh attempt window (`ResetAttempts`) — a reconnect always happens
+  before a re-offer, and NV therefore MUST re-ack by `seq` after any
+  reconnect; chunk payloads are identical bytes for a given
+  `(mission_id, seq)`.
+- Overflow: when the buffer limit would be exceeded, the agent drops the
+  **oldest** buffered chunk and writes an audit event (`chunk_drop`,
+  reason `overflow`); NV learns of it via the `chunks_dropped` counter.
+- A single chunk larger than the whole buffer cannot be retained: it is
+  dropped immediately (audit reason `oversize`). Production configs
+  should set `buffer_bytes >= chunk_max_bytes`.
+- Ordering: buffered retries may deliver out of order; NV MUST order by
+  `seq` per mission. Duplicate chunks are possible (ack lost after NV
+  processed it); NV MUST treat re-acking as a no-op (idempotent).
+- Chunk payloads of one mission are contiguous capture, but missions are
+  independent streams; NV merges per mission.
+
+## 5. Keepalive watchdog (decision #12)
+
+- The watchdog is **mission-scoped**, owned by the mission runner — NOT by
+  the connection. It runs for the whole mission lifetime, across NV
+  reconnects, and stops when the mission reaches a terminal state.
+- Every frame received from NV (any connection) refreshes the agent's
+  last-seen timestamp; NV MUST send `ping` at least every
+  `heartbeat_interval_seconds` (default 5 s) while missions are running.
+- If `missed_pings` (default 3) consecutive intervals pass with no frames
+  (~15 s) — including while the TCP connection is silently dead — the
+  agent, PER MISSION:
+  1. STOPS the capture itself,
+  2. retains buffered chunks for `orphan_buffer_seconds` (default 300 s),
+  3. marks the mission `orphaned` (status/complete frames fail silently if
+     the connection is dead; the audit log records the trip),
+  4. frees the buffer after the retention window (`buffer_expired`
+     audit event per chunk).
+- A reconnect that delivers frames (pings) KEEPS running missions alive —
+  it also unparks their buffered chunks. A reconnecting NV that wants a
+  mission to stop sends `mission_stop` or starts a NEW mission (new
+  `mission_id`); orphaned missions are not resumable in v1.
+
+## 6. Agent-side hard caps (decisions #13.4, #20, #22)
+
+Enforced at offer time and during the run:
+
+- duration: min(`window_end`, start + `max_mission_seconds` (default 900 s));
+- size: `min(payload.max_bytes, agent max_mission_bytes)` uncompressed
+  pcap bytes (default 100 MiB); on hit the mission completes (`size_cap`);
+- concurrency: `max_concurrent_missions` per agent (default 2); offers
+  beyond the cap are refused with `busy`;
+- chunk cadence: `payload.chunk_seconds` overrides the agent default but
+  is clamped to [1, 300] s.
+
+## 7. Chunk format — classic pcap, gzipped (APPROVED DEVIATION)
+
+The design spec says "pcapng.gz". This agent emits **classic pcap (.pcap.gz)**
+instead, per the approved-deviation clause:
+
+- The NV ingest engine (tshark/scapy) reads both formats natively, so the
+  downstream pipeline is unaffected.
+- A minimal pcapng writer (SHB + IDB + EPB + option records) is ~3x the
+  code for zero consumer benefit in v1: all interfaces of a mission are
+  merged into ONE capture stream, so pcapng's per-interface records (the
+  main feature over classic pcap) would be unused.
+- Classic pcap is universally readable by every operator tool, which fits
+  the "auditable by conservative admins" posture.
+- If per-interface attribution inside one chunk becomes a requirement,
+  switch to pcapng in a later protocol version (hello `protocol: 2`).
+
+Chunk file layout: standard little-endian pcap (`magic d4 c3 b2 a1`,
+version 2.4, snaplen from config, LINKTYPE_ETHERNET=1), packets with
+microsecond timestamps (software timestamps at reception).
+
+## 8. Structured filter (APPROVED DEVIATION from "per-host BPF text")
+
+The design spec composes per-host **BPF text**. v1 instead defines the
+filter as the structured object in the mission payload. Rationale:
+
+- **Sound allowlist enforcement**: parsing arbitrary BPF text to decide
+  which ports it touches is error-prone (negations, `or` trees, vlans,
+  primitives like `less`/`greater`). The allowlist must be SOUND — a
+  structured object makes "which ports/interfaces does this touch"
+  decidable by construction. (The original allowlist tests — "refuse
+  any-port filters, refuse negations" — become vacuous-by-construction:
+  negations cannot be expressed at all.)
+- The agent compiles the structured filter to classic BPF itself (stdlib
+  only, no libpcap) for socket-level pre-filtering, and ALWAYS runs a
+  userspace matcher as the second layer. The attached program is a
+  conservative over-approximation of the userspace matcher, so a failed
+  `SO_ATTACH_FILTER` attach (rare; falls back to userspace-only) or the
+  approximation costs performance, never correctness.
+
+Filter semantics (exact):
+
+```
+match(packet) =
+  (proto == "any" || packet.l4proto == proto)
+  && (ports empty || sport in ports || dport in ports)
+  && (hosts empty || src_ip in hosts || dst_ip in hosts)
+```
+
+- Empty filter (no ports, no hosts, no capture_all) matches NOTHING.
+- `hosts` must be a single address family (all-IPv4 or all-IPv6); bare IPs
+  only, no CIDR in v1.
+- IPv6: only packets without extension headers are matched (best effort,
+  documented).
+- Non-first IPv4 fragments never match a port-constrained filter.
+- `capture_all=true` matches everything and is gated by the allowlist
+  manifest (`allow_unfiltered_capture`, default false).
+
+NV composes filters from clicked interfaces + approved ports (+ optional
+src/dst IP). Multiple approved ports can be expressed as `ports: [a, b]`
+(the ports list is an OR across ports, ANDed with everything else); the
+`ports`-list form replaces BPF `or`-disjunctions.
+
+## 9. Allowlist manifest (agent-local, decision #13.5)
+
+```json
+{
+  "approved_ports": [443, 9090],
+  "approved_interfaces": ["eth0", "ens3"],
+  "allow_unfiltered_capture": false
+}
+```
+
+The agent refuses (explicit `mission_refuse` + audit) any mission whose
+filter references non-approved ports, requests non-approved or
+non-existent interfaces, contains no port constraint ("any-port"), or sets
+`capture_all` while `allow_unfiltered_capture` is false.
+
+## 10. Versioning
+
+- `protocol: 1` in `hello`. Minor additive changes (new refusal codes,
+  new fields with `omitempty`) keep v1. Any breaking change bumps the
+  protocol number; mismatched versions refuse with `error`
+  (`code=protocol_version`) and close.
+
+## 11. Timing constants (defaults, all config-overridable agent-side)
+
+| Constant | Default | Meaning |
+|----------|---------|---------|
+| heartbeat_interval_seconds | 5 | NV ping cadence |
+| missed_pings | 3 | watchdog trip threshold (~15 s) |
+| chunk_seconds | 5 | chunk rotation (time) |
+| chunk_max_bytes | 5 MiB | chunk rotation (compressed size) |
+| buffer_bytes | 2 MiB | per-mission rolling buffer |
+| max_retries | 4 | per-chunk delivery attempts |
+| ack_timeout_ms | 3000 | chunk ack wait |
+| orphan_buffer_seconds | 300 | retention of orphaned buffers |
+| max_mission_seconds | 900 | duration cap |
+| max_mission_bytes | 100 MiB | size cap |
+| max_concurrent_missions | 2 | parallel missions |
