@@ -87,6 +87,28 @@ Prioritized task list for NetVisor Frontend. Work on `fix/`, `ux/`, `feat/` or
 
 ---
 
+## Docs / tooling — GitHub-native diagram docs (`docs/viz-github-svg-pages`) — pushed 2026-12-04, awaiting owner merge
+
+> No FE app code — repo-wide docs/tooling work (session log 2026-12-04).
+> The project-viz skill (user-level, ~/.config/opencode/skills/project-viz)
+> was rewritten to v4 STYLE_VERSION (GitHub-native SVG + DIAGRAMS.md, no
+> HTML layer; verified end-to-end). Owner decisions recorded there: ONLY
+> the GitHub-rendered version is kept; GitHub Pages NOT enabled; the
+> interactive/Pages layer (workflow, docs/index.html, build_html.py) was
+> removed on the branch.
+
+- [ ] **Owner: review the branch on GitHub, then squash-merge
+  `docs/viz-github-svg-pages` to main** (docs-only — code-review gate
+  exempt per the pre-merge review rule)
+- [ ] **After merge: rename the local branch to
+  `archive/docs/viz-github-svg-pages`** (archive convention; remote
+  branches stay untouched)
+- [ ] Optional cleanup: a stray gitignored `diagrams.html` (old build
+  artifact) may still exist on disk in `docs/viz/` — delete if seen;
+  it is NOT tracked
+
+---
+
 ## Priority 3 — Live Capture UI (`feat/capture-live-ui`) — PLANNED 2026-12-02, BLOCKED on the backend contract
 
 > The FE slice of LIVE CAPTURE AGENTS (the 2026-12-02 specced "MAJOR

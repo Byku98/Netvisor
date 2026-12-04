@@ -13,6 +13,67 @@ and never interpret a "disappeared feature" as lost work before checking
 `git branch --show-current`.
 ---
 
+## 2026-12-04 - REPO-WIDE DOCS/TOOLING: GitHub-native diagram docs on docs/viz-github-svg-pages (pushed, NOT merged) + project-viz skill v4
+
+No FE app code this session - docs/tooling work, repo-wide (closest stack
+logged here since the backend is untouched).
+
+**Done:**
+
+- **GitHub-native diagram docs shipped on branch
+  `docs/viz-github-svg-pages`** (4 commits, pushed to origin, clean
+  tree):
+  - `diagrams.json` updated to the 2026-12-04 set (agent merged
+    873bdff, mission service slice 1/4) - cherry-picked from
+    `feat/capture-mission-service` (that branch untouched).
+  - `docs/viz/DIAGRAMS.md`: 10 diagrams as themed embedded SVGs +
+    notes + legend swatches + collapsible mermaid sources; verified
+    sources match diagrams.json byte-for-byte.
+  - `docs/viz/svg/`: 10 diagram SVGs (mermaid-cli, white bg, same
+    theme as the old HTML sheet) + 4 legend swatches.
+  - `docs/viz/build_svgs.py`: committed regenerator (reads
+    diagrams.json); win32 quirks in Gotchas below.
+  - README: hero link + Documentation & Diagrams section.
+- **OWNER DECISIONS:** keep ONLY the GitHub-rendered version; the
+  interactive/Pages layer removed (workflow, docs/index.html,
+  build_html.py deleted). `diagrams.html` remains a gitignored build
+  artifact (a stray old copy may exist on disk in docs/viz/).
+- **GitHub Pages: NOT enabled, not needed anymore** (owner dropped the
+  interactive version).
+- **project-viz skill (user-level,
+  ~/.config/opencode/skills/project-viz) rewritten to v4
+  STYLE_VERSION:** renders diagrams.json -> svg/*.svg + DIAGRAMS.md
+  (GitHub-native, no HTML). render.mjs + refresh.mjs updated, SKILL.md
+  + data-schema.md rewritten. Verified end-to-end on the NetVisor
+  diagrams.json into a temp dir (all 10 SVGs, MD matches JSON, GitHub
+  anchors correct).
+
+**Gotchas:**
+
+- `build_svgs.py` on win32 needs `shell=True` for npx and a
+  MERMAID_EXECUTABLE fallback - chrome-headless-shell DLL-crashes
+  (0xC0000142) on this machine; point it at the real Chrome path.
+- `feat/capture-mission-service` still holds HALTED WIP (mission
+  service slice 2) - separate workstream; do not touch it from docs
+  work.
+
+**Branch state:** `docs/viz-github-svg-pages` checked out at close,
+tree clean, = origin, NOT merged. `main` untouched.
+`feat/capture-mission-service` parked with its WIP.
+
+**Next:**
+
+- Owner reviews the branch on GitHub, then squash-merge
+  `docs/viz-github-svg-pages` to main (docs-only, code-review gate
+  exempt); afterwards rename the local branch to
+  `archive/docs/viz-github-svg-pages`.
+- Separate workstream: mission service slice 2 WIP on
+  `feat/capture-mission-service` (backend contract for
+  `feat/capture-live-ui` - the FE branch stays blocked until it
+  lands).
+
+---
+
 ## 2026-12-02 — LIVE CAPTURE AGENTS specced (entry 2 of 2 for the date, after the INFRA session): FE branch PLANNED (`feat/capture-live-ui`, P3) — nothing to implement yet
 
 No FE code this session — design-only continuation of the day. The
