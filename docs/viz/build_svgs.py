@@ -84,7 +84,8 @@ def main() -> None:
             f.write(d["code"])
             mmd = f.name
         r = subprocess.run(argv + ["-i", mmd, "-o", str(out)],
-                           capture_output=True, text=True)
+                           capture_output=True, text=True,
+                           shell=(sys.platform == "win32"))
         if r.returncode != 0:
             failed.append(name)
             print(f"FAIL {name}")
