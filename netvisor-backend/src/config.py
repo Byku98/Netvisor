@@ -117,6 +117,10 @@ class Settings(BaseSettings):
     capture_retention_days: int = 0  # 0 = retain forever (decision #22)
     capture_max_concurrent_per_agent: int = 2  # decision #20
     capture_chunk_seconds: int = 5  # chunk cadence override sent to agents (decision #15)
+    # NV -> agent ping cadence (PROTOCOL.md section 2: NV MUST ping at
+    # least every heartbeat_interval_seconds, agent default 5; NV uses 4 s
+    # to stay safely under the agent's 3-missed-pings watchdog trip).
+    capture_heartbeat_interval_sec: int = 4
     # CA material (decision #10: "CA external via config variable,
     # auto-generated if absent"). When capture_ca_cert AND capture_ca_key
     # point at an external CA they are loaded; otherwise a self-signed CA is

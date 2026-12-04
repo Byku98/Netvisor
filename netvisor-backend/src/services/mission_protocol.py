@@ -1,0 +1,102 @@
+"""Signed mission-offer building (Branch 2, live capture) — pure, no DB.
+
+Builds the wire shape of PROTOCOL.md §3: the MissionPayload dict and the
+signed envelope {"type": "mission", "key_id", "sig", "payload"}. All
+signing/canonicalization is delegated to capture_ca (canonical bytes are
+pinned byte-for-byte by netvisor-agent/internal/signature/signature_test.go
+— do NOT reimplement them here).
+
+Timing: v1 has no scheduled windows, so window_start is "" (start
+immediately) and window_end is a hard end computed from the CURRENT clock
+at offer-build time — this is why the mission row keeps window_end NULL
+until dispatch (a queued mission must never carry a stale window).
+"""
+
+import base64
+import hashlib
+from datetime import UTC, datetime, timedelta
+
+from src.config import settings
+from src.services import capture_ca
+
+# Envelope key_id prefix (informational; agents pin the key itself —
+# PROTOCOL.md §3). 12 hex chars of the public-key digest are enough to
+# tell rotations apart without leaking the full key fingerprint.
+_KEY_ID_PREFIX = "nv-ed25519-"
+
+
+def rfc3339_utc(dt: datetime) -> str:
+    """RFC3339 UTC timestamp at second precision (protocol `ts` format)."""
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(UTC)
+    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def build_mission_payload(
+    task_filter_json: dict,
+    *,
+    mission_id: str,
+    host: str,
+    owner: str,
+    reason: str,
+    interfaces: list[str] | None,
+    duration_sec: int,
+) -> dict:
+    """Build one MissionPayload for a per-host task.
+
+    - host = the agent's cert CN (= its identity; the agent refuses
+      missions whose host does not match).
+    - owner = the requesting user's USERNAME (PROTOCOL.md: "NV user from
+      JWT" — the hello example shows "alice").
+    - filter is a CLEAN copy: ports ascending, hosts sorted, and keys
+      dropped per Go omitempty semantics (canonical_mission_payload
+      treats missing keys as zero values, so omitting is equivalent and
+      keeps the payload identical to what a Go verifier re-serializes).
+    - interfaces None -> Go nil slice -> canonical "null" (intended).
+    """
+    now = datetime.now(UTC)
+    flt: dict = {"proto": task_filter_json.get("proto", "any")}
+    ports = task_filter_json.get("ports")
+    if ports:
+        flt["ports"] = sorted(int(port) for port in ports)
+    hosts = task_filter_json.get("hosts")
+    if hosts:
+        flt["hosts"] = sorted(str(host) for host in hosts)
+    if task_filter_json.get("capture_all"):
+        flt["capture_all"] = True
+    return {
+        "mission_id": mission_id,
+        "host": host,
+        "owner": owner,
+        "reason": reason,
+        "interfaces": list(interfaces) if interfaces is not None else None,
+        "filter": flt,
+        "window_start": "",
+        "window_end": rfc3339_utc(now + timedelta(seconds=duration_sec)),
+        "max_bytes": settings.capture_max_mission_bytes,
+        "chunk_seconds": settings.capture_chunk_seconds,
+        "issued_at": rfc3339_utc(now),
+    }
+
+
+def build_mission_envelope(payload: dict) -> dict:
+    """Wrap a payload in the signed mission envelope (PROTOCOL.md §3).
+
+    The signature covers EXACTLY the canonical payload bytes (never the
+    envelope); sig is the raw 64-byte ed25519 signature base64-encoded.
+    """
+    canonical = capture_ca.canonical_mission_payload(payload)
+    sig = capture_ca.sign_mission_payload(canonical)
+    return {
+        "type": "mission",
+        "key_id": _key_id(),
+        "sig": base64.b64encode(sig).decode("ascii"),
+        "payload": payload,
+    }
+
+
+def _key_id() -> str:
+    """nv-ed25519-<12 hex of sha256(raw 32-byte public key)>."""
+    raw_public = base64.b64decode(capture_ca.get_signing_public_key_base64())
+    digest = hashlib.sha256(raw_public).hexdigest()
+    return _KEY_ID_PREFIX + digest[:12]

@@ -1,12 +1,16 @@
-"""Machine-facing capture-agent endpoints (Branch 2, live capture).
+"""Capture-agent endpoints (Branch 2, live capture).
 
-Currently only the CSR issuance endpoint: agents deployed by Ansible
-request their host client certificate here (design decision #10 — agent
-private keys never leave the host). Protected by a static deploy token,
-NOT by user JWTs: this endpoint is for machines during provisioning, and
-it is disabled entirely unless NETVISOR_CAPTURE_DEPLOY_TOKEN is set.
+Two audiences share this router:
 
-Mission API, dialer, chunk ingest and SSE are later slices.
+- Machine-facing CSR issuance (/agents/csr): agents deployed by Ansible
+  request their host client certificate here (design decision #10 —
+  agent private keys never leave the host). Protected by a static deploy
+  token, NOT by user JWTs; disabled entirely unless
+  NETVISOR_CAPTURE_DEPLOY_TOKEN is set.
+- Owner-scoped mission API (/capture/missions): browser-facing, JWT
+  cookie auth, strict per-user ownership (decision #21). The dialer is
+  notified fire-and-forget after commit — a dispatch failure never fails
+  the request (reconnects/retries are the dialer's own concern).
 """
 
 import secrets
@@ -17,11 +21,18 @@ from cryptography.x509.oid import NameOID
 from fastapi import APIRouter, Depends, Header, HTTPException
 from sqlalchemy.orm import Session as DbSession
 
+from src.auth.dependencies import require_auth
 from src.config import settings
 from src.db.engine import get_db
+from src.db.models import CaptureMission, User
 from src.logging import get_logger
-from src.schemas.capture import AgentCsrRequest, AgentCsrResponse
-from src.services import agent_registry, capture_audit
+from src.schemas.capture import (
+    AgentCsrRequest,
+    AgentCsrResponse,
+    MissionCreateRequest,
+    MissionOut,
+)
+from src.services import agent_registry, capture_audit, dialer, mission_service
 from src.services.capture_ca import CaptureCAError, get_capture_ca, sign_csr
 
 router = APIRouter()
@@ -133,3 +144,115 @@ def submit_agent_csr(
     return AgentCsrResponse(
         cert_pem=cert.public_bytes(serialization.Encoding.PEM).decode("ascii")
     )
+
+
+# ── Mission API (owner-scoped, JWT cookie) ─────────────────────────────
+
+
+def _task_to_dict(task) -> dict:
+    return {
+        "id": task.id,
+        "agent_cn": task.agent_cn,
+        "state": task.state,
+        "filter_json": task.filter_json,
+        "interfaces": task.interfaces,
+        # Per-host detail (refusal codes, counters) starts flowing with
+        # Per-host detail (refusal codes, counters) flows in with the
+        # dialer's mission_status/mission_refuse handling (audit rows).
+        "detail": None,
+    }
+
+
+def mission_to_dict(mission: CaptureMission) -> dict:
+    """MissionOut-shaped dict built explicitly (task detail is not a DB
+    column, so from_attributes would not cover the task rows)."""
+    return {
+        "id": mission.id,
+        "reason": mission.reason,
+        "state": mission.state,
+        "created_at": mission.created_at,
+        "started_at": mission.started_at,
+        "ended_at": mission.ended_at,
+        "requested_duration_sec": mission.requested_duration_sec,
+        "bundled_bytes": mission.bundled_bytes,
+        "tasks": [_task_to_dict(task) for task in mission.tasks],
+    }
+
+
+def _notify_dialer(notify, mission_id: str) -> None:
+    """Fire-and-forget dialer notification: a dispatch failure must never
+    fail an already-committed request (the dialer owns retries/reconnects)."""
+    try:
+        notify(mission_id)
+    except Exception:
+        log.exception("dialer notification failed for mission %s", mission_id)
+
+
+@router.post("/capture/missions", status_code=201, response_model=MissionOut)
+def create_mission(
+    body: MissionCreateRequest,
+    db: DbSession = Depends(get_db),
+    current_user: User = Depends(require_auth),
+) -> dict:
+    """Create a live-capture mission (decision #14: the record IS the
+    claim; owner comes from the JWT).
+
+    400 for validation failures (unknown agent, unapproved ports, ...),
+    409 when a host is at its per-agent concurrency cap (decision #20).
+    """
+    mission = mission_service.create_mission(db, current_user, body)
+    _notify_dialer(dialer.notify_mission_created, mission.id)
+    log.info(
+        "Mission %s created by user %s (%d tasks)",
+        mission.id,
+        current_user.username,
+        len(body.tasks),
+    )
+    return mission_to_dict(mission)
+
+
+@router.get("/capture/missions", response_model=list[MissionOut])
+def list_missions(
+    db: DbSession = Depends(get_db),
+    current_user: User = Depends(require_auth),
+) -> list[dict]:
+    """List the caller's own missions, newest first (decision #21)."""
+    return [
+        mission_to_dict(mission)
+        for mission in mission_service.list_missions(db, current_user.id)
+    ]
+
+
+@router.get("/capture/missions/{mission_id}", response_model=MissionOut)
+def get_mission(
+    mission_id: str,
+    db: DbSession = Depends(get_db),
+    current_user: User = Depends(require_auth),
+) -> dict:
+    """Mission detail, own-only: foreign or missing ids both answer 404
+    (no existence leak — decision #21)."""
+    mission = mission_service.get_own_mission(db, mission_id, current_user.id)
+    if mission is None:
+        raise HTTPException(status_code=404, detail="Mission not found")
+    return mission_to_dict(mission)
+
+
+@router.post("/capture/missions/{mission_id}/stop", response_model=MissionOut)
+def stop_mission(
+    mission_id: str,
+    db: DbSession = Depends(get_db),
+    current_user: User = Depends(require_auth),
+) -> dict:
+    """Request a mission stop (audit + dialer delivery; the agent's
+    mission_status frames drive the actual state machine).
+
+    404 own-only like the detail endpoint; 409 when the mission already
+    reached a terminal state.
+    """
+    mission = mission_service.get_own_mission(db, mission_id, current_user.id)
+    if mission is None:
+        raise HTTPException(status_code=404, detail="Mission not found")
+    mission_service.stop_mission(db, mission, current_user)
+    _notify_dialer(dialer.notify_mission_stop, mission.id)
+    log.info("Mission %s stop requested by user %s", mission.id, current_user.username)
+    return mission_to_dict(mission)

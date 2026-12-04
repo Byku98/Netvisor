@@ -14,6 +14,11 @@ if absent; agent private keys never leave the host — CSR flow"):
   nv_signing.pub (standard base64 of the 32 raw bytes — the exact format
   the agents parse, see netvisor-agent ParsePublicKey) so Ansible can
   distribute it to agents at deploy time.
+- NV outbound-mTLS client certificate (decision #10 / PROTOCOL.md §1):
+  EC P-256 key + certificate with CN=NV_CLIENT_CN issued by the SAME
+  capture CA, persisted under capture_ca_dir (nv-mission-client.crt/.key).
+  The agent requires and verifies this certificate and checks the peer CN
+  equals its nv_client_cn config before accepting missions.
 
 Mission signatures cover the CANONICAL JSON encoding of MissionPayload as
 defined by netvisor-agent/docs/PROTOCOL.md §3 and pinned byte-for-byte by
@@ -54,6 +59,15 @@ CLIENT_CERT_VALIDITY_DAYS = 825
 # Exported public-key file (raw 32 bytes, standard base64) — consumed by
 # Ansible to provision agents' pinned nv_signing_pubkey.
 NV_SIGNING_PUB_FILENAME = "nv_signing.pub"
+
+# NV's outbound-mTLS client certificate (decision #10 / PROTOCOL.md §1):
+# NV presents a client certificate issued by the SAME capture CA; the
+# agent requires and verifies it (RequireAndVerifyClientCert) and checks
+# the peer CN equals its nv_client_cn config. The CN below MUST match the
+# agent's nv_client_cn config (default netvisor-mission-service).
+NV_CLIENT_CN = "netvisor-mission-service"
+NV_CLIENT_CERT_FILENAME = "nv-mission-client.crt"
+NV_CLIENT_KEY_FILENAME = "nv-mission-client.key"
 
 # Canonical MissionPayload field order — PART OF THE PROTOCOL
 # (PROTOCOL.md §3 "Signature coverage"; pinned by the Go signature test).
@@ -425,9 +439,15 @@ def sign_csr(csr: x509.CertificateSigningRequest) -> x509.Certificate:
     """Issue a host client certificate from an agent CSR.
 
     Subject comes from the CSR (CN = host identity), key material stays on
-    the agent (the CSR carries only the public key). mTLS client profile:
-    ca=False, digitalSignature (+keyEncipherment for TLS 1.2 peers),
-    EKU clientAuth only.
+    the agent (the CSR carries only the public key). Profile: ca=False,
+    digitalSignature (+keyEncipherment for TLS 1.2 peers), EKU clientAuth
+    AND serverAuth. The serverAuth EKU is REQUIRED, not cosmetic: the
+    agent presents this same certificate as its TLS SERVER certificate
+    (decision #11: NV dials the agent), and OpenSSL refuses a server
+    certificate whose EKU lacks serverAuth ("unsuitable certificate
+    purpose") — the dialer would never complete a handshake. clientAuth
+    stays because Go's RequireAndVerifyClientCert verifies NV's client
+    cert for the client purpose (extra EKUs are accepted).
     """
     ca = get_capture_ca()
     now = datetime.now(UTC)
@@ -455,7 +475,10 @@ def sign_csr(csr: x509.CertificateSigningRequest) -> x509.Certificate:
             critical=True,
         )
         .add_extension(
-            x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CLIENT_AUTH]), critical=False
+            x509.ExtendedKeyUsage(
+                [ExtendedKeyUsageOID.CLIENT_AUTH, ExtendedKeyUsageOID.SERVER_AUTH]
+            ),
+            critical=False,
         )
         .add_extension(
             x509.SubjectKeyIdentifier.from_public_key(csr.public_key()), critical=False
@@ -471,8 +494,113 @@ def sign_csr(csr: x509.CertificateSigningRequest) -> x509.Certificate:
     return builder.sign(ca.key, algorithm)
 
 
+def ensure_nv_client_cert() -> tuple[str, str]:
+    """NV's outbound-mTLS client certificate as (cert_pem, key_pem).
+
+    Persisted under capture_ca_dir as nv-mission-client.crt/.key and
+    cached per process (same pattern as the CA and the signing key).
+    """
+    return _NV_CLIENT_CERT.get()
+
+
+# ── NV outbound-mTLS client certificate (decision #10 / PROTOCOL.md §1) ─
+
+
+class _NVClientCertHolder:
+    """Cached NV mission-client certificate (lazy load-or-issue)."""
+
+    def __init__(self) -> None:
+        self._material: tuple[str, str] | None = None
+
+    def get(self) -> tuple[str, str]:
+        if self._material is None:
+            self._material = self._load_or_issue()
+        return self._material
+
+    def _load_or_issue(self) -> tuple[str, str]:
+        """Load the persisted pair, or issue one from our own CA.
+
+        Both files must exist together (mirror of the CA half-present
+        rule): half-present material means a corrupted first boot and
+        fails loudly instead of auto-overwriting.
+        """
+        cert_path = settings.capture_ca_dir / NV_CLIENT_CERT_FILENAME
+        key_path = settings.capture_ca_dir / NV_CLIENT_KEY_FILENAME
+        if cert_path.exists() and key_path.exists():
+            return _load_nv_client_pair(cert_path, key_path)
+        if cert_path.exists() or key_path.exists():
+            raise CaptureCAError(
+                f"incomplete NV client cert material in {settings.capture_ca_dir}: "
+                f"{NV_CLIENT_CERT_FILENAME} and {NV_CLIENT_KEY_FILENAME} must "
+                "exist together"
+            )
+        settings.capture_ca_dir.mkdir(parents=True, exist_ok=True)
+        key = ec.generate_private_key(ec.SECP256R1())
+        csr = (
+            x509.CertificateSigningRequestBuilder()
+            .subject_name(
+                x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, NV_CLIENT_CN)])
+            )
+            .sign(key, hashes.SHA256())
+        )
+        # Issued via the existing sign_csr() so NV's client cert uses the
+        # same mTLS profile as the agents' certificates.
+        cert = sign_csr(csr)
+        key_path.write_bytes(
+            key.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption(),
+            )
+        )
+        cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+        _restrict(key_path)
+        _restrict(cert_path)
+        # Path only in the log, never key material.
+        log.info(
+            "Issued NV mission client certificate (CN=%s) in %s",
+            NV_CLIENT_CN,
+            settings.capture_ca_dir,
+        )
+        return (
+            cert_path.read_bytes().decode("ascii"),
+            key_path.read_bytes().decode("ascii"),
+        )
+
+    def reset(self) -> None:
+        self._material = None
+
+
+def _load_nv_client_pair(cert_path: Path, key_path: Path) -> tuple[str, str]:
+    """Load the persisted cert/key pair with one light sanity check: the
+    key must match the certificate's public key (a mismatched pair would
+    fail every mTLS handshake; fail loudly, never auto-overwrite)."""
+    try:
+        cert = x509.load_pem_x509_certificate(cert_path.read_bytes())
+        key = serialization.load_pem_private_key(key_path.read_bytes(), password=None)
+    except (OSError, ValueError, TypeError) as exc:
+        raise CaptureCAError(
+            f"cannot load NV client cert material from {cert_path.parent}: {exc}"
+        ) from exc
+    cert_pub = cert.public_key().public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    key_pub = key.public_key().public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    if cert_pub != key_pub:
+        raise CaptureCAError(
+            f"NV client key {key_path} does not match certificate {cert_path}"
+        )
+    return cert_path.read_bytes().decode("ascii"), key_path.read_bytes().decode("ascii")
+
+
+_NV_CLIENT_CERT = _NVClientCertHolder()
+
+
 def reset_capture_ca_cache() -> None:
-    """Drop cached CA + signing key (tests / config reload)."""
+    """Drop cached CA + signing key + NV client cert (tests / config reload)."""
     global _CA_CACHE
     _CA_CACHE = None
     _SIGNING_KEY.reset()
+    _NV_CLIENT_CERT.reset()

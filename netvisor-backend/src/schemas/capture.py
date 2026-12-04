@@ -1,10 +1,15 @@
-"""Pydantic schemas for the machine-facing capture-agent endpoints.
+"""Pydantic schemas for the capture-agent and mission endpoints.
 
-These are consumed by Ansible-deployed agents (CSR flow), not by the
-browser UI, so fields stay snake_case (no camelCase aliases).
+The CSR schemas are consumed by Ansible-deployed agents (machine-facing,
+design decision #10), the mission schemas by the browser UI. Both stay
+snake_case (no camelCase aliases) — the mission shapes mirror the
+database/protocol vocabulary from netvisor-agent/docs/PROTOCOL.md.
 """
 
-from pydantic import BaseModel
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, field_validator
 
 
 class AgentCsrRequest(BaseModel):
@@ -25,3 +30,83 @@ class AgentCsrResponse(BaseModel):
     """Issued host client certificate (PEM), signed by the capture CA."""
 
     cert_pem: str
+
+
+# ── Mission API (browser-facing, owner-scoped via JWT — decision #21) ──
+
+
+class MissionFilter(BaseModel):
+    """Structured capture filter, exact agent shape (PROTOCOL.md §8).
+
+    Semantics: match = proto AND (ports empty OR sport/dport in ports)
+    AND (hosts empty OR src/dst in hosts). An empty filter (no ports, no
+    hosts, no capture_all) matches NOTHING; agents refuse any-port
+    filters, so missions must either list approved ports or set
+    capture_all (gated by the agent's allowlist manifest, PROTOCOL.md §9).
+    """
+
+    proto: Literal["tcp", "udp", "any"] = "any"
+    ports: list[int] | None = None
+    hosts: list[str] | None = None
+    capture_all: bool = False
+
+
+class MissionTaskIn(BaseModel):
+    """One per-host task of a create-mission request (one agent host)."""
+
+    agent_cn: str
+    interfaces: list[str] | None = None
+    filter: MissionFilter
+
+
+class MissionCreateRequest(BaseModel):
+    """Body of POST /api/capture/missions (decision #14: the mission
+    record IS the claim — the reason is mandatory, the owner comes from
+    the JWT and is therefore never part of the body)."""
+
+    reason: str
+    duration_sec: int | None = None
+    tasks: list[MissionTaskIn]
+
+    @field_validator("reason")
+    @classmethod
+    def _strip_reason(cls, value: str) -> str:
+        # Whitespace-only reasons are rejected by the service with a 400
+        # (stripping here keeps the stored value clean either way).
+        return value.strip()
+
+    @field_validator("tasks")
+    @classmethod
+    def _at_least_one_task(cls, value: list[MissionTaskIn]) -> list[MissionTaskIn]:
+        if not value:
+            raise ValueError("tasks must contain at least one agent task")
+        return value
+
+
+class MissionTaskOut(BaseModel):
+    """Per-host task as returned by the mission API.
+
+    detail stays null until the mission_status/mission_refuse frames of a
+    later slice start carrying per-host detail.
+    """
+
+    id: int
+    agent_cn: str
+    state: str
+    filter_json: dict
+    interfaces: list[str] | None = None
+    detail: dict | None = None
+
+
+class MissionOut(BaseModel):
+    """One mission as returned by the mission API (create/list/detail/stop)."""
+
+    id: str
+    reason: str
+    state: str
+    created_at: datetime | None = None
+    started_at: datetime | None = None
+    ended_at: datetime | None = None
+    requested_duration_sec: int | None = None
+    bundled_bytes: int = 0
+    tasks: list[MissionTaskOut] = []
