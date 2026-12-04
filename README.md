@@ -350,6 +350,19 @@ drill-down — with these limitations, by design:
 
 ---
 
+## Documentation & Diagrams
+
+Architecture and flow diagrams (scope, system architecture, upload/dedup,
+filtering, AI round-trip, auth, release pipeline, capture agent, live capture):
+
+- **On GitHub (static, rendered):** [docs/viz/DIAGRAMS.md](docs/viz/DIAGRAMS.md)
+- **Interactive version:** [GitHub Pages](https://byku98.github.io/Netvisor/docs/viz/diagrams.html)
+
+Both are generated from `docs/viz/diagrams.json` — the single source of truth
+(edit the JSON, then run `docs/viz/build_svgs.py` and `docs/viz/build_html.py`).
+
+---
+
 ## Tech Stack
 
 | Layer | Technology |
