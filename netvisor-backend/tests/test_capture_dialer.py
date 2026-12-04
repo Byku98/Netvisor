@@ -11,6 +11,7 @@ the fixture/context managers.
 
 import asyncio
 import base64
+import contextlib
 import json
 import ssl
 import struct
@@ -102,28 +103,75 @@ class FakeAgent:
       capture CA (the agent verifies NV's client cert, like Go's
       RequireAndVerifyClientCert), presenting its own host cert issued
       from capture_ca.sign_csr (CN = <cn>).
-    - Sends hello (protocol 1 by default) FIRST, echoes pong for ping
-      (same seq), verifies mission-envelope signatures LOCALLY with the
-      NV signing public key and answers accept -> status(running)
+    - Sends hello (protocol 1 by default) FIRST (unless send_hello=False
+      or first_frame overrides it), echoes pong for ping (same seq),
+      verifies mission-envelope signatures LOCALLY with the NV signing
+      public key and answers accept -> status(running)
       (-> complete(completed) when auto_complete) and mission_stop with
-      mission_status(stopped).
+      mission_status(stopped). Optional fault injection (refuse /
+      silent_stop / poison / chunk stream / bogus_starting) drives the
+      error-path tests.
     - Records every received frame + signature verdict (GIL-atomic list
       appends are thread-safe enough for test assertions).
+    - stop() really disconnects NV: it cancels the serve loop and every
+      connection handler so their writers close (EOF).
     """
 
-    def __init__(self, cn: str, *, protocol: int = 1, auto_complete: bool = False):
+    def __init__(
+        self,
+        cn: str,
+        *,
+        protocol: int = 1,
+        auto_complete: bool = False,
+        refuse: tuple[str, str] | None = None,
+        silent_stop: bool = False,
+        hello_agent_id: str | None = None,
+        send_hello: bool = True,
+        first_frame: str | None = None,
+        poison: str | None = None,
+        chunk_interval: float | None = None,
+        chunk_after_accept: bool = False,
+        bogus_starting: bool = False,
+    ):
         self.cn = cn
         self.protocol = protocol
         self.auto_complete = auto_complete
+        # Refuse every offer with this (code, detail) instead of accepting.
+        self.refuse = refuse
+        # Record mission_stop but never confirm it (the NV task stays in
+        # the NV-internal "stopping" state — reconnect re-send tests).
+        self.silent_stop = silent_stop
+        # Override hello.agent_id (identity spoofing checks).
+        self.hello_agent_id = hello_agent_id
+        # send_hello=False: stay silent after TLS (NV must hit the hello
+        # timeout). first_frame: send this INSTEAD of hello ("pong").
+        self.send_hello = send_hello
+        self.first_frame = first_frame
+        # Send one broken frame right after the FIRST ping of every
+        # connection (NV is inside its session loop then): "error",
+        # "unknown" or "malformed".
+        self.poison = poison
+        # Stream chunk frames every <interval> seconds after an accept
+        # (ping-cadence regression test), or send exactly one chunk.
+        self.chunk_interval = chunk_interval
+        self.chunk_after_accept = chunk_after_accept
+        # Send a bogus mission_status(starting) right after status(running)
+        # (status-downgrade guard test).
+        self.bogus_starting = bogus_starting
         self.received: list[dict] = []
+        self.received_times: list[float] = []  # monotonic, aligned with received
         self.received_types: list[int] = []
         self.signature_results: list[bool] = []
+        self.chunks_sent = 0  # chunk frames streamed TO NV
+        self.connection_starts: list[float] = []
+        self.connection_ends: list[float] = []
         self.port: int | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._server = None
         self._thread: threading.Thread | None = None
         self._ready = threading.Event()
         self._tmpdir: tempfile.TemporaryDirectory | None = None
+        self._tasks: list[asyncio.Task] = []
 
     def start(self) -> None:
         self._tmpdir = tempfile.TemporaryDirectory()
@@ -136,9 +184,22 @@ class FakeAgent:
             raise RuntimeError("fake agent failed to start")
 
     def stop(self) -> None:
-        if self._server is not None and self._loop is not None:
-            if self._loop.is_running():
-                self._loop.call_soon_threadsafe(self._server.close)
+        if self._loop is not None and self._loop.is_running():
+            def _shutdown():
+                # Runs on the agent loop: cancel the serve loop AND every
+                # connection handler so their writers close — a stopped
+                # fake agent must actually disconnect NV (EOF), otherwise
+                # reconnect tests would wait on a zombie connection
+                # forever.
+                tasks = [
+                    t for t in asyncio.all_tasks() if t is not asyncio.current_task()
+                ]
+                for task in tasks:
+                    task.cancel()
+                if self._server is not None:
+                    self._server.close()
+
+            self._loop.call_soon_threadsafe(_shutdown)
         if self._thread is not None:
             self._thread.join(timeout=5)
         if self._tmpdir is not None:
@@ -156,6 +217,8 @@ class FakeAgent:
         asyncio.set_event_loop(self._loop)
         try:
             self._loop.run_until_complete(self._serve())
+        except asyncio.CancelledError:
+            pass  # stop() cancelled the serve loop: clean shutdown
         finally:
             self._loop.close()
 
@@ -208,41 +271,102 @@ class FakeAgent:
         return str(cert_path), str(key_path)
 
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        self.connection_starts.append(time.monotonic())
+        poisoned = False
         try:
-            hello = {
-                "type": "hello",
-                "protocol": self.protocol,
-                "agent_id": self.cn,
-                "version": "test-agent",
-                "capabilities": {
-                    "protocol": 1,
-                    "agent_id": self.cn,
-                    "generated_at": "2026-12-04T10:00:00Z",
-                    "interfaces": [
-                        {"name": "eth0", "ifindex": 2, "mtu": 1500, "ips": ["10.0.0.5"]}
-                    ],
-                    "listeners": [{"proto": "tcp", "port": 443}],
-                },
-            }
-            writer.write(frame_codec.encode_frame(frame_codec.HELLO, _json_bytes(hello)))
-            await writer.drain()
+            if self.first_frame is not None:
+                # Deliberately wrong first frame (NV must reject it).
+                if self.first_frame == "pong":
+                    await self._send(
+                        writer,
+                        frame_codec.PONG,
+                        {"type": "pong", "seq": 1, "ts": "2026-12-04T10:00:00Z"},
+                    )
+            elif not self.send_hello:
+                pass  # stay silent: NV must hit the hello timeout
+            else:
+                hello = {
+                    "type": "hello",
+                    "protocol": self.protocol,
+                    "agent_id": self.hello_agent_id if self.hello_agent_id else self.cn,
+                    "version": "test-agent",
+                    "capabilities": {
+                        "protocol": 1,
+                        "agent_id": self.cn,
+                        "generated_at": "2026-12-04T10:00:00Z",
+                        "interfaces": [
+                            {"name": "eth0", "ifindex": 2, "mtu": 1500, "ips": ["10.0.0.5"]}
+                        ],
+                        "listeners": [{"proto": "tcp", "port": 443}],
+                    },
+                }
+                writer.write(frame_codec.encode_frame(frame_codec.HELLO, _json_bytes(hello)))
+                await writer.drain()
             while True:
                 frame_type, payload = await frame_codec.read_frame(reader)
                 self.received_types.append(frame_type)
+                self.received_times.append(time.monotonic())
                 if frame_type == frame_codec.CHUNK:
                     self.received.append({"_binary": len(payload)})
                     continue
                 message = json.loads(payload.decode("utf-8"))
                 self.received.append(message)
+                if not poisoned and self.poison and frame_type == frame_codec.PING:
+                    # NV is inside its session loop now: inject the broken
+                    # frame instead of the pong.
+                    poisoned = True
+                    await self._send_poison(writer)
+                    continue
                 await self._respond(writer, frame_type, message)
         except (ConnectionError, frame_codec.FrameError, OSError, ValueError):
             pass  # connection dropped or protocol violation; the test
             # double just ends its handler
         finally:
+            self.connection_ends.append(time.monotonic())
             try:
                 writer.close()
             except Exception:
                 pass
+
+    async def _send_poison(self, writer: asyncio.StreamWriter) -> None:
+        if self.poison == "error":
+            await self._send(
+                writer,
+                frame_codec.ERROR,
+                {"type": "error", "code": "busy", "detail": "poison error frame"},
+            )
+        elif self.poison == "unknown":
+            writer.write(
+                frame_codec.encode_frame(0x7F, _json_bytes({"type": "mystery"}))
+            )
+            await writer.drain()
+        elif self.poison == "malformed":
+            writer.write(
+                frame_codec.encode_frame(frame_codec.MISSION_STATUS, b"not-json")
+            )
+            await writer.drain()
+
+    async def _send_chunk(
+        self, writer: asyncio.StreamWriter, mission_id: str, seq: int
+    ) -> None:
+        """One binary chunk frame, wire-shaped (id_len + id + seq + gz)."""
+        ident = mission_id.encode("utf-8")
+        payload = struct.pack(">B", len(ident)) + ident + struct.pack(">I", seq)
+        writer.write(frame_codec.encode_frame(frame_codec.CHUNK, payload))
+        await writer.drain()
+        self.chunks_sent += 1
+
+    async def _stream_chunks(self, writer: asyncio.StreamWriter, mission_id: str) -> None:
+        seq = 0
+        try:
+            while True:
+                await asyncio.sleep(self.chunk_interval)
+                await self._send_chunk(writer, mission_id, seq)
+                seq += 1
+        except asyncio.CancelledError:
+            raise
+        except (ConnectionError, OSError):
+            pass  # NV closed the connection; the streamer ends quietly
 
     async def _respond(
         self, writer: asyncio.StreamWriter, frame_type: int, message: dict
@@ -254,52 +378,84 @@ class FakeAgent:
                 {"type": "pong", "seq": message.get("seq"), "ts": message.get("ts")},
             )
         elif frame_type == frame_codec.MISSION:
-            if self._verify_signature(message):
-                self.signature_results.append(True)
-                mission_id = message["payload"]["mission_id"]
+            verified = self._verify_signature(message)
+            self.signature_results.append(verified)
+            mission_id = message["payload"]["mission_id"]
+            if self.refuse is not None:
+                code, detail = self.refuse
                 await self._send(
                     writer,
-                    frame_codec.MISSION_ACCEPT,
-                    {"type": "mission_accept", "mission_id": mission_id},
+                    frame_codec.MISSION_REFUSE,
+                    {
+                        "type": "mission_refuse",
+                        "mission_id": mission_id,
+                        "code": code,
+                        "detail": detail,
+                    },
                 )
+                return
+            if not verified:
+                await self._send(
+                    writer,
+                    frame_codec.MISSION_REFUSE,
+                    {
+                        "type": "mission_refuse",
+                        "mission_id": mission_id,
+                        "code": "bad_signature",
+                        "detail": "signature verification failed",
+                    },
+                )
+                return
+            await self._send(
+                writer,
+                frame_codec.MISSION_ACCEPT,
+                {"type": "mission_accept", "mission_id": mission_id},
+            )
+            await self._send(
+                writer,
+                frame_codec.MISSION_STATUS,
+                {
+                    "type": "mission_status",
+                    "mission_id": mission_id,
+                    "state": "running",
+                    "detail": "capture started",
+                },
+            )
+            if self.bogus_starting:
                 await self._send(
                     writer,
                     frame_codec.MISSION_STATUS,
                     {
                         "type": "mission_status",
                         "mission_id": mission_id,
-                        "state": "running",
-                        "detail": "capture started",
+                        "state": "starting",
+                        "detail": "bogus downgrade",
                     },
                 )
-                if self.auto_complete:
-                    await self._send(
-                        writer,
-                        frame_codec.MISSION_COMPLETE,
-                        {
-                            "type": "mission_complete",
-                            "mission_id": mission_id,
-                            "state": "completed",
-                            "detail": "window_end",
-                            "packets": 3,
-                            "bytes": 120,
-                            "chunks_sent": 1,
-                            "chunks_dropped": 0,
-                        },
-                    )
-            else:
-                self.signature_results.append(False)
+            if self.chunk_after_accept:
+                await self._send_chunk(writer, mission_id, 0)
+            if self.chunk_interval is not None:
+                self._tasks.append(
+                    asyncio.create_task(self._stream_chunks(writer, mission_id))
+                )
+            if self.auto_complete:
                 await self._send(
                     writer,
-                    frame_codec.MISSION_REFUSE,
+                    frame_codec.MISSION_COMPLETE,
                     {
-                        "type": "mission_refuse",
-                        "mission_id": message["payload"]["mission_id"],
-                        "code": "bad_signature",
-                        "detail": "signature verification failed",
+                        "type": "mission_complete",
+                        "mission_id": mission_id,
+                        "state": "completed",
+                        "detail": "window_end",
+                        "packets": 3,
+                        "bytes": 120,
+                        "chunks_sent": 1,
+                        "chunks_dropped": 0,
                     },
                 )
         elif frame_type == frame_codec.MISSION_STOP:
+            if self.silent_stop:
+                return  # recorded above; never confirmed
             await self._send(
                 writer,
                 frame_codec.MISSION_STATUS,
@@ -731,3 +887,690 @@ class TestEnsureNvClientCert:
         capture_ca.reset_capture_ca_cache()
         with pytest.raises(CaptureCAError):
             capture_ca.ensure_nv_client_cert()
+
+
+# ── Refusal path (mission_refuse) ──────────────────────────────────────
+
+
+class TestRefusal:
+    def test_refusal_fails_task_and_persists_audit(self, dialer_env, db, user, client):
+        _, token = user
+        cn = _unique_cn()
+        code, detail = "filter_not_allowed", "ports [22] not in approved list"
+        with FakeAgent(cn, refuse=(code, detail)) as agent:
+            _make_dial_agent(db, cn, agent.port)
+            resp = client.post(
+                "/api/capture/missions", json=_mission_body(cn), cookies=_auth_cookie(token)
+            )
+            assert resp.status_code == 201
+            mission_id = resp.json()["id"]
+
+            wait_task_state(cn, "failed")
+            assert _latest_mission(cn).state == "failed"
+            assert _latest_mission(cn).ended_at is not None
+
+            def refused_rows():
+                return _db_read(
+                    lambda session: session.query(CaptureAudit)
+                    .filter_by(mission_id=mission_id, action="mission_refused")
+                    .all()
+                )
+
+            wait_until(lambda: len(refused_rows()) == 1, message="refusal audit row missing")
+            assert refused_rows()[0].detail["code"] == code
+            assert refused_rows()[0].detail["detail"] == detail
+            # The offer WAS verified (the refusal is the agent's decision,
+            # not a signature failure).
+            assert agent.signature_results == [True]
+
+            # Idempotent on the terminal state: a late duplicate refuse
+            # (reconnect race) changes nothing and writes no audit row.
+            dialer_module._handle_mission_refuse(cn, mission_id, "busy", "again")
+            assert _latest_task(cn).state == "failed"
+            assert len(refused_rows()) == 1
+
+
+# ── Reconnect semantics (PROTOCOL.md sections 2/5) ─────────────────────
+
+
+class TestReconnect:
+    def test_reconnect_reoffers_pending_restops_stopping_keeps_running(
+        self, dialer_env, db, user, client, monkeypatch
+    ):
+        monkeypatch.setattr(settings, "capture_max_concurrent_per_agent", 4)
+        _, token = user
+        cn = _unique_cn()
+
+        def create_mission():
+            resp = client.post(
+                "/api/capture/missions", json=_mission_body(cn), cookies=_auth_cookie(token)
+            )
+            assert resp.status_code == 201
+            return resp.json()["id"]
+
+        def task_state(mission_id):
+            row = _db_read(
+                lambda session: session.query(CaptureMissionTask)
+                .filter_by(agent_cn=cn, mission_id=mission_id)
+                .first()
+            )
+            assert row is not None
+            return row.state
+
+        # Cycle 0: agent1 holds the first connection. A becomes running;
+        # D is created while the connection is up, so it stays pending
+        # (dispatch only happens on a fresh connection).
+        with FakeAgent(cn) as agent1:
+            _make_dial_agent(db, cn, agent1.port)
+            mission_a = create_mission()
+            wait_task_state(cn, "running")
+            mission_d = create_mission()
+            assert task_state(mission_d) == "pending"
+
+        # Cycle 1 (agent2): A is RUNNING -> must NOT be re-offered; the
+        # pending D IS re-offered and becomes running.
+        with FakeAgent(cn, silent_stop=True) as agent2:
+            with SessionLocal() as session:
+                agent_registry.upsert_agent(
+                    session, cn, listen_addr="127.0.0.1", listen_port=agent2.port
+                )
+                session.commit()
+            wait_until(
+                lambda: task_state(mission_d) == "running",
+                timeout=25,
+                message="pending mission D was not re-offered after reconnect",
+            )
+            offered1 = [
+                m["payload"]["mission_id"]
+                for m in agent2.received
+                if m.get("type") == "mission"
+            ]
+            assert offered1 == [mission_d]  # running A was never re-offered
+            assert task_state(mission_a) == "running"
+
+            # B stays pending (created on a live connection); stopping A
+            # stays "stopping" (the silent agent never confirms).
+            mission_b = create_mission()
+            assert task_state(mission_b) == "pending"
+            resp = client.post(
+                f"/api/capture/missions/{mission_a}/stop", cookies=_auth_cookie(token)
+            )
+            assert resp.status_code == 200
+            wait_until(
+                lambda: task_state(mission_a) == "stopping",
+                message="mission A never reached stopping",
+            )
+            stops2 = [m for m in agent2.received if m.get("type") == "mission_stop"]
+            assert [m["mission_id"] for m in stops2] == [mission_a]
+
+        # Cycle 2 (agent3): pending B re-offered, stopping A gets its
+        # mission_stop re-sent (and confirmed this time), running D left
+        # alone.
+        with FakeAgent(cn) as agent3:
+            with SessionLocal() as session:
+                agent_registry.upsert_agent(
+                    session, cn, listen_addr="127.0.0.1", listen_port=agent3.port
+                )
+                session.commit()
+            wait_until(
+                lambda: task_state(mission_b) == "running",
+                timeout=25,
+                message="pending mission B was not re-offered after reconnect",
+            )
+            wait_until(
+                lambda: task_state(mission_a) == "stopped",
+                timeout=25,
+                message="stopping mission A never got its stop re-sent/confirmed",
+            )
+            assert task_state(mission_d) == "running"
+            offered2 = [
+                m["payload"]["mission_id"]
+                for m in agent3.received
+                if m.get("type") == "mission"
+            ]
+            assert offered2 == [mission_b]  # running D was never re-offered
+            stops3 = [m for m in agent3.received if m.get("type") == "mission_stop"]
+            assert [m["mission_id"] for m in stops3] == [mission_a]
+            assert agent3.signature_results == [True]  # exactly one offer
+
+    def test_dispatch_send_failure_reverts_tasks_to_pending(
+        self, dialer_env, db, user, client, monkeypatch
+    ):
+        """A send error mid-dispatch (connection drops right after hello)
+        must revert the just-flipped tasks to "pending" so the reconnect
+        loop re-offers them — never a permanent "starting" state from an
+        NV-side send error."""
+        _, token = user
+        cn = _unique_cn()
+        real_send_json = dialer_module.AgentConnection._send_json
+
+        async def failing_send_json(self, writer, frame_type, message):
+            if frame_type == frame_codec.MISSION:
+                raise ConnectionResetError("simulated mid-dispatch drop")
+            return await real_send_json(self, writer, frame_type, message)
+
+        monkeypatch.setattr(
+            dialer_module.AgentConnection, "_send_json", failing_send_json
+        )
+        with FakeAgent(cn) as agent:
+            _make_dial_agent(db, cn, agent.port)
+            resp = client.post(
+                "/api/capture/missions", json=_mission_body(cn), cookies=_auth_cookie(token)
+            )
+            assert resp.status_code == 201
+            mission_id = resp.json()["id"]
+
+            def offered_audits():
+                return _db_read(
+                    lambda session: session.query(CaptureAudit)
+                    .filter_by(mission_id=mission_id, action="mission_offered")
+                    .all()
+                )
+
+            # The dispatch actually started (offer persisted) and the
+            # connection churned through several failed cycles.
+            wait_until(
+                lambda: len(offered_audits()) >= 2,
+                timeout=20,
+                message="dispatch never retried",
+            )
+            wait_until(
+                lambda: len(agent.connection_starts) >= 2,
+                timeout=20,
+                message="no reconnect cycles after the send failure",
+            )
+            # The task was reverted to pending after every failed send —
+            # with the bug it would be stuck in "starting" forever.
+            wait_until(
+                lambda: _latest_task(cn).state == "pending",
+                timeout=5,
+                message="task stuck in starting after the send failure",
+            )
+            assert _latest_mission(cn).state == "pending"
+            assert agent.received == []  # no offer ever reached the agent
+
+
+# ── Session protocol errors (error frame / unknown type / malformed) ───
+
+
+class TestSessionErrors:
+    def test_error_frame_closes_connection_and_grows_backoff(
+        self, dialer_env, db, user, client, monkeypatch
+    ):
+        # Fast cycles: the poison fires after the first ping (1 s).
+        monkeypatch.setattr(settings, "capture_heartbeat_interval_sec", 1)
+        _, token = user
+        cn = _unique_cn()
+        with FakeAgent(cn, poison="error") as agent:
+            _make_dial_agent(db, cn, agent.port)
+            resp = client.post(
+                "/api/capture/missions", json=_mission_body(cn), cookies=_auth_cookie(token)
+            )
+            assert resp.status_code == 201
+            wait_task_state(cn, "running")
+
+            def pings():
+                return [m for m in agent.received if m.get("type") == "ping"]
+
+            wait_until(
+                lambda: len(pings()) >= 1,
+                timeout=15,
+                message="no ping (poison error frame never triggered)",
+            )
+            # NV must close on the error frame and keep reconnecting (the
+            # mission is still active) — WITHOUT resetting the backoff:
+            # the wait before the third connection must exceed the 2 s
+            # base rate (it is 4 s: one failed cycle already happened).
+            wait_until(
+                lambda: len(agent.connection_starts) >= 3,
+                timeout=30,
+                message="NV did not reconnect after the error frame",
+            )
+            gap = agent.connection_starts[2] - agent.connection_ends[1]
+            assert gap >= 3.5, (
+                f"backoff was reset after an error-frame session "
+                f"(reconnect gap {gap:.2f}s is at the 2s base rate)"
+            )
+            # The running mission was never re-offered.
+            assert agent.signature_results == [True]
+            assert _latest_task(cn).state == "running"
+
+    def test_unknown_frame_type_is_fatal(self, dialer_env, db, user, client, monkeypatch):
+        monkeypatch.setattr(settings, "capture_heartbeat_interval_sec", 1)
+        _, token = user
+        cn = _unique_cn()
+        with FakeAgent(cn, poison="unknown") as agent:
+            _make_dial_agent(db, cn, agent.port)
+            resp = client.post(
+                "/api/capture/missions", json=_mission_body(cn), cookies=_auth_cookie(token)
+            )
+            assert resp.status_code == 201
+            wait_task_state(cn, "running")
+
+            def errors():
+                return [m for m in agent.received if m.get("type") == "error"]
+
+            wait_until(
+                lambda: len(errors()) >= 1,
+                timeout=15,
+                message="NV did not answer the unknown frame type with an error frame",
+            )
+            assert errors()[0]["code"] == "bad_request"
+            assert "unknown frame type" in errors()[0]["detail"]
+            # ...and closed the connection (reconnect follows).
+            wait_until(
+                lambda: len(agent.connection_starts) >= 2,
+                timeout=30,
+                message="NV did not close+reconnect on the unknown frame type",
+            )
+            assert agent.signature_results == [True]
+
+    def test_malformed_json_closes_connection(self, dialer_env, db, user, client, monkeypatch):
+        monkeypatch.setattr(settings, "capture_heartbeat_interval_sec", 1)
+        _, token = user
+        cn = _unique_cn()
+        with FakeAgent(cn, poison="malformed") as agent:
+            _make_dial_agent(db, cn, agent.port)
+            resp = client.post(
+                "/api/capture/missions", json=_mission_body(cn), cookies=_auth_cookie(token)
+            )
+            assert resp.status_code == 201
+            wait_task_state(cn, "running")
+            wait_until(
+                lambda: len(agent.connection_starts) >= 2,
+                timeout=30,
+                message="NV did not close+reconnect on malformed JSON",
+            )
+            # The task state survived the close (running tasks are never
+            # re-offered; the reconnect dispatch sends nothing).
+            assert agent.signature_results == [True]
+            assert _latest_task(cn).state == "running"
+
+
+# ── Hello hardening (agent_id cross-check, timeout, first frame) ───────
+
+
+class TestHelloHardening:
+    def test_hello_agent_id_mismatch_rejected(self, dialer_env, db, user, client):
+        _, token = user
+        cn = _unique_cn()
+        with FakeAgent(cn, hello_agent_id=f"impostor-{cn}") as agent:
+            _make_dial_agent(db, cn, agent.port)
+            resp = client.post(
+                "/api/capture/missions", json=_mission_body(cn), cookies=_auth_cookie(token)
+            )
+            assert resp.status_code == 201
+
+            def errors():
+                return [m for m in agent.received if m.get("type") == "error"]
+
+            wait_until(
+                lambda: len(errors()) >= 1,
+                timeout=15,
+                message="no error frame for the spoofed hello agent_id",
+            )
+            assert errors()[0]["code"] == "bad_request"
+            assert errors()[0]["detail"] == "agent_id mismatch"
+            # The spoofed hello was never trusted: no capability sheet,
+            # the agent is not online, the task is never offered.
+            assert _agent_row(cn).capabilities is None
+            wait_until(
+                lambda: _agent_row(cn).status == "offline",
+                timeout=15,
+                message="agent not marked offline after the spoofed hello",
+            )
+            time.sleep(1.5)
+            assert _latest_task(cn).state == "pending"
+
+    def test_hello_timeout_closes(self, dialer_env, db, user, client, monkeypatch):
+        monkeypatch.setattr(dialer_module, "HELLO_TIMEOUT_SEC", 1.0)
+        _, token = user
+        cn = _unique_cn()
+        with FakeAgent(cn, send_hello=False) as agent:
+            _make_dial_agent(db, cn, agent.port)
+            resp = client.post(
+                "/api/capture/missions", json=_mission_body(cn), cookies=_auth_cookie(token)
+            )
+            assert resp.status_code == 201
+            wait_until(
+                lambda: len(agent.connection_starts) >= 2,
+                timeout=20,
+                message="NV did not close+reconnect after the hello timeout",
+            )
+            # Nothing was ever sent (dispatch happens only after hello).
+            assert agent.received == []
+            assert _latest_task(cn).state == "pending"
+
+    def test_first_frame_not_hello_rejected(self, dialer_env, db, user, client):
+        _, token = user
+        cn = _unique_cn()
+        with FakeAgent(cn, first_frame="pong") as agent:
+            _make_dial_agent(db, cn, agent.port)
+            resp = client.post(
+                "/api/capture/missions", json=_mission_body(cn), cookies=_auth_cookie(token)
+            )
+            assert resp.status_code == 201
+
+            def errors():
+                return [m for m in agent.received if m.get("type") == "error"]
+
+            wait_until(
+                lambda: len(errors()) >= 1,
+                timeout=15,
+                message="no error frame for a non-hello first frame",
+            )
+            assert errors()[0]["code"] == "bad_request"
+            assert errors()[0]["detail"] == "expected hello"
+            assert _agent_row(cn).capabilities is None
+            assert _latest_task(cn).state == "pending"
+
+
+# ── Ping cadence + chunk frames (PROTOCOL.md sections 2/4) ─────────────
+
+
+class TestPingCadence:
+    def test_pings_continue_while_agent_streams_chunks(self, dialer_env, db, user, client):
+        """Regression for the fixed-interval ping cadence (PROTOCOL.md
+        section 2): a continuous stream of agent chunk frames must NOT
+        suppress pings — the agent refreshes its watchdog only on frames
+        RECEIVED FROM NV, so silence-triggered pinging would orphan a
+        healthy streaming mission."""
+        _, token = user
+        cn = _unique_cn()
+        with FakeAgent(cn, chunk_interval=0.25) as agent:
+            _make_dial_agent(db, cn, agent.port)
+            resp = client.post(
+                "/api/capture/missions", json=_mission_body(cn), cookies=_auth_cookie(token)
+            )
+            assert resp.status_code == 201
+            wait_task_state(cn, "running")
+
+            def ping_times():
+                return [
+                    t
+                    for message, t in zip(
+                        agent.received, agent.received_times, strict=True
+                    )
+                    if message.get("type") == "ping"
+                ]
+
+            wait_until(
+                lambda: len(ping_times()) >= 3,
+                timeout=20,
+                message="pings suppressed by the chunk stream",
+            )
+            gaps = [
+                b - a for a, b in zip(ping_times(), ping_times()[1:], strict=False)
+            ]
+            assert gaps, "expected at least one ping gap"
+            assert max(gaps) <= settings.capture_heartbeat_interval_sec + 1.0, (
+                f"ping gap exceeded the fixed cadence: {gaps}"
+            )
+            # The suppression precondition really held: the chunk stream
+            # was continuous, and the connection stayed up (mission still
+            # running, offered exactly once, chunk never acked — slice 3).
+            assert agent.chunks_sent >= 10
+            assert _latest_task(cn).state == "running"
+            assert agent.signature_results == [True]
+            assert not any(m.get("type") == "chunk_ack" for m in agent.received)
+
+    def test_chunk_frame_not_acked_connection_stays_up(self, dialer_env, db, user, client):
+        """A chunk frame is NOT a protocol violation in milestone B: no
+        ack (ingest is slice 3), no close, no reconnect."""
+        _, token = user
+        cn = _unique_cn()
+        with FakeAgent(cn, chunk_after_accept=True) as agent:
+            _make_dial_agent(db, cn, agent.port)
+            resp = client.post(
+                "/api/capture/missions", json=_mission_body(cn), cookies=_auth_cookie(token)
+            )
+            assert resp.status_code == 201
+            wait_task_state(cn, "running")
+            wait_until(
+                lambda: agent.chunks_sent >= 1,
+                timeout=15,
+                message="chunk never sent",
+            )
+            # The connection stays up well past a heartbeat interval: a
+            # ping arrives on the SAME connection (no reconnect happened).
+            wait_until(
+                lambda: any(m.get("type") == "ping" for m in agent.received),
+                timeout=15,
+                message="no ping after the chunk",
+            )
+            assert len(agent.connection_starts) == 1
+            assert not any(m.get("type") == "chunk_ack" for m in agent.received)
+            assert _latest_task(cn).state == "running"
+            assert agent.signature_results == [True]
+
+
+# ── Status downgrade guard ─────────────────────────────────────────────
+
+
+class TestStatusDowngradeGuard:
+    def test_starting_after_running_is_ignored(self, dialer_env, db, user, client):
+        _, token = user
+        cn = _unique_cn()
+        with FakeAgent(cn, bogus_starting=True) as agent:
+            _make_dial_agent(db, cn, agent.port)
+            resp = client.post(
+                "/api/capture/missions", json=_mission_body(cn), cookies=_auth_cookie(token)
+            )
+            assert resp.status_code == 201
+            mission_id = resp.json()["id"]
+            wait_task_state(cn, "running")
+            # The bogus status(starting) was sent right after status(running);
+            # give the dialer a moment to process both frames.
+            time.sleep(1.5)
+            # The task stays running and no bogus audit transition exists.
+            assert _latest_task(cn).state == "running"
+            assert _latest_mission(cn).state == "running"
+
+            def status_audits():
+                return _db_read(
+                    lambda session: session.query(CaptureAudit)
+                    .filter_by(mission_id=mission_id, action="mission_status")
+                    .all()
+                )
+
+            # NOTE: no "running" status audit row is expected either —
+            # mission_accept already set the task state, so the legit
+            # status(running) is an idempotent no-op. The guard must have
+            # ALSO swallowed the bogus starting frame: no audit row may
+            # carry state=starting.
+            assert all(
+                row.detail.get("state") != "starting" for row in status_audits()
+            ), "bogus starting downgrade was applied/audited"
+
+
+# ── Session loop unit checks (fed frames + stub writer) ────────────────
+
+
+class _StubWriter:
+    """Minimal writer stand-in for _session_loop unit checks: records
+    every written frame (the frame type is byte 4 of an encoded frame)."""
+
+    def __init__(self):
+        self.written: list[bytes] = []
+
+    def write(self, data: bytes) -> None:
+        self.written.append(data)
+
+    async def drain(self) -> None:
+        return None
+
+
+def _frame_types(writer: _StubWriter) -> list[int]:
+    return [data[4] for data in writer.written]
+
+
+async def _run_session_briefly(conn, reader, writer, seconds: float) -> None:
+    task = asyncio.create_task(conn._session_loop(reader, writer))
+    await asyncio.sleep(seconds)
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+
+
+class TestSessionLoop:
+    def test_ping_fires_on_fixed_interval_despite_traffic(self, monkeypatch):
+        """Unit-level regression for the fixed-interval cadence: buffered
+        agent frames are consumed instantly while pings still fire every
+        heartbeat interval."""
+        monkeypatch.setattr(settings, "capture_heartbeat_interval_sec", 1)
+        conn = dialer_module.AgentConnection("agent-x")
+
+        async def scenario():
+            reader = asyncio.StreamReader()
+            for _ in range(30):
+                reader.feed_data(frame_codec.encode_frame(frame_codec.CHUNK, b"x" * 16))
+            writer = _StubWriter()
+            await _run_session_briefly(conn, reader, writer, 2.5)
+            return writer
+
+        writer = asyncio.run(scenario())
+        pings = _frame_types(writer).count(frame_codec.PING)
+        assert pings >= 2, f"expected >=2 fixed-interval pings in 2.5s, got {pings}"
+        assert conn._chunks_seen == 30  # every chunk consumed, none acked
+
+    def test_pong_with_matching_seq_is_consumed(self, monkeypatch):
+        monkeypatch.setattr(settings, "capture_heartbeat_interval_sec", 1)
+        conn = dialer_module.AgentConnection("agent-x")
+
+        async def scenario():
+            reader = asyncio.StreamReader()
+            writer = _StubWriter()
+            loop = asyncio.get_running_loop()
+            loop.call_later(
+                1.8,
+                reader.feed_data,
+                frame_codec.encode_frame(
+                    frame_codec.PONG, _json_bytes({"type": "pong", "seq": 1})
+                ),
+            )
+            await _run_session_briefly(conn, reader, writer, 2.5)
+            # Ping seq 1 (sent at ~1s) was answered by the pong at ~1.8s:
+            # consumed by SEQ (the pong frame itself never clears the
+            # outstanding set) and no mismatch was counted. A second ping
+            # may still be outstanding at cancellation time.
+            assert 1 not in conn._pings_outstanding
+            assert conn._pong_mismatches == 0
+
+        asyncio.run(scenario())
+
+    def test_unsolicited_pong_is_counted_not_fatal(self):
+        conn = dialer_module.AgentConnection("agent-x")
+
+        async def scenario():
+            reader = asyncio.StreamReader()
+            reader.feed_data(
+                frame_codec.encode_frame(
+                    frame_codec.PONG, _json_bytes({"type": "pong", "seq": 99})
+                )
+            )
+            writer = _StubWriter()
+            await _run_session_briefly(conn, reader, writer, 0.5)
+            return writer
+
+        writer = asyncio.run(scenario())
+        assert conn._pong_mismatches == 1
+        # The connection stayed up (no pings sent in the short window).
+        assert _frame_types(writer).count(frame_codec.PING) == 0
+
+    def test_stale_pong_after_other_frames_is_counted_not_fatal(self):
+        conn = dialer_module.AgentConnection("agent-x")
+        # An outstanding ping whose answer was preempted by a chunk (the
+        # chunk clears the outstanding set): the late pong is stale —
+        # counted, but not fatal.
+        conn._pings_outstanding[7] = time.monotonic() + 30.0
+
+        async def scenario():
+            reader = asyncio.StreamReader()
+            reader.feed_data(frame_codec.encode_frame(frame_codec.CHUNK, b"x" * 8))
+            reader.feed_data(
+                frame_codec.encode_frame(
+                    frame_codec.PONG, _json_bytes({"type": "pong", "seq": 7})
+                )
+            )
+            writer = _StubWriter()
+            await _run_session_briefly(conn, reader, writer, 0.5)
+
+        asyncio.run(scenario())
+        assert conn._pings_outstanding == {}  # cleared by the chunk frame
+        assert conn._pong_mismatches == 1
+
+    def test_pong_timeout_ends_session_as_failed(self, monkeypatch):
+        monkeypatch.setattr(settings, "capture_heartbeat_interval_sec", 1)
+        monkeypatch.setattr(dialer_module, "PONG_TIMEOUT_SEC", 0.5)
+        conn = dialer_module.AgentConnection("agent-x")
+
+        async def scenario():
+            reader = asyncio.StreamReader()  # stays empty: no pong ever
+            writer = _StubWriter()
+            with pytest.raises(dialer_module._SessionFailed):
+                await asyncio.wait_for(conn._session_loop(reader, writer), timeout=5.0)
+
+        asyncio.run(scenario())
+        assert conn._ping_seq >= 1  # at least one ping went out first
+
+    def test_error_frame_ends_session_as_failed(self):
+        conn = dialer_module.AgentConnection("agent-x")
+
+        async def scenario():
+            reader = asyncio.StreamReader()
+            reader.feed_data(
+                frame_codec.encode_frame(
+                    frame_codec.ERROR,
+                    _json_bytes({"type": "error", "code": "busy", "detail": "x"}),
+                )
+            )
+            writer = _StubWriter()
+            with pytest.raises(dialer_module._SessionFailed):
+                await conn._session_loop(reader, writer)
+
+        asyncio.run(scenario())
+
+    def test_unknown_frame_type_sends_error_and_ends_session_as_failed(self):
+        conn = dialer_module.AgentConnection("agent-x")
+
+        async def scenario():
+            reader = asyncio.StreamReader()
+            reader.feed_data(
+                frame_codec.encode_frame(0x7F, _json_bytes({"type": "mystery"}))
+            )
+            writer = _StubWriter()
+            with pytest.raises(dialer_module._SessionFailed):
+                await conn._session_loop(reader, writer)
+            return writer
+
+        writer = asyncio.run(scenario())
+        errors = [d for d in writer.written if d[4] == frame_codec.ERROR]
+        assert len(errors) == 1
+
+    def test_malformed_json_ends_session_as_failed(self):
+        conn = dialer_module.AgentConnection("agent-x")
+
+        async def scenario():
+            reader = asyncio.StreamReader()
+            reader.feed_data(
+                frame_codec.encode_frame(frame_codec.MISSION_STATUS, b"not-json")
+            )
+            writer = _StubWriter()
+            with pytest.raises(dialer_module._SessionFailed):
+                await conn._session_loop(reader, writer)
+
+        asyncio.run(scenario())
+
+    def test_transport_eof_ends_session_cleanly(self):
+        conn = dialer_module.AgentConnection("agent-x")
+
+        async def scenario():
+            reader = asyncio.StreamReader()
+            reader.feed_eof()
+            writer = _StubWriter()
+            # No exception: a CLEAN session end (the backoff resets).
+            await asyncio.wait_for(conn._session_loop(reader, writer), timeout=5.0)
+            return writer
+
+        writer = asyncio.run(scenario())
+        assert _frame_types(writer).count(frame_codec.PING) == 0

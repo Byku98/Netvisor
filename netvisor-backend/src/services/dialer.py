@@ -27,6 +27,21 @@ NV-internal "stopping" state). Running missions are NEVER re-offered —
 the agent keeps them alive across NV reconnects (watchdog, decision #12)
 and re-offering a running mission_id is not in the protocol.
 
+Heartbeat (PROTOCOL.md section 2): while a session is up, NV pings at a
+FIXED interval (capture_heartbeat_interval_sec) regardless of inbound
+traffic — the agent refreshes its watchdog only on frames RECEIVED FROM
+NV (agent/conn.go), so silence-triggered pinging would orphan a healthy
+streaming mission. Dead-connection detection is separate from the
+cadence: every ping must be answered by a pong (same seq) within
+PONG_TIMEOUT_SEC.
+
+Backoff: the reconnect backoff resets ONLY after a CLEAN session (hello
+completed, transport closed without a protocol error). An agent error
+frame, malformed JSON, an unknown frame type or a ping left unanswered
+counts as a FAILED session and keeps the backoff growing — otherwise an
+agent that answers every dial with an error frame would be hammered at
+the base rate forever.
+
 Security posture (PROTOCOL.md section 1): TLS 1.3 only, mTLS both ways.
 The agent presents its host cert; NV verifies the chain against OUR
 capture CA and manually compares the peer CN with the expected agent CN
@@ -74,9 +89,17 @@ HELLO_TIMEOUT_SEC = 10.0
 # hooks: a route must never block longer than this on a wedged loop.
 NOTIFY_TIMEOUT_SEC = 5.0
 # Reconnect backoff: doubled per consecutive failed attempt, capped, and
-# reset after every session that completed the hello handshake.
+# reset ONLY after a CLEAN session (module docstring) — an error-frame /
+# protocol-error close keeps it growing so a misbehaving agent is never
+# hammered at the base rate forever.
 RECONNECT_BACKOFF_START_SEC = 2.0
 RECONNECT_BACKOFF_MAX_SEC = 30.0
+# Pong deadline (dead-connection detection, separate from the ping
+# cadence): a ping left unanswered for this long ends the session so the
+# reconnect loop takes over. Any other received frame also proves the
+# pipe alive and clears outstanding pings. Comfortably above the ping
+# interval so one slow round trip never kills a healthy connection.
+PONG_TIMEOUT_SEC = 10.0
 # In-memory last-seen is flushed to the DB at most this often per
 # connection (any received frame refreshes the in-memory value).
 LAST_SEEN_FLUSH_SEC = 30.0
@@ -163,7 +186,7 @@ def _agent_has_active_tasks(cn: str) -> bool:
         return row is not None
 
 
-def _pending_offers(cn: str) -> list[dict]:
+def _pending_offers(cn: str) -> list[tuple[str, dict]]:
     """Build + persist dispatch of every pending offer for this agent.
 
     Pending = task state "pending" AND mission state "pending" (a mission
@@ -172,6 +195,11 @@ def _pending_offers(cn: str) -> list[dict]:
     sent (single commit) — an NV crash between commit and send leaves a
     "starting" task, which is only ever un-stuck by agent frames, never
     re-offered (matches the no-re-offer rule for reconnects).
+
+    Returns (mission_id, envelope) pairs IN ORDER; the caller sends them
+    one by one and reverts the tasks whose send failed back to "pending"
+    (_revert_unsent_offers) so a dropped connection can never strand a
+    task in "starting".
     """
     with _db_session() as db:
         rows = (
@@ -185,7 +213,7 @@ def _pending_offers(cn: str) -> list[dict]:
             )
             .all()
         )
-        envelopes = []
+        dispatch: list[tuple[str, dict]] = []
         for task, mission, owner in rows:
             payload = mission_protocol.build_mission_payload(
                 task.filter_json,
@@ -205,16 +233,59 @@ def _pending_offers(cn: str) -> list[dict]:
                 agent_cn=cn,
                 detail={"key_id": envelope["key_id"]},
             )
-            envelopes.append(envelope)
-        if envelopes:
+            dispatch.append((mission.id, envelope))
+        if dispatch:
             db.commit()
-        return envelopes
+        return dispatch
+
+
+def _revert_unsent_offers(cn: str, mission_ids: list[str]) -> None:
+    """Send-failure path of the dispatch: tasks flipped to "starting" by
+    _pending_offers whose offer frame never made it onto the wire go back
+    to "pending", so the reconnect loop re-offers them (an NV-side send
+    error must never strand a task in "starting" — nothing else ever
+    retries a "starting" task and the mission aggregate would stay active
+    forever). Only rows still in "starting" are touched: an agent frame
+    that raced the revert wins (idempotent)."""
+    if not mission_ids:
+        return
+    with _db_session() as db:
+        rows = (
+            db.query(CaptureMissionTask)
+            .filter(
+                CaptureMissionTask.agent_cn == cn,
+                CaptureMissionTask.mission_id.in_(mission_ids),
+                CaptureMissionTask.state == "starting",
+            )
+            .all()
+        )
+        reverted = [task.mission_id for task in rows]
+        for task in rows:
+            task.state = "pending"
+        if rows:
+            db.commit()
+    if reverted:
+        log.warning(
+            "reverted %d unsent offer(s) to pending for agent %s: %s",
+            len(reverted),
+            cn,
+            ", ".join(reverted),
+        )
 
 
 def _pending_stops(cn: str) -> list[str]:
     """Mission ids of this agent's tasks in the NV-internal "stopping"
     state (stop-across-reconnect + the notify path when the connection
-    was down). NOT for running missions in general."""
+    was down). NOT for running missions in general.
+
+    Known issue (B4, fixed in slice 4): a task can stay "stopping"
+    forever when the mission was orphaned agent-side during an outage —
+    the agent answers mission_stop for an unknown/orphaned mission with
+    an audit event only (PROTOCOL.md section 3, no status frame), so
+    nothing ever confirms the stop and the task keeps holding its
+    concurrency slot. The re-send below keeps trying on every reconnect;
+    proper reconciliation lands in slice 4.
+    """
     with _db_session() as db:
         rows = (
             db.query(CaptureMissionTask.mission_id)
@@ -314,7 +385,15 @@ def _handle_mission_refuse(cn: str, mission_id, code, detail) -> None:
 
 def _handle_mission_status(cn: str, mission_id, state, detail) -> None:
     """mission_status: map the agent state onto the task ONLY when it
-    differs (idempotent — no audit spam for repeated progress reports)."""
+    differs (idempotent — no audit spam for repeated progress reports).
+
+    Downgrade guards: forward progress is never undone by a stale or
+    bogus frame — terminal tasks accept nothing, a task with a stop in
+    flight ("stopping") accepts only a terminal confirmation, and
+    "starting" is accepted only while the task is pending/starting (a
+    "starting" status after mission_accept set "running" is bogus and
+    would downgrade the task and emit a bogus audit transition).
+    """
     if state not in _AGENT_TASK_STATES:
         log.warning("agent %s reported unknown mission state %r; ignoring", cn, state)
         return
@@ -326,6 +405,35 @@ def _handle_mission_status(cn: str, mission_id, state, detail) -> None:
             )
             return
         if task.state == state:
+            return
+        if task.state in mission_service.TERMINAL_TASK_STATES:
+            log.warning(
+                "mission_status ignored: task (agent %s, mission %s) already "
+                "terminal (%s)",
+                cn,
+                mission_id,
+                task.state,
+            )
+            return
+        if task.state == mission_service.STOPPING_TASK_STATE and state not in (
+            mission_service.TERMINAL_TASK_STATES
+        ):
+            log.warning(
+                "mission_status ignored: stop in flight for task (agent %s, "
+                "mission %s); agent reported %s",
+                cn,
+                mission_id,
+                state,
+            )
+            return
+        if state == "starting" and task.state not in ("pending", "starting"):
+            log.warning(
+                "mission_status ignored: bogus downgrade to starting for task "
+                "(agent %s, mission %s) in state %s",
+                cn,
+                mission_id,
+                task.state,
+            )
             return
         previous = task.state
         task.state = state
@@ -387,6 +495,14 @@ class _ConnectionEnded(Exception):
     missing) — not an error, just control flow out of _run_once."""
 
 
+class _SessionFailed(Exception):
+    """Internal: the session ended abnormally — an agent error frame, a
+    protocol violation (malformed JSON, non-object JSON, unknown frame
+    type) or a ping left unanswered past PONG_TIMEOUT_SEC. NOT a clean
+    session end: the reconnect backoff must NOT reset (module docstring,
+    PROTOCOL.md section 2)."""
+
+
 class AgentConnection:
     """One connection lifecycle for a single agent CN.
 
@@ -399,6 +515,12 @@ class AgentConnection:
     def __init__(self, cn: str):
         self.cn = cn
         self._ping_seq = 0
+        # Outstanding pings: seq -> monotonic pong deadline (sent_at +
+        # PONG_TIMEOUT_SEC). Any non-pong frame from the agent clears
+        # them — it proves the pipe alive (dead-connection detection
+        # only has to cover the silent half-open case).
+        self._pings_outstanding: dict[int, float] = {}
+        self._pong_mismatches = 0
         self._last_seen: datetime | None = None
         self._chunks_seen = 0
         self._writer: asyncio.StreamWriter | None = None  # live while connected
@@ -413,6 +535,13 @@ class AgentConnection:
                     break
                 except asyncio.CancelledError:
                     raise
+                except _SessionFailed as exc:
+                    # Protocol error / pong timeout: a FAILED session —
+                    # the backoff keeps growing (no reset below).
+                    log.warning(
+                        "session with agent %s failed: %s", self.cn, exc
+                    )
+                    completed_session = False
                 except Exception:
                     log.exception("connection to agent %s failed", self.cn)
                     completed_session = False
@@ -431,10 +560,12 @@ class AgentConnection:
                 await asyncio.to_thread(_mark_offline, self.cn)
 
     async def _run_once(self) -> bool:
-        """One dial + session. Returns True when the hello handshake
-        completed (the reconnect backoff resets); False after a failed
-        handshake. Raises for dial errors (caller backoffs) and
-        _ConnectionEnded to stop the task."""
+        """One dial + session. Returns True when the session ended CLEANLY
+        (hello handshake completed, transport closed without a protocol
+        error — the reconnect backoff resets); False after a failed
+        handshake. Raises for dial errors (caller backoffs),
+        _SessionFailed on protocol errors / pong timeout (no backoff
+        reset) and _ConnectionEnded to stop the task."""
         endpoint = await asyncio.to_thread(_get_agent_endpoint, self.cn)
         if endpoint is None:
             log.warning(
@@ -462,8 +593,28 @@ class AgentConnection:
                 return False
             # Fresh-connection dispatch: pending offers first, then stops
             # (never re-offers of running missions — module docstring).
-            for envelope in await asyncio.to_thread(_pending_offers, self.cn):
-                await self._send_json(writer, frame_codec.MISSION, envelope)
+            dispatch = await asyncio.to_thread(_pending_offers, self.cn)
+            sent = 0
+            try:
+                for _mission_id, envelope in dispatch:
+                    await self._send_json(writer, frame_codec.MISSION, envelope)
+                    sent += 1
+            except Exception:
+                # The connection dropped mid-dispatch: revert every offer
+                # that was NOT sent back to "pending" so the reconnect
+                # loop re-offers it — a send failure must never strand a
+                # task in "starting" (nothing else ever retries it).
+                unsent = [mission_id for mission_id, _env in dispatch[sent:]]
+                log.warning(
+                    "offer dispatch to agent %s failed after %d/%d frame(s); "
+                    "reverting unsent offers to pending",
+                    self.cn,
+                    sent,
+                    len(dispatch),
+                )
+                with contextlib.suppress(Exception):
+                    await asyncio.to_thread(_revert_unsent_offers, self.cn, unsent)
+                raise
             for mission_id in await asyncio.to_thread(_pending_stops, self.cn):
                 await self.send_mission_stop(mission_id)
             await self._session_loop(reader, writer)
@@ -552,6 +703,20 @@ class AgentConnection:
             log.warning("agent %s hello has unsupported protocol %r", self.cn, protocol)
             await self._send_error(writer, "protocol_version", "protocol 1 required")
             return False
+        agent_id = message.get("agent_id")
+        if agent_id != self.cn:
+            # Identity spoofing guard (PROTOCOL.md section 2: the agent
+            # cert CN = host identity): hello.agent_id must equal the
+            # peer cert CN already verified in _verify_peer. Checked
+            # BEFORE the hello is trusted (no mark_online / capability
+            # sheet refresh from a spoofed identity).
+            log.warning(
+                "agent %s hello agent_id %r does not match the peer cert CN; closing",
+                self.cn,
+                agent_id,
+            )
+            await self._send_error(writer, "bad_request", "agent_id mismatch")
+            return False
         await asyncio.to_thread(
             _hello_online, self.cn, capabilities if isinstance(capabilities, dict) else None
         )
@@ -560,19 +725,48 @@ class AgentConnection:
     async def _session_loop(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
-        """Main loop: read frames, ping on heartbeat silence, flush the
-        in-memory last-seen to the DB at most every 30 s. Pings only
-        matter during silence — any received frame refreshes the agent's
-        keepalive timestamp, so a stream of agent frames suppresses them."""
+        """Main loop: read frames, ping on a FIXED interval cadence, flush
+        the in-memory last-seen to the DB at most every 30 s.
+
+        Ping cadence (PROTOCOL.md section 2: NV MUST ping at least every
+        heartbeat_interval_seconds while missions run): the ping timer is
+        INDEPENDENT of inbound traffic — agent frames do not postpone it
+        (the agent refreshes its watchdog only on frames RECEIVED FROM
+        NV, agent/conn.go, so silence-triggered pinging would orphan a
+        healthy streaming mission).
+
+        Dead-connection detection stays separate from the cadence: every
+        ping must be answered by a pong (same seq) within
+        PONG_TIMEOUT_SEC, and any other received frame proves the pipe
+        alive (it clears outstanding pings). A ping left unanswered past
+        its deadline raises _SessionFailed so the reconnect loop takes
+        over; a transport EOF/reset after a working session returns
+        cleanly (the backoff resets)."""
         heartbeat = max(1, settings.capture_heartbeat_interval_sec)
+        next_ping = time.monotonic() + heartbeat
         last_flush = time.monotonic()
         while True:
+            now = time.monotonic()
+            timeout = max(0.0, next_ping - now)
+            if self._pings_outstanding:
+                pong_deadline = min(self._pings_outstanding.values())
+                timeout = min(timeout, max(0.0, pong_deadline - now))
             try:
                 frame_type, payload = await asyncio.wait_for(
-                    frame_codec.read_frame(reader), timeout=heartbeat
+                    frame_codec.read_frame(reader), timeout=timeout
                 )
             except TimeoutError:
+                now = time.monotonic()
+                if self._pings_outstanding and now >= min(
+                    self._pings_outstanding.values()
+                ):
+                    raise _SessionFailed(
+                        f"no pong within {PONG_TIMEOUT_SEC}s (dead connection)"
+                    ) from None
+                # Fixed-interval ping (PROTOCOL.md section 2): sent
+                # regardless of inbound traffic.
                 self._ping_seq += 1
+                self._pings_outstanding[self._ping_seq] = now + PONG_TIMEOUT_SEC
                 await self._send_json(
                     writer,
                     frame_codec.PING,
@@ -582,18 +776,29 @@ class AgentConnection:
                         "ts": mission_protocol.rfc3339_utc(datetime.now(UTC)),
                     },
                 )
+                next_ping = time.monotonic() + heartbeat
                 continue
+            except ConnectionError:
+                # Transport EOF/reset after a working session: a CLEAN
+                # session end (the reconnect backoff resets); protocol
+                # errors take the _SessionFailed path instead.
+                return
             self._last_seen = datetime.now(UTC)
+            if frame_type != frame_codec.PONG:
+                # Any non-pong frame proves the pipe alive: pings that
+                # were in flight count as answered-by-implication.
+                self._pings_outstanding.clear()
             if time.monotonic() - last_flush >= LAST_SEEN_FLUSH_SEC:
                 last_flush = time.monotonic()
                 await asyncio.to_thread(_refresh_last_seen, self.cn)
-            if await self._handle_frame(writer, frame_type, payload):
-                return
+            await self._handle_frame(writer, frame_type, payload)
 
     async def _handle_frame(
         self, writer: asyncio.StreamWriter, frame_type: int, payload: bytes
-    ) -> bool:
-        """One agent frame. Returns True when the connection must close."""
+    ) -> None:
+        """One agent frame. Returns when the connection stays up; raises
+        _SessionFailed when the session must end on a protocol error (the
+        reconnect backoff must NOT reset — module docstring)."""
         if frame_type == frame_codec.CHUNK:
             # Slice-3 work: chunk ingest. Ignoring a chunk is NOT a
             # protocol violation — the agent retries then parks per §4,
@@ -608,7 +813,7 @@ class AgentConnection:
                 log.debug(
                     "chunk received from agent %s (#%d)", self.cn, self._chunks_seen
                 )
-            return False
+            return
         try:
             message = json.loads(payload.decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
@@ -617,18 +822,42 @@ class AgentConnection:
                 self.cn,
                 frame_type,
             )
-            return True
+            raise _SessionFailed(
+                f"malformed JSON in frame type 0x{frame_type:02x}"
+            ) from None
         if not isinstance(message, dict):
             log.warning("agent %s sent non-object JSON; closing", self.cn)
-            return True
+            raise _SessionFailed("non-object JSON payload") from None
 
         if frame_type == frame_codec.PONG:
-            return False  # in-memory last-seen already refreshed
+            seq = message.get("seq")
+            if (
+                isinstance(seq, int)
+                and not isinstance(seq, bool)
+                and seq in self._pings_outstanding
+            ):
+                self._pings_outstanding.pop(seq, None)
+            else:
+                # Unsolicited / stale pong (PROTOCOL.md section 2: pong
+                # carries the same seq as its ping): counted and logged,
+                # never silently accepted — but a stale pong alone does
+                # not desync anything (pings re-fire on cadence), so the
+                # connection stays up. A burst of these points at a
+                # broken agent.
+                self._pong_mismatches += 1
+                log.warning(
+                    "agent %s sent pong seq %r with no matching outstanding ping "
+                    "(mismatch #%d)",
+                    self.cn,
+                    seq,
+                    self._pong_mismatches,
+                )
+            return
         if frame_type == frame_codec.MISSION_ACCEPT:
             await asyncio.to_thread(
                 _handle_mission_accept, self.cn, message.get("mission_id")
             )
-            return False
+            return
         if frame_type == frame_codec.MISSION_REFUSE:
             await asyncio.to_thread(
                 _handle_mission_refuse,
@@ -637,7 +866,7 @@ class AgentConnection:
                 message.get("code"),
                 message.get("detail"),
             )
-            return False
+            return
         if frame_type == frame_codec.MISSION_STATUS:
             await asyncio.to_thread(
                 _handle_mission_status,
@@ -646,12 +875,12 @@ class AgentConnection:
                 message.get("state"),
                 message.get("detail"),
             )
-            return False
+            return
         if frame_type == frame_codec.MISSION_COMPLETE:
             await asyncio.to_thread(
                 _handle_mission_complete, self.cn, message.get("mission_id"), message
             )
-            return False
+            return
         if frame_type == frame_codec.ERROR:
             log.error(
                 "agent %s sent error frame: code=%s detail=%s",
@@ -659,7 +888,10 @@ class AgentConnection:
                 message.get("code"),
                 message.get("detail"),
             )
-            return True
+            raise _SessionFailed(
+                f"agent error frame: code={message.get('code')!r} "
+                f"detail={message.get('detail')!r}"
+            ) from None
 
         # Unknown frame types are fatal (PROTOCOL.md section 1): error
         # frame best-effort, then close.
@@ -667,7 +899,7 @@ class AgentConnection:
             "agent %s sent unknown frame type 0x%02x; closing", self.cn, frame_type
         )
         await self._send_error(writer, "bad_request", "unknown frame type")
-        return True
+        raise _SessionFailed(f"unknown frame type 0x{frame_type:02x}") from None
 
     async def _send_json(
         self, writer: asyncio.StreamWriter, frame_type: int, message: dict
