@@ -5,6 +5,113 @@ Read this file at the start of every session for context.
 
 ---
 
+## 2026-12-04 — BRANCH 1 SHIPPED: Go capture agent implemented + reviewed + MERGED to main (873bdff); Branch 2 mission-service SLICE 1 landed (dc59d8d + d1f9e6f, pushed); Go-vs-alternatives language decision settled (stdlib-only)
+
+**Done:**
+
+- **Branch 1 — `feat/capture-agent` — COMPLETE + MERGED to main (squash 873bdff,
+  pushed) + archived `archive/feat/capture-agent` (remote branch left in place).**
+  New top-level Go module `netvisor-agent/` (49 files, ~6.5k lines, 6 feat/deploy/docs
+  commits + fix commit ffd4cb0): AF_PACKET capture with structured filters → cBPF +
+  userspace double-check, gzip classic-pcap chunks (5 s / 5 MB rotation), 2 MB rolling
+  buffer with 4-retry ack-then-delete, mTLS TLS 1.3 listener (per-host cert CN =
+  host identity), ed25519 signed-mission verification over canonical JSON, allowlist
+  enforcement (sound by construction), mission-scoped keepalive watchdog (3 missed
+  pings → orphan), panic-file killswitch, passive capability sheet (/sys/class/net +
+  /proc/net), JSONL audit + syslog, concurrent missions (default 2). Hardened systemd
+  unit + reference Ansible role (on-host key gen + CSR flow). Wire contract:
+  `netvisor-agent/docs/PROTOCOL.md` — BRANCH 2 IMPLEMENTS AGAINST IT.
+  **Approved deviations from the spec** (documented in PROTOCOL §7/§8): classic pcap
+  instead of pcapng; STRUCTURED filters ({proto, ports, hosts, capture_all}) instead
+  of free-text BPF — makes allowlist enforcement unrepresentable-to-violate.
+- **LANGUAGE DECISION SETTLED with the user:** user challenged "why Go" (target =
+  conservative admins, checkable/secure/trusted). Outcome: **Go + STDLIB-ONLY
+  (zero third-party deps, `go list -m all` = 1 module)** — trust story = Go stdlib +
+  readable source + built-in `go version -m` SBOM. Static binary: target hosts need
+  NOTHING installed. User also confirmed the per-host cert identity model ("would be
+  good if each agent have individual cert set up during deployment" — already design
+  decision #10). Rust/Python alternatives rejected (see trace above).
+- **MANDATORY PRE-MERGE REVIEW GATE exercised for the first time** (new rule from
+  43c2736): standards review = PASS-WITH-NOTES (commit-type wording, dead code, small
+  dupes); **spec review = FAIL with 3 must-fix** (chunker data race on multi-interface
+  missions; watchdog dying WITH the connection instead of keeping the capture
+  self-stopping after NV loss; PROTOCOL.md traps — mission_complete never sent,
+  reconnect never un-parked buffer, framing prose contradiction) + 5 should-fix.
+  ALL 14 findings fixed in ffd4cb0 (chunker mutex + structural-integrity concurrent
+  test; mission-scoped watchdog + orphan tests; mission_complete wired with final
+  stats; reconnect → ResetAttempts; register-ack-before-send; real size-cap headroom;
+  /proc port-0 noise filtered; ExecReload removed). Orchestrator re-verified ALL
+  gates personally: build/vet/gofmt clean, 11/11 test packages fresh (-count=1),
+  linux amd64+arm64 cross-compile, stdlib-only confirmed.
+- **Go 1.27.4 installed on the dev box** (winget; PATH: full path
+  `C:\Program Files\Go\bin\go.exe` in stale shells). go.mod stays `go 1.21` (minimum).
+- **Git reconciliation of the parallel-session tangle:** the 2026-12-03 docs commits
+  lived only on origin/feat/capture-agent (930f99c + 27bedac) while a parallel session
+  RESTRUCTURED main's memory (6e85064/6ddba36) and REMOVED the project-viz + BB-Tasks
+  sections from AGENTS.md (43c2736 adds the pre-merge review gate). Salvaged ONLY
+  docs/viz/diagrams.json + .gitignore entry to main (24d6f64, docs-only); the stale
+  remote branch force-reset to main tip (docs commits superseded, recoverable in
+  remote reflog). AGENTS.md/memory edits on that branch deliberately DROPPED (would
+  undo the parallel reorg).
+- **Knowledge base updated** (eeac448): tech-stack.md + project-structure.md record
+  the netvisor-agent Go stack + PROTOCOL.md as Branch 2's contract.
+- **Branch 2 — `feat/capture-mission-service` cut from main; SLICE 1 of 4 LANDED
+  (dc59d8d + d1f9e6f, PUSHED; pytest 353 passed [317+36 new] + ruff clean — verified
+  by the orchestrator):**
+  - `NETVISOR_CAPTURE_*` config block exactly per design §Mission service (duration
+    900 s, 100 MiB, retention 0, concurrency 2, chunk 5 s, CA/signing/token paths,
+    `capture_ca_dir` under data/)
+  - `src/services/capture_ca.py`: external CA load (key-verified-against-cert) OR
+    self-signed ECDSA P-256 auto-generated at first use under `data/capture-ca/`;
+    NV ed25519 mission-signing keypair (load-or-generate; pub = base64 raw 32 bytes
+    matching the agent's ParsePublicKey); `canonical_mission_payload()` +
+    `sign_mission_payload()` + `sign_csr()` (825 d, clientAuth EKU)
+  - **CANONICAL-JSON BYTE-VERIFICATION vs go1.27.4** — the Python encoder mirrors Go
+    `encoding/json` exactly (omitempty only on filter ports/hosts/capture_all; nil
+    slice → null vs empty → []; \b\f short escapes; U+2028/2029 escaped; StdEncoding
+    base64) — 8/8 cases byte-identical, Go test literal pinned in
+    tests/test_capture_ca.py. SLICE 2 MUST compose payloads already sorted + always
+    emit `interfaces` (never omit).
+  - DB migration `b8c9d0e1f2a3` (head; down b7c8d9e0f1a2): capture_agents (cn PK,
+    capabilities JSON, status, approved_manifest, listen addr/port), capture_missions
+    (owner_user_id NOT NULL — decisions #14/#21, mandatory reason, 6-state machine,
+    window, bundled_bytes), capture_mission_tasks (filter_json = agent filter shape,
+    interfaces, per-task state), capture_audit (APPEND-ONLY, no FKs by design)
+  - Registry service (upsert/capability-sheet/online-offline/last_seen) + single
+    `record_audit()` funnel + `POST /api/agents/csr` (Bearer capture_deploy_token;
+    403 when unset = disabled by default; 400/422 shapes; token never logged)
+- **User verified on prod (2026-12-04): multi-PCAP upload ✅, rename ✅, 24 h
+  anonymous expiry ✅** — recorded in TODOs.
+- **PROCESS CHANGE (user demand, after the user could not see anything): NO MORE
+  SILENT LONG-RUNNING SUBAGENTS.** Anything longer than a few minutes runs in its
+  own VISIBLE BB thread (kanban) — spawned `thr_dp3hwb58ua` ("Capture mission
+  service", NV board) to own Branch 2 slices 2–4; it verified its guard (waits for
+  the slice-1 commit, found it pushed) and is IDLE awaiting the GO signal. A 60 s
+  heartbeat automation (aut_241720737001HKNAHLwjRhjpnZ) was created for progress
+  pings and DELETED at the user's request later in the session.
+- **bb CLI gotcha discovered:** the PATH `bb.exe` is the GUI wrapper — spawns Electron
+  GPU-cache noise and produces NO stdout (cannot confirm `thread tell` delivery or
+  read `thread status`). The real CLI is `$env:BB_CLI`
+  (`...\bb-app\host-daemon\dist\bb` / `bb.cmd` on PATH); PowerShell piping of its
+  stderr still trips NativeCommandError — use cmd /c redirects. Unresolved: reliable
+  cross-thread status probing from Code Mode (agent_traces cannot route to another
+  thread without a turn id).
+
+**Open / next:**
+- Branch 2 slices 2–4 in thr_dp3hwb58ua: ② mission API + outbound mTLS dialer
+  (NV dials agents, decision #11; NV needs own client cert CN netvisor-mission-service;
+  ping ≤ every 5 s) + signed-mission issuance (compose sorted, interfaces always
+  emitted) → ③ chunk ingest + ack/idempotent re-ack + incremental topology deltas +
+  SSE live stream → ④ session finalization into the existing pipeline (pcapstore) +
+  orphan handling + api-contract.md update. Then pre-merge review gate + Branch 3
+  (`feat/capture-live-ui`: Capture page, missions list, big STOP ALL, live merged
+  graph over SSE).
+- Agent live-Linux verification (real AF_PACKET run) NOT yet done — Windows box has
+  no Linux/WSL/Docker; target: home k3s or a VM, needs the Branch 2 backend first.
+- GA4 Realtime verification (user step) still pending from v1.13.1.
+
+---
+
 ## 2026-12-02 — LIVE CAPTURE AGENTS (entry 2 of 2 for the date — AFTER the INFRA session below): feature grilled + specced, design FROZEN, spec on main (26ae594), `feat/capture-agent` cut — implementation starts next session
 
 **Done:**

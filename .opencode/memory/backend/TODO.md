@@ -74,15 +74,18 @@ Prioritized task list for NetVisor Backend.
 >    announced "MAJOR new feature"; design APPROVED AND FROZEN: 5
 >    grilling rounds, 22 settled decisions, user confirmed "perfect";
 >    canonical spec = `.opencode/memory/backend/plans/2026-12-02-live-capture-design.md`
->    [main @ 26ae594] — implementation must NOT re-litigate settled
->    decisions). Branch order: **P1 `feat/capture-agent`** (branch cut
->    from main @ 26ae594, checked out locally, EMPTY — start here;
->    first deliverable: wire-protocol contract doc + agent skeleton
->    with mTLS + signed-mission verification; then capture/chunking;
->    then watchdog/killswitch/allowlist) → P2
->    `feat/capture-mission-service` → P3 `feat/capture-live-ui` (FE).
->    Full checklist in the "Priority 1 — LIVE CAPTURE AGENTS" section
->    below
+>    [main @ 26ae594] — implementation must NOT re-litigate
+>    decisions). **UPDATE 2026-12-04: Branch 1 `feat/capture-agent`
+>    SHIPPED — the Go agent is MERGED to main (squash 873bdff,
+>    archive/feat/capture-agent), pre-merge review gate exercised
+>    (spec review FAIL → all 14 findings fixed in ffd4cb0), zero
+>    third-party deps, linux amd64+arm64 cross-compiles green.
+>    Branch 2 `feat/capture-mission-service` cut; SLICE 1 of 4 landed
+>    (dc59d8d + d1f9e6f, pushed; pytest 353 + ruff clean). Slices
+>    2–4 next, owned by VISIBLE kanban thread thr_dp3hwb58ua (no
+>    silent long-running subagents — user rule 2026-12-04). Branch 3
+>    (FE) after.** Full checklist in the "Priority 1 — LIVE CAPTURE
+>    AGENTS" section below
 > 10. **P3 — Deployment-infra cleanup backlog** (home k3s cluster —
 >    see the "Deployment infra" section below)
 >
@@ -154,59 +157,76 @@ Prioritized task list for NetVisor Backend.
 > Next-session ops check: supergateway bridge (127.0.0.1:8931) must be
 > running before using the `deployment` MCP server.
 
-### Branch 1 of 3 — `feat/capture-agent` (P1; branch CUT + CHECKED OUT, zero commits)
+### Branch 1 of 3 — `feat/capture-agent` — ✅ DONE 2026-12-04 (merged 873bdff, archive/feat/capture-agent)
 
-- [ ] **Wire-protocol contract doc** — message schemas + framing;
-  defined in THIS branch, shared with the backend (the api-contract
-  knowledge update lands with branch 2)
-- [ ] **Agent skeleton** — NEW top-level `netvisor-agent/` Go module;
-  static single binary (no tcpdump dependency; AF_PACKET/libpcap);
-  mTLS client+server; signed-mission verification (id+filter+window+
-  limits); dedicated system user, CAP_NET_RAW + CAP_NET_ADMIN only;
-  listen port bound to the management interface
-- [ ] **Capture + chunking** — chunks default 5 s (`capture_chunk_seconds`)
-  / 5 MB cap, whichever first; compressed pcapng.gz on the wire; NO
-  pcaps at rest on hosts; rolling buffer 2 MB; 4 retries per chunk;
-  ack-then-delete; overflow drops oldest + audit event
-- [ ] **Hardening** — keepalive watchdog (3 missed pings → stop
-  capture, retain buffer, mission orphaned); agent-side hard caps
-  (duration/bytes/max concurrent 2); allowlist enforcement (refuses
-  filters touching non-approved ports/interfaces; Ansible-pushed
-  manifest); killswitch (systemctl stop / panic file / UI stop); dual
-  audit → target host syslog/journald
-- [ ] **Capability sheet** (passive only) — interfaces/IPs/MTU from
-  /sys/class/net + listening ports from ss//proc/net; host interfaces
-  only (no pod-netns in v1)
-- [ ] **systemd unit + example Ansible role/task snippets**
-- **Definition of done (from the spec):** agent runs on a Linux VM,
-  registers with NV over mTLS, executes a signed mission, streams
-  gzipped chunks, dies cleanly on watchdog loss, refuses non-allowlisted
-  filters — no NV-side changes required to demo against a test harness.
+- [x] **Wire-protocol contract doc** — ✅ `netvisor-agent/docs/PROTOCOL.md`
+  (framing: uint32-BE len = 1+len(payload), type byte, JSON control msgs,
+  binary chunk frames; v1 in hello; ed25519 canonicalization PINNED by
+  internal/signature/signature_test.go; refusal codes = closed set §3).
+  Approved deviations documented §7/§8: classic pcap (not pcapng),
+  structured filters (not free-text BPF — allowlist sound by construction)
+- [x] **Agent skeleton** — ✅ `netvisor-agent/` Go module, STDLIB-ONLY
+  (go list -m all = 1 module; user trust decision), static binary
+  CGO_ENABLED=0; mTLS TLS 1.3 listener (per-host cert CN = identity);
+  ed25519 signed-mission verification before execution; hard caps
+- [x] **Capture + chunking** — ✅ AF_PACKET + cBPF + userspace
+  double-check; gzip classic-pcap chunks 5 s/5 MB (headroom-correct
+  size cap); 2 MB rolling buffer, 4 retries, ack-then-delete,
+  overflow drop-oldest + audit; chunker mutex (concurrent-writer test)
+- [x] **Hardening** — ✅ MISSION-SCOPED watchdog (survives reconnects;
+  3 missed pings → stop+orphan — fixed in review round: was
+  connection-scoped), allowlist, panic-file killswitch, dual audit
+  (JSONL + syslog), SIGTERM clean, ExecReload removed from unit
+- [x] **Capability sheet** — ✅ passive /sys/class/net + /proc/net
+  parsers (port-0 noise filtered), fixture-tested
+- [x] **systemd unit + Ansible role** — ✅ deploy/netvisor-agent.service
+  (CAP_NET_RAW+CAP_NET_ADMIN, ProtectSystem=strict...) +
+  deploy/ansible/ (on-host key gen + CSR flow, allowlist manifest,
+  firewall NV-IP-only)
+- [x] **Review gate + merge** — ✅ 2026-12-04: standards PASS-WITH-NOTES
+  + spec FAIL (3 must-fix: chunker race / watchdog-vs-connection /
+  PROTOCOL traps; 5 should-fix) → ALL 14 fixed (ffd4cb0) → orchestrator
+  re-verified gates (build/vet/gofmt, 11/11 test pkgs -count=1,
+  amd64+arm64 cross-compile) → squash-merged 873bdff, pushed.
+- ⚠️ **Remaining (post-merge):** live-Linux verification (real AF_PACKET
+  run on home k3s/VM — needs Branch 2 backend first); Go 1.27.4 now on
+  the dev box (go.mod stays 1.21 minimum).
 
-### Branch 2 of 3 — `feat/capture-mission-service` (P2, backend)
+### Branch 2 of 3 — `feat/capture-mission-service` (P1; SLICE 1/4 DONE 2026-12-04)
 
-- [ ] Agent registry (cert CN = host identity; capability sheets;
-  live/offline status) + CSR endpoint (per-host client certs from the
-  platform CA; CA via `capture_ca_cert` config var, AUTO-GENERATED
-  when absent; agent private keys never leave the host)
-- [ ] Mission API (create/list/stop + per-deployment limits); missions
-  = claims (no pre-booking); mandatory reason; user auto-filled from
-  JWT; STRICT per-user ownership (NO admin role); per-host stop; STOP
-  ALL = own missions; state machine (running → completed / stopped /
-  orphaned / failed)
-- [ ] Signed mission issuance (NV signs mission id, agent, filter,
-  window, limits)
-- [ ] Chunk ingest + ack-then-delete protocol; incremental parsing →
-  topology deltas (existing tshark/scapy engine); SSE live stream per
-  mission; session finalization into the existing pipeline (pcapstore,
-  same schema, extra metadata: mission/reason/owner/hosts); append-only
-  audit table (who/when/hosts/filters/reason/mission id)
-- [ ] Config vars: `capture_chunk_seconds`=5,
-  `capture_max_mission_duration`=15m, `capture_max_mission_bytes`=100MB,
-  `capture_retention_days`=0 (infinite),
-  `capture_max_concurrent_per_agent`=2
-- [ ] Update `.opencode/knowledge/contract/api-contract.md` + schemas
-  (`netvisor-backend/src/schemas/topology.py` ↔ FE types stay in sync)
+> Owned by visible kanban thread `thr_dp3hwb58ua` (slices 2–4); slice 1
+> landed via orchestrator thread. Commits dc59d8d + d1f9e6f, PUSHED;
+> pytest 353 (317+36) + ruff clean, verified.
+
+- [x] **SLICE 1 — config + CA + signing + DB + registry + CSR** ✅:
+  `NETVISOR_CAPTURE_*` settings (duration 900 s / 100 MiB / retention 0 /
+  concurrency 2 / chunk 5 s / CA+signing+token paths, capture_ca_dir);
+  `services/capture_ca.py` (external CA load-or-verify OR auto-generated
+  ECDSA P-256 @ data/capture-ca/; NV ed25519 keypair; sign_csr 825 d
+  clientAuth); **canonical-JSON Python encoder byte-verified vs Go
+  (8/8 cases — omitempty rules, nil-vs-empty slices, escapes)**;
+  migration `b8c9d0e1f2a3` (capture_agents [cn PK, capabilities JSON,
+  approved_manifest], capture_missions [owner NOT NULL #14/#21, 6-state
+  machine, window, bundled_bytes], capture_mission_tasks
+  [filter_json=agent shape], capture_audit APPEND-ONLY no-FK);
+  registry service (upsert/capability/online-offline) + record_audit()
+  funnel + `POST /api/agents/csr` (Bearer capture_deploy_token, 403 when
+  unset, token never logged)
+- [ ] **SLICE 2 — mission API + dialer + signing issuance** (owner-scoped
+  create/list/stop/detail; limits #20/#22; payload compose = sorted
+  ports/hosts + interfaces ALWAYS emitted; NV client cert CN
+  netvisor-mission-service issued at dialer init; outbound TLS 1.3 with
+  CA verification + CN match; ping ≤5 s per PROTOCOL §5)
+- [ ] **SLICE 3 — chunk ingest + live graph** (gzipped chunk frames,
+  ack by (mission_id, seq) idempotent + re-ack on reconnect, seq
+  ordering; parse via existing engine → incremental topology deltas →
+  ONE merged growing graph; SSE GET /api/capture/missions/{id}/stream)
+- [ ] **SLICE 4 — finalization + audit + contract** (mission_complete →
+  assemble chunks → existing pipeline (pcapstore) as standard session
+  with mission metadata #6/#19; orphan handling + retention; audit all
+  transitions; update .opencode/knowledge/contract/api-contract.md)
+- [ ] Pre-merge review gate (code-review skill) before squash-merge →
+  then Branch 3 FE (`feat/capture-live-ui` — see FE TODO)
 
 ### Branch 3 of 3 — `feat/capture-live-ui` (P3, frontend — see FE TODO)
 
@@ -328,15 +348,17 @@ Prioritized task list for NetVisor Backend.
   a16030c + fae6e1c, `archive/docs/readme-overhaul`): `netvisor-db` +
   `netvisor-captures` named volumes; Docker as documented target
   deployment; demo link; full feature/filter/AI docs.
-- [ ] **P0 — RESTORE PROD (user step, NOT done):** `/backend/health`
-  → 500 verified LIVE 2026-11-27 at close; all four release smokes
-  failed on it (health 500 / config 500–429 — "new backend not live
-  yet"; runs 46011596784, 46020978468, 46020997902, 46023538915).
-  Check the panel error log → `alembic upgrade head` (b7c8d9e0f1a2)
-  → manual panel restart → verify health 200 + an upload works.
-  Then verify on prod: multi-pcap upload, rename, 24 h expiry.
-  RULE going forward: a CHANGELOG section must flag any new alembic
-  migration.
+- [x] **P0 — RESTORE PROD (user step, NOT done):** `/backend/health`
+   → 500 verified LIVE 2026-11-27 at close; all four release smokes
+   failed on it (health 500 / config 500–429 — "new backend not live
+   yet"; runs 46011596784, 46020978468, 46020997902, 46023538915).
+   Check the panel error log → `alembic upgrade head` (b7c8d9e0f1a2)
+   → manual panel restart → verify health 200 + an upload works.
+   Then verify on prod: multi-pcap upload, rename, 24 h expiry.
+   RULE going forward: a CHANGELOG section must flag any new alembic
+   migration.
+   ✅ **USER VERIFIED 2026-12-04: multi-PCAP upload, rename and 24 h
+   anonymous expiry all confirmed working on prod.**
 
 
 ## Completed — P0–P6 ✅
