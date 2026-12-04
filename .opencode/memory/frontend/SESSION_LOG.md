@@ -15,6 +15,11 @@ and never interpret a "disappeared feature" as lost work before checking
 
 ## 2026-12-04 - REPO-WIDE DOCS/TOOLING: GitHub-native diagram docs on docs/viz-github-svg-pages (pushed, NOT merged) + project-viz skill v4
 
+> **CLOSE-OUT (same day):** squash-merged to main as `cc189f7`; local branch
+> renamed `archive/docs/viz-github-svg-pages` (remote untouched); stray
+> gitignored diagrams.html deleted from disk; memory TODO closed. Skill v4
+> verified. Branch state note below is historical - work is ON MAIN now.
+
 No FE app code this session - docs/tooling work, repo-wide (closest stack
 logged here since the backend is untouched).
 
