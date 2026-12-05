@@ -80,14 +80,15 @@ Prioritized task list for NetVisor Backend.
 >    archive/feat/capture-agent), pre-merge review gate exercised
 >    (spec review FAIL → all 14 findings fixed in ffd4cb0), zero
 >    third-party deps, linux amd64+arm64 cross-compiles green.
->    Branch 2 `feat/capture-mission-service` — **ALL 4 SLICES COMPLETE +
->    REVIEW-GATED, MERGE-READY @ 7f5b778** (2026-12-04/05: slices landed
+>    Branch 2 `feat/capture-mission-service` — **✅ MERGED TO MAIN 2026-12-05
+>    (squash `63c62fe`, pushed, archived)** — ALL 4 slices + review gate
+>    (2026-12-04/05: slices landed
 >    dc59d8d/d1f9e6f → 6bd192e → a5fd167 → ad7ce95 → d284eed → review
 >    fixes 7f5b778; gates climbed 353→404→425→451→475→490→488 passed
 >    [−2 dead-seam tests], ruff clean, every number an orchestrator
 >    run; review gate Standards + Spec both PASS-WITH-NOTES, must-fix
->    fixed, one waiver). Squash-merge PENDING USER SIGN-OFF. Branch 3
->    (FE) after, then release/deploy/agent-test on the minipc.** Full
+>    fixed, one waiver). Branch 3
+>    (FE) now, then release/deploy/agent-test on the minipc.** Full
 >    checklist in the "Priority 1 — LIVE CAPTURE
 >    AGENTS" section below
 > 10. **P3 — Deployment-infra cleanup backlog** (home k3s cluster —
@@ -259,9 +260,14 @@ Prioritized task list for NetVisor Backend.
   (user sign-off requested): standards #7 mission_live re-implements
   build_topology aggregation — guarded by e2e parity tests, shared-fold
   refactor deferred. Branch merge-ready @ 7f5b778 (10 commits → squash to
-  one). ⏳ SQUASH-MERGE PENDING USER SIGN-OFF.
-- [ ] After merge: Branch 3 FE (`feat/capture-live-ui` — see FE TODO,
-  UNBLOCKED — backend contract landed); then release (⚠️ 4 new migrations:
+  one). ✅ MERGED 2026-12-05: squash `63c62fe` on main, pushed, branch
+  archived `archive/feat/capture-mission-service` (remote untouched).
+  Gates re-run on main post-squash: pytest 488 + ruff clean. ⚠️ ONE
+  timing flake observed once post-merge (ping-cadence test, machine
+  had just restarted; green 3× isolated + full suite re-run) — P2:
+  harden before the next release (release gate runs pytest).
+- [ ] **NEXT: Branch 3 FE** (`feat/capture-live-ui` cut from 63c62fe —
+  see FE TODO, UNBLOCKED — backend contract landed); then release (⚠️ 4 new migrations:
   b8c9d0e1f2a3, c9d0e1f2a3b4, d0e1f2a3b4c5, d4e5f6a7b8c9 — CHANGELOG must
   flag), cluster deploy via MCP (restart supergateway bridge first — dies
   on reboot; verify PVC covers capture-ca + capture-chunks dirs;

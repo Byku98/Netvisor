@@ -5,6 +5,46 @@ Read this file at the start of every session for context.
 
 ---
 
+## 2026-12-05 — BRANCH 2 MERGED TO MAIN (squash 63c62fe) + archived; Branch 3 FE is next; one timing-flake noted
+
+**Done:**
+
+- **feat/capture-mission-service squash-merged to main as `63c62fe`
+  (pushed) + local branch renamed `archive/feat/capture-mission-service`
+  (remote untouched).** USER SIGNED OFF the merge incl. the one waiver
+  (standards #7 aggregation duplicate, guarded by e2e parity tests).
+- **Merge mechanics (contended-repo dance):** main had diverged (docs/viz
+  session committed cc189f7 diagram set + memory entries on main).
+  Conflicts resolved: docs/viz → BRANCH version (newer — 11 SVGs incl.
+  the new NV-mission-pipeline flowchart, supersedes cc189f7; main's
+  build_svgs.py + README section untouched), FE memory → manual combine
+  (main's diagram entry + the UNBLOCKED update on the Priority 3
+  section). All netvisor-backend code was branch-only — zero code
+  conflicts. **Gates re-run on main post-squash: pytest 488 passed +
+  ruff clean.**
+- **⚠️ ONE TIMING FLAKE observed once** on the first post-merge run
+  (test_pings_continue_while_agent_streams_chunks) right after a machine
+  restart; passed 3× isolated + full suite green on re-run. The test
+  asserts real-time ping gaps (≤ heartbeat+1s) under continuous chunk
+  streaming — inherently timing-sensitive. **TODO P2: harden it (bigger
+  margin or virtual clock) BEFORE the next release** — the release gate
+  runs pytest and a flake there blocks a release.
+- Capture worktree removed (merged); stale BB worktrees (thr_dp3hwb58ua-1
+  @ eeac448 etc.) still exist — bb-managed, cleanup deferred.
+
+**Next:**
+
+- Branch 3 `feat/capture-live-ui` cut from main (63c62fe) — Capture page
+  per the frozen spec + FE TODO (UNBLOCKED).
+- Then release (CHANGELOG flags 4 new migrations), cluster deploy
+  (supergateway bridge restart first; PVC covers capture-ca +
+  capture-chunks; NETVISOR_CAPTURE_* env), manual agent deploy on the
+  minipc (key gen + CSR on host, CA cert + nv-signing.pub copied from
+  the pod PVC, systemd unit, firewall NV-IP-only, binary via
+  `make build-linux-amd64`), then the user's end-to-end UI test.
+
+---
+
 ## 2026-12-04/05 — BRANCH 2 COMPLETE: mission service ALL 4 slices landed + review-gated, merge-ready @ 7f5b778 (squash-merge pending user sign-off); deployment MCP verified; minipc agreed as agent-test playground
 
 **Done:**
