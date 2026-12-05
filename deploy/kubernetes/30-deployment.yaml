@@ -70,6 +70,19 @@ spec:
             # Multi-file bundle TOTAL cap, bytes (UI shows it below the file list):
             # - name: NETVISOR_MAX_BUNDLE_BYTES
             #   value: "15728640"
+            # LIVE CAPTURE (v1.14.0) — required for the CSR endpoint to accept
+            # agent certificate requests (403 when unset). Provide a long
+            # random secret; agents use it as the CSR Bearer token during
+            # provisioning ONLY:
+            # - name: NETVISOR_CAPTURE_DEPLOY_TOKEN
+            #   value: ""
+            # Capture limits (defaults shown — see api-contract.md → Live capture):
+            # - name: NETVISOR_CAPTURE_MAX_MISSION_DURATION_SEC
+            #   value: "900"
+            # - name: NETVISOR_CAPTURE_MAX_MISSION_BYTES
+            #   value: "104857600"
+            # - name: NETVISOR_CAPTURE_RETENTION_DAYS
+            #   value: "0"
           volumeMounts:
             # Split volumes — must match the PVC names and the app's default
             # paths below /app/data (see docker-compose.yml for the mapping).
@@ -77,6 +90,14 @@ spec:
               mountPath: /app/data/db
             - name: captures
               mountPath: /app/data/captures
+            # Live-capture artifacts (v1.14.0) MUST be persistent: capture-ca
+            # holds the CA private key — losing it invalidates every issued
+            # agent certificate (missions break); capture-chunks holds
+            # in-flight mission chunks (losing them loses running missions).
+            - name: captures
+              mountPath: /app/data/capture-chunks
+            - name: capture-ca
+              mountPath: /app/data/capture-ca
           readinessProbe:
             httpGet:
               path: /health
@@ -105,3 +126,6 @@ spec:
         - name: captures
           persistentVolumeClaim:
             claimName: netvisor-captures
+        - name: capture-ca
+          persistentVolumeClaim:
+            claimName: netvisor-capture-ca
