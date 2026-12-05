@@ -93,6 +93,13 @@ Prioritized task list for NetVisor Backend.
 >    AGENTS" section below
 > 10. **P3 — Deployment-infra cleanup backlog** (home k3s cluster —
 >    see the "Deployment infra" section below)
+> 11. **NEW 2026-12-05 (user): design-flaw do przemyślenia — pipeline
+>    sprzęga tag z automatycznym FTP na demo-hosting** ("produkcja").
+>    Do rozważenia: rozdzielenie celów deployu (demo vs klaster vs
+>    release-only), opcjonalny gating deployu, lub świadoma decyzja
+>    o status quo. + WIĄŻĄCA zasada operacyjna: przed każdym tagiem/
+>    pushem dotykającym produkcji/demo orchestrator ZNAKOMI usera
+>    i CZEKA na OK.
 >
 > ~~Item "P2 — Release remainders"~~ — CLOSED 2026-11-14 (pytest in
 > release gates, version via `/api/config`, rollback plan, README refresh
@@ -290,6 +297,47 @@ Prioritized task list for NetVisor Backend.
 
 ### Capture follow-ups (2026-12-05, user-agreed)
 
+- [ ] **P1 — MISSION START/STOP RELIABILITY (user verdict 2026-12-05
+  evening: "ani nie startuje ani nie stopuje — działa chujowo")**.
+  Live symptoms from the minipc session: (a) STOP → task stuck in
+  `stopping` when the agent answers `mission_stop_unknown`
+  (agent restarted mid-mission → mission not in agent memory →
+  audit-only answer, NO status frame → nothing confirms the stop);
+  (b) stuck `stopping`/`running` tasks hold the per-agent concurrency
+  slot → **further missions 409 "concurrency cap 2 reached"**;
+  (c) **orphan sweep does not rescue** — its staleness criteria check
+  the NV↔agent CONNECTION state, which is ALIVE (NV holds the
+  connection for slot-holding tasks), so "connected but mission
+  unknown" is never swept; (d) manual unstick was a direct SQLite
+  update (unstick2.sh pattern). Next-session plan: re-trace the full
+  start/stop path live; fix sweep criteria (mission-known state, not
+  just connection state); decide stop semantics for
+  `mission_stop_unknown` (treat as confirmed-stopped?); consider
+  agent-side: unknown mission → send mission_status(failed) instead of
+  audit-only; then re-test start/stop repeatedly until boring.
+- [ ] **Live findings from the first real agent deployment (minipc, 2026-12-05):**
+  - [ ] **cBPF filter does not match on WiFi** — mission with `ports:[22]`
+    on `wlp1s0` captured ZERO packets while `capture_all` on the same
+    interface streamed fine (bundled_bytes 16 KB in 12 s). Suspected
+    802.11 vs Ethernet header offsets in the kernel cBPF (or the
+    userspace double-check sharing the same assumption). Needs a real
+    diagnosis on wired vs wireless; until fixed the UI/deploy docs
+    should hint that port-filters on wireless interfaces may not match.
+  - [ ] **Manifest has no API path to the registry** — `upsert_agent`
+    does not accept `approved_manifest`; on the live deployment I set it
+    by direct SQLite update (kubectl exec). Add the manifest to the CSR
+    request (operator declares it at provisioning time, Ansible-shaped)
+    or a registry endpoint; the FE already renders/gates on it.
+  - [ ] **First-mission chicken-and-egg** — mission validation requires
+    task interfaces to be "reported by the agent" (capability sheet),
+    but the sheet arrives only with the first hello (first dial happens
+    at mission creation). Either accept manifest-approved interfaces
+    when the sheet is empty, or dial+hello on agent registration.
+  - [ ] **10-secret.yaml template sync** — the deployment now
+    secretKeyRef-references NETVISOR_ENCRYPTION_KEY,
+    NETVISOR_CAPTURE_DEPLOY_TOKEN, NETVISOR_GOOGLE_CLIENT_ID; the secret
+    template keeps the first two commented and the last one absent — a
+    fresh install following the manifests hits CreateContainerConfigError.
 - [ ] **External-CA mode (config switch)** — three parts, per the user:
   (1) a config switch selecting auto-CA (NV signs CSRs immediately,
   current behavior) vs EXTERNAL CA (CSRs land in a PENDING queue — an
