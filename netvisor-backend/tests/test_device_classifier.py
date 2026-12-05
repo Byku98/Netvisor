@@ -1,6 +1,6 @@
 """Tests for the device classifier (OUI lookup + behavior heuristics).
 
-Synthetic tests build _IpBehavior dicts directly (no PCAP fixture needed);
+Synthetic tests build IpBehavior dicts directly (no PCAP fixture needed);
 the end-to-end fixture test is guarded by require_fixture_pcap().
 
 Each test uses a unique IP so the per-IP classification cache never
@@ -9,8 +9,8 @@ leaks results between tests.
 
 from src.services.device_classifier import (
     _OUI_PREFIXES,
+    IpBehavior,
     _classification_cache,
-    _IpBehavior,
     _lookup_oui,
     classify_all,
     classify_device,
@@ -18,9 +18,9 @@ from src.services.device_classifier import (
 from tests.conftest import require_fixture_pcap
 
 
-def _behavior(**kwargs) -> _IpBehavior:
-    """Build an _IpBehavior with the given field overrides."""
-    b = _IpBehavior()
+def _behavior(**kwargs) -> IpBehavior:
+    """Build an IpBehavior with the given field overrides."""
+    b = IpBehavior()
     for name, value in kwargs.items():
         setattr(b, name, value)
     return b

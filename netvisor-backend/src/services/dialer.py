@@ -1,0 +1,1505 @@
+"""Outbound mTLS dialer (Branch 2, live capture) — decision #11.
+
+NV is ALWAYS the dialer: agents are dumb TLS listeners (possibly behind
+NAT/firewall), so every connection originates here. Architecture on
+purpose: a single DialerThread — a daemon threading.Thread owning its own
+asyncio event loop (loop.run_forever()) — hosts all agent connections.
+The dialer deliberately does NOT attach to uvicorn's event loop because
+production serves the API through WSGI/Passenger (no persistent loop to
+attach to) and the test suite uses TestClient; a self-owned thread keeps
+both environments identical.
+
+DB access inside the loop goes through asyncio.to_thread with short-lived
+SessionLocal sessions (SQLite, check_same_thread=False already): every
+helper opens its OWN session and closes it in finally; no session is ever
+shared across threads, and each helper commits where it writes.
+
+The mission API notifies this module after committing
+(notify_mission_created / notify_mission_stop) — a dispatch failure never
+fails an already-committed request. notify_mission_created dispatches an
+agent's pending offers DIRECTLY on its live connection when one exists
+(same build/commit/revert semantics as the fresh-connection dispatch);
+without a live connection it dials, and the fresh connection picks up
+pending offers automatically after hello (_pending_offers) — no queue
+handoff is needed either way.
+
+Reconnect semantics (PROTOCOL.md sections 2/5): one active NV connection
+per agent. On (re)connect NV re-sends ONLY pending offers (task state
+"pending" with a pending mission) and pending stops (tasks in the
+NV-internal "stopping" state). Running missions are NEVER re-offered —
+the agent keeps them alive across NV reconnects (watchdog, decision #12)
+and re-offering a running mission_id is not in the protocol.
+
+Heartbeat (PROTOCOL.md section 2): while a session is up, NV pings at a
+FIXED interval (capture_heartbeat_interval_sec) regardless of inbound
+traffic — the agent refreshes its watchdog only on frames RECEIVED FROM
+NV (agent/conn.go), so silence-triggered pinging would orphan a healthy
+streaming mission. Dead-connection detection is separate from the
+cadence: every ping must be answered by a pong (same seq) within
+PONG_TIMEOUT_SEC.
+
+Backoff: the reconnect backoff resets ONLY after a CLEAN session (hello
+completed, transport closed without a protocol error). An agent error
+frame, malformed JSON, an unknown frame type or a ping left unanswered
+counts as a FAILED session and keeps the backoff growing — otherwise an
+agent that answers every dial with an error frame would be hammered at
+the base rate forever.
+
+Security posture (PROTOCOL.md section 1): TLS 1.3 only, mTLS both ways.
+The agent presents its host cert; NV verifies the chain against OUR
+capture CA and manually compares the peer CN with the expected agent CN
+(check_hostname stays False because agent certs are CN-only, issued from
+our CSR flow without SAN dNSName). NV presents the client certificate
+issued by the same CA (capture_ca.ensure_nv_client_cert). Logs carry CNs,
+mission ids and state transitions only — never keys, tokens or raw
+signature material.
+"""
+
+import asyncio
+import contextlib
+import json
+import ssl
+import threading
+import time
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization
+from cryptography.x509.oid import NameOID
+
+from src.config import settings
+from src.db.engine import SessionLocal
+from src.db.models import (
+    CaptureChunk,
+    CaptureMission,
+    CaptureMissionTask,
+    User,
+)
+from src.logging import get_logger
+from src.services import (
+    agent_registry,
+    capture_audit,
+    capture_ca,
+    capture_lifecycle,
+    chunk_ingest,
+    frame_codec,
+    mission_live,
+    mission_protocol,
+    mission_service,
+)
+
+log = get_logger("dialer")
+
+# Dial/connect timeout for one TLS attempt (asyncio.wait_for).
+CONNECT_TIMEOUT_SEC = 5.0
+# Timeout for the agent's first frame (hello always comes first,
+# PROTOCOL.md section 2); a dial that hangs here is a broken agent.
+HELLO_TIMEOUT_SEC = 10.0
+# Sync-side timeout for run_coroutine_threadsafe().result() in the notify
+# hooks: a route must never block longer than this on a wedged loop.
+NOTIFY_TIMEOUT_SEC = 5.0
+# Reconnect backoff: doubled per consecutive failed attempt, capped, and
+# reset ONLY after a CLEAN session (module docstring) — an error-frame /
+# protocol-error close keeps it growing so a misbehaving agent is never
+# hammered at the base rate forever.
+RECONNECT_BACKOFF_START_SEC = 2.0
+RECONNECT_BACKOFF_MAX_SEC = 30.0
+# Pong deadline (dead-connection detection, separate from the ping
+# cadence): a ping left unanswered for this long ends the session so the
+# reconnect loop takes over. Any other received frame also proves the
+# pipe alive and clears outstanding pings. Comfortably above the ping
+# interval so one slow round trip never kills a healthy connection.
+PONG_TIMEOUT_SEC = 10.0
+# In-memory last-seen is flushed to the DB at most this often per
+# connection (any received frame refreshes the in-memory value).
+LAST_SEEN_FLUSH_SEC = 30.0
+
+# Agent-reported task states accepted on mission_status frames
+# (PROTOCOL.md section 3). Unknown values are ignored with a warning.
+_AGENT_TASK_STATES = (
+    mission_service.STARTING_TASK_STATE,
+    mission_service.RUNNING_TASK_STATE,
+) + mission_service.TERMINAL_TASK_STATES
+
+
+@contextlib.contextmanager
+def _db_session():
+    """Short-lived session for one to_thread DB helper (never shared
+    across threads)."""
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+def _compact_json(message: dict) -> bytes:
+    """Protocol JSON: compact separators, UTF-8."""
+    return json.dumps(message, separators=(",", ":")).encode("utf-8")
+
+
+def _cert_common_name(cert: x509.Certificate) -> str:
+    """The certificate's subject CN ("" when absent), as str."""
+    attrs = cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
+    if not attrs:
+        return ""
+    value = attrs[0].value
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    return str(value)
+
+
+# ── to_thread DB helpers (each opens and closes its own session) ───────
+
+
+def _get_agent_endpoint(cn: str) -> tuple[str, int] | None:
+    """The agent's declared listen endpoint, or None (row gone/missing)."""
+    with _db_session() as db:
+        agent = agent_registry.get_agent(db, cn)
+        if agent is None or not agent.listen_addr or not agent.listen_port:
+            return None
+        return agent.listen_addr, agent.listen_port
+
+
+def _hello_online(cn: str, capabilities: dict | None) -> None:
+    """A valid hello proves liveness: mark_online (+ capability sheet
+    refresh when the hello carries one)."""
+    with _db_session() as db:
+        agent_registry.mark_online(db, cn)
+        if isinstance(capabilities, dict):
+            agent_registry.set_capability_sheet(db, cn, capabilities)
+        db.commit()
+
+
+def _mark_offline(cn: str) -> None:
+    """Best-effort offline bookkeeping (row may be gone)."""
+    with _db_session() as db:
+        agent_registry.mark_offline(db, cn)
+        db.commit()
+
+
+def _refresh_last_seen(cn: str) -> None:
+    with _db_session() as db:
+        agent_registry.refresh_last_seen(db, cn)
+        db.commit()
+
+
+def _agent_has_active_tasks(cn: str) -> bool:
+    """True while the agent holds any task in a slot-holding state
+    (pending/starting/running/stopping) — drives the reconnect decision."""
+    with _db_session() as db:
+        row = (
+            db.query(CaptureMissionTask.id)
+            .filter(
+                CaptureMissionTask.agent_cn == cn,
+                CaptureMissionTask.state.in_(mission_service.SLOT_HOLDING_TASK_STATES),
+            )
+            .first()
+        )
+        return row is not None
+
+
+def _pending_offers(cn: str) -> list[tuple[str, dict]]:
+    """Build + persist dispatch of every pending offer for this agent.
+
+    Pending = task state "pending" AND mission state "pending" (a mission
+    whose tasks were all refused/failed is no longer dispatchable).
+    Each task flips to "starting" with an audit row BEFORE the frame is
+    sent (single commit) — an NV crash between commit and send leaves a
+    "starting" task, which is only ever un-stuck by agent frames, never
+    re-offered (matches the no-re-offer rule for reconnects).
+
+    Returns (mission_id, envelope) pairs IN ORDER; the caller sends them
+    one by one and reverts the tasks whose send failed back to "pending"
+    (_revert_unsent_offers) so a dropped connection can never strand a
+    task in "starting".
+    """
+    with _db_session() as db:
+        rows = (
+            db.query(CaptureMissionTask, CaptureMission, User)
+            .join(CaptureMission, CaptureMissionTask.mission_id == CaptureMission.id)
+            .join(User, CaptureMission.owner_user_id == User.id)
+            .filter(
+                CaptureMissionTask.agent_cn == cn,
+                CaptureMissionTask.state == mission_service.PENDING_TASK_STATE,
+                CaptureMission.state == mission_service.PENDING_TASK_STATE,
+            )
+            .all()
+        )
+        dispatch: list[tuple[str, dict]] = []
+        for task, mission, owner in rows:
+            payload = mission_protocol.build_mission_payload(
+                task.filter_json,
+                mission_id=mission.id,
+                host=task.agent_cn,  # host == agent identity (its cert CN)
+                owner=owner.username,  # NV user from the JWT (PROTOCOL.md §3)
+                reason=mission.reason,
+                interfaces=task.interfaces,
+                duration_sec=mission.requested_duration_sec,
+            )
+            envelope = mission_protocol.build_mission_envelope(payload)
+            task.state = mission_service.STARTING_TASK_STATE
+            capture_audit.record_audit(
+                db,
+                "mission_offered",
+                mission_id=mission.id,
+                agent_cn=cn,
+                detail={"key_id": envelope["key_id"]},
+            )
+            dispatch.append((mission.id, envelope))
+        if dispatch:
+            db.commit()
+        return dispatch
+
+
+def _revert_unsent_offers(cn: str, mission_ids: list[str]) -> None:
+    """Send-failure path of the dispatch: tasks flipped to "starting" by
+    _pending_offers whose offer frame never made it onto the wire go back
+    to "pending", so the reconnect loop re-offers them (an NV-side send
+    error must never strand a task in "starting" — nothing else ever
+    retries a "starting" task and the mission aggregate would stay active
+    forever). Only rows still in "starting" are touched: an agent frame
+    that raced the revert wins (idempotent)."""
+    if not mission_ids:
+        return
+    with _db_session() as db:
+        rows = (
+            db.query(CaptureMissionTask)
+            .filter(
+                CaptureMissionTask.agent_cn == cn,
+                CaptureMissionTask.mission_id.in_(mission_ids),
+                CaptureMissionTask.state == mission_service.STARTING_TASK_STATE,
+            )
+            .all()
+        )
+        reverted = [task.mission_id for task in rows]
+        for task in rows:
+            task.state = mission_service.PENDING_TASK_STATE
+        if rows:
+            db.commit()
+    if reverted:
+        log.warning(
+            "reverted %d unsent offer(s) to pending for agent %s: %s",
+            len(reverted),
+            cn,
+            ", ".join(reverted),
+        )
+
+
+def _pending_stops(cn: str) -> list[str]:
+    """Mission ids of this agent's tasks in the NV-internal "stopping"
+    state (stop-across-reconnect + the notify path when the connection
+    was down). NOT for running missions in general.
+
+    Slice 4: a "stopping" task whose agent can no longer confirm (the
+    agent orphans unknown/orphaned missions with an audit event only —
+    PROTOCOL.md section 3, no status frame) is un-stuck by the orphan
+    sweep (services/capture_lifecycle.run_orphan_sweep) once the agent
+    connection has been down beyond capture_orphan_threshold_sec; the
+    re-send below keeps trying on every live reconnect until then.
+    """
+    with _db_session() as db:
+        rows = (
+            db.query(CaptureMissionTask.mission_id)
+            .filter(
+                CaptureMissionTask.agent_cn == cn,
+                CaptureMissionTask.state == mission_service.STOPPING_TASK_STATE,
+            )
+            .all()
+        )
+        return [row[0] for row in rows]
+
+
+def _find_task(db, cn: str, mission_id) -> CaptureMissionTask | None:
+    """The (agent_cn, mission_id) task row, or None."""
+    if not isinstance(mission_id, str) or not mission_id:
+        return None
+    return (
+        db.query(CaptureMissionTask)
+        .filter(
+            CaptureMissionTask.agent_cn == cn,
+            CaptureMissionTask.mission_id == mission_id,
+        )
+        .first()
+    )
+
+
+# Counters carried by mission_status / mission_complete frames that are
+# persisted on the task (agent_stats) and reconciled on completion
+# (PROTOCOL.md section 3). Non-int / bool values are ignored.
+_COUNTER_KEYS = (
+    "packets",
+    "bytes",
+    "chunks_sent",
+    "chunks_acked",
+    "chunks_buffered",
+    "chunks_dropped",
+)
+
+
+def _frame_has_counters(message: dict) -> bool:
+    """True when the frame carries at least one integer counter."""
+    return any(
+        isinstance(message.get(key), int) and not isinstance(message.get(key), bool)
+        for key in _COUNTER_KEYS
+    )
+
+
+def _record_agent_counters(task: CaptureMissionTask, message: dict) -> None:
+    """Merge the frame's counters into the task's agent_stats (the
+    per-host detail the mission API serves; latest report wins per key)."""
+    stats = dict(task.agent_stats or {})
+    for key in _COUNTER_KEYS:
+        value = message.get(key)
+        if isinstance(value, int) and not isinstance(value, bool):
+            stats[key] = value
+    if message.get("detail"):
+        stats["detail"] = str(message["detail"])
+    task.agent_stats = stats
+
+
+def _reconcile_counters(db, cn: str, mission_id: str, message: dict) -> None:
+    """Reconcile the agent's closing counters against NV's own chunk
+    state (slice 4): chunks_dropped > 0 gets its own audit row with the
+    count; a chunks_sent mismatch vs the chunks NV actually stored is
+    logged + flagged but NEVER blocks anything (the shortfall is audited
+    by the finalizer's detail either way)."""
+    agent_sent = message.get("chunks_sent")
+    agent_dropped = message.get("chunks_dropped")
+    nv_stored = (
+        db.query(CaptureChunk.id)
+        .filter(CaptureChunk.mission_id == mission_id, CaptureChunk.agent_cn == cn)
+        .count()
+    )
+    if isinstance(agent_dropped, int) and not isinstance(agent_dropped, bool):
+        if agent_dropped > 0:
+            capture_audit.record_audit(
+                db,
+                "agent_chunks_dropped",
+                mission_id=mission_id,
+                agent_cn=cn,
+                detail={
+                    "count": agent_dropped,
+                    "chunks_sent": agent_sent if isinstance(agent_sent, int) else None,
+                    "nv_chunks_stored": nv_stored,
+                },
+            )
+            log.warning(
+                "agent %s dropped %d chunk(s) for mission %s",
+                cn,
+                agent_dropped,
+                mission_id,
+            )
+    if isinstance(agent_sent, int) and not isinstance(agent_sent, bool):
+        if agent_sent != nv_stored:
+            log.warning(
+                "counter mismatch for mission %s (agent %s): agent chunks_sent=%d, "
+                "NV stored %d (never blocks; shortfall audited at finalization)",
+                mission_id,
+                cn,
+                agent_sent,
+                nv_stored,
+            )
+
+
+def _finalize_if_terminal(mission: CaptureMission, *, retry: bool = False) -> str | None:
+    """Finalize the mission when ALL its tasks are terminal (slice 4) and
+    return the created session id (None otherwise). NEVER raises: a
+    finalization failure is logged + audited and the mission stays
+    terminal-but-unfinalized for the sweep's retry scan. Runs on the
+    handler's worker thread (asyncio.to_thread) — never on the session
+    loop; the merge/parse cost of one mission is bounded by its size cap."""
+    if mission.state not in mission_service.TERMINAL_TASK_STATES:
+        return None
+    return capture_lifecycle.finalize_terminal_mission(mission.id, retry=retry)
+
+
+def _handle_mission_accept(cn: str, mission_id) -> None:
+    """mission_accept: the agent TOOK the mission — the task moves to
+    "starting" (mission.started_at stamped once, aggregate recomputed, an
+    audit row appended per accept frame). The dispatch already flipped the
+    task to "starting" BEFORE the offer went out (_pending_offers), so the
+    accept is usually a state-idempotent CONFIRMATION; the agent's
+    mission_status frames then promote starting -> running naturally. Only
+    a task still "pending" (its send failed and was reverted to pending,
+    yet the envelope still reached the agent) is flipped here."""
+    with _db_session() as db:
+        task = _find_task(db, cn, mission_id)
+        if task is None:
+            log.warning(
+                "mission_accept for unknown task (agent %s, mission %s)", cn, mission_id
+            )
+            return
+        if task.state not in (
+            mission_service.PENDING_TASK_STATE,
+            mission_service.STARTING_TASK_STATE,
+        ):
+            # Terminal / stopping / already running: the accept cannot
+            # apply (an out-of-order replay is silently idempotent for a
+            # task a status frame already promoted).
+            log.warning(
+                "mission_accept ignored: task (agent %s, mission %s) in state %s",
+                cn,
+                mission_id,
+                task.state,
+            )
+            return
+        accepted_from_pending = task.state == mission_service.PENDING_TASK_STATE
+        task.state = mission_service.STARTING_TASK_STATE
+        mission = task.mission
+        if mission.started_at is None:
+            mission.started_at = datetime.now(UTC)
+        mission_service.settle_mission(mission)
+        capture_audit.record_audit(
+            db, "mission_accepted", mission_id=mission.id, agent_cn=cn
+        )
+        db.commit()
+        if accepted_from_pending:
+            # Only a real state flip changes the aggregate worth
+            # publishing; the usual starting->starting confirmation does
+            # not move anything.
+            mission_live.publish_status(mission.id, mission.state)
+        log.info("mission %s accepted by agent %s", mission.id, cn)
+
+
+def _handle_mission_refuse(cn: str, mission_id, code, detail) -> None:
+    """mission_refuse: task -> "failed" with the agent's refusal code."""
+    with _db_session() as db:
+        task = _find_task(db, cn, mission_id)
+        if task is None:
+            log.warning(
+                "mission_refuse for unknown task (agent %s, mission %s)", cn, mission_id
+            )
+            return
+        if task.state in mission_service.TERMINAL_TASK_STATES:
+            log.warning(
+                "mission_refuse ignored: task (agent %s, mission %s) already %s",
+                cn,
+                mission_id,
+                task.state,
+            )
+            return
+        task.state = "failed"
+        mission = task.mission
+        mission_service.settle_mission(mission)
+        # Slice 4: persist the refusal on the task (served through
+        # MissionTaskOut.detail) and finalize when the refusal made every
+        # task terminal (a failed mission has no capture data — the
+        # finalizer stamps it finished without a session).
+        refuse_stats = {"refuse_code": str(code)}
+        if detail is not None:
+            refuse_stats["refuse_detail"] = str(detail)
+        task.agent_stats = dict(task.agent_stats or {}, **refuse_stats)
+        capture_audit.record_audit(
+            db,
+            "mission_refused",
+            mission_id=mission.id,
+            agent_cn=cn,
+            detail={"code": code, "detail": detail},
+        )
+        db.commit()
+        session_id = _finalize_if_terminal(mission)
+        finalize_detail = f"session {session_id}" if session_id else None
+        mission_live.publish_status(
+            mission.id, mission.state, str(code) or finalize_detail
+        )
+        log.warning(
+            "mission %s refused by agent %s (code=%s)%s",
+            mission.id,
+            cn,
+            code,
+            f" -> {finalize_detail}" if finalize_detail else "",
+        )
+
+
+def _handle_mission_status(cn: str, mission_id, message: dict) -> None:
+    """mission_status: map the agent state onto the task ONLY when it
+    differs (idempotent — no audit spam for repeated progress reports).
+
+    Downgrade guards: forward progress is never undone by a stale or
+    bogus frame — terminal tasks accept nothing, a task with a stop in
+    flight ("stopping") accepts only a terminal confirmation, and
+    "starting" is accepted only while the task is pending/starting (a
+    "starting" status for a task already promoted to "running" is bogus
+    and would downgrade the task and emit a bogus audit transition).
+    """
+    state = message.get("state")
+    detail = message.get("detail")
+    if state not in _AGENT_TASK_STATES:
+        log.warning("agent %s reported unknown mission state %r; ignoring", cn, state)
+        return
+    with _db_session() as db:
+        task = _find_task(db, cn, mission_id)
+        if task is None:
+            log.warning(
+                "mission_status for unknown task (agent %s, mission %s)", cn, mission_id
+            )
+            return
+        if task.state == state:
+            # Idempotent on the state (the agent's post-accept
+            # status(running) is routine — PROTOCOL.md section 3 sends a
+            # status on every transition) but the frame can still carry
+            # ADVANCING counters: harvest them without an audit row.
+            if _frame_has_counters(message):
+                _record_agent_counters(task, message)
+                db.commit()
+            return
+        if task.state in mission_service.TERMINAL_TASK_STATES:
+            log.warning(
+                "mission_status ignored: task (agent %s, mission %s) already "
+                "terminal (%s)",
+                cn,
+                mission_id,
+                task.state,
+            )
+            return
+        if task.state == mission_service.STOPPING_TASK_STATE and state not in (
+            mission_service.TERMINAL_TASK_STATES
+        ):
+            log.warning(
+                "mission_status ignored: stop in flight for task (agent %s, "
+                "mission %s); agent reported %s",
+                cn,
+                mission_id,
+                state,
+            )
+            return
+        if state == mission_service.STARTING_TASK_STATE and task.state not in (
+            mission_service.PENDING_TASK_STATE,
+            mission_service.STARTING_TASK_STATE,
+        ):
+            log.warning(
+                "mission_status ignored: bogus downgrade to starting for task "
+                "(agent %s, mission %s) in state %s",
+                cn,
+                mission_id,
+                task.state,
+            )
+            return
+        previous = task.state
+        _record_agent_counters(task, message)
+        task.state = state
+        mission = task.mission
+        mission_service.settle_mission(mission)
+        capture_audit.record_audit(
+            db,
+            "mission_status",
+            mission_id=mission.id,
+            agent_cn=cn,
+            detail={"state": state, "detail": detail},
+        )
+        db.commit()
+        # Slice 4: a status frame can be the stop CONFIRMATION (§3
+        # graceful stop: the agent reports "stopped" after flushing the
+        # partial chunk) — when that makes every task terminal, finalize
+        # the mission into its standard session before publishing so the
+        # terminal status event carries the session id.
+        session_id = _finalize_if_terminal(mission)
+        finalize_detail = f"session {session_id}" if session_id else None
+        mission_live.publish_status(
+            mission.id, mission.state, detail or finalize_detail
+        )
+        if finalize_detail and detail:
+            mission_live.publish_status(mission.id, mission.state, finalize_detail)
+        log.info(
+            "mission %s task (agent %s): %s -> %s%s",
+            mission.id,
+            cn,
+            previous,
+            state,
+            f" -> {finalize_detail}" if finalize_detail else "",
+        )
+
+
+def _handle_mission_complete(cn: str, mission_id, message: dict) -> None:
+    """mission_complete: the FINAL message of a finished mission —
+    terminal transition per the state machine, closing counters persisted
+    on the task (agent_stats, queryable for the UI), reconciliation
+    against NV's own chunk state, audit row, and — when this was the
+    mission's last terminal task — FINALIZATION into a standard session
+    (slice 4). Idempotent: an already-terminal task ignores a duplicate
+    complete (no second audit row, no second finalize attempt)."""
+    state = message.get("state")
+    if state not in mission_service.TERMINAL_TASK_STATES:
+        log.warning(
+            "agent %s sent mission_complete with non-terminal state %r; ignoring",
+            cn,
+            state,
+        )
+        return
+    with _db_session() as db:
+        task = _find_task(db, cn, mission_id)
+        if task is None:
+            log.warning(
+                "mission_complete for unknown task (agent %s, mission %s)",
+                cn,
+                mission_id,
+            )
+            return
+        if task.state in mission_service.TERMINAL_TASK_STATES:
+            log.warning(
+                "mission_complete ignored: task (agent %s, mission %s) already %s",
+                cn,
+                mission_id,
+                task.state,
+            )
+            return
+        _record_agent_counters(task, message)
+        task.state = state
+        mission = task.mission
+        mission_service.settle_mission(mission)
+        detail: dict = {"state": state}
+        if message.get("detail"):
+            detail["detail"] = str(message["detail"])
+        for key in ("packets", "bytes", "chunks_sent", "chunks_dropped"):
+            value = message.get(key)
+            if isinstance(value, int) and not isinstance(value, bool):
+                detail[key] = value
+        capture_audit.record_audit(
+            db, "mission_complete", mission_id=mission.id, agent_cn=cn, detail=detail
+        )
+        _reconcile_counters(db, cn, mission.id, message)
+        db.commit()
+        # Slice 4: last terminal task -> merge the chunks into a standard
+        # session (blocking work, but this handler already runs on a
+        # to_thread worker; the session id rides along in the published
+        # detail). Failure never breaks the state transition: the sweep's
+        # retry scan picks the mission up.
+        session_id = _finalize_if_terminal(mission)
+        finalize_detail = f"session {session_id}" if session_id else None
+        agent_detail = str(message.get("detail") or "")
+        details = [d for d in (agent_detail, finalize_detail) if d]
+        mission_live.publish_status(
+            mission.id, mission.state, "; ".join(details) or None
+        )
+        log.info(
+            "mission %s complete (agent %s): %s%s",
+            mission.id,
+            cn,
+            state,
+            f" -> {finalize_detail}" if finalize_detail else "",
+        )
+
+
+# ── Connection handler ─────────────────────────────────────────────────
+
+
+class _ConnectionEnded(Exception):
+    """Internal: the connection task must end (agent row gone/endpoint
+    missing) — not an error, just control flow out of _run_once."""
+
+
+class _SessionFailed(Exception):
+    """Internal: the session ended abnormally — an agent error frame, a
+    protocol violation (malformed JSON, non-object JSON, unknown frame
+    type) or a ping left unanswered past PONG_TIMEOUT_SEC. NOT a clean
+    session end: the reconnect backoff must NOT reset (module docstring,
+    PROTOCOL.md section 2)."""
+
+
+class AgentConnection:
+    """One connection lifecycle for a single agent CN.
+
+    run() owns the connection until the agent has no active tasks: dial,
+    verify the peer identity, handle the hello, dispatch pending
+    offers/stops, heartbeat (ping/pong), process agent frames, and
+    reconnect with backoff while active tasks remain.
+    """
+
+    def __init__(self, cn: str):
+        self.cn = cn
+        self._ping_seq = 0
+        # Outstanding pings: seq -> monotonic pong deadline (sent_at +
+        # PONG_TIMEOUT_SEC). Any non-pong frame from the agent clears
+        # them — it proves the pipe alive (dead-connection detection
+        # only has to cover the silent half-open case).
+        self._pings_outstanding: dict[int, float] = {}
+        self._pong_mismatches = 0
+        self._last_seen: datetime | None = None
+        self._chunks_seen = 0
+        self._writer: asyncio.StreamWriter | None = None  # live while connected
+        # True only once the handshake is complete AND the fresh-connection
+        # dispatch has claimed every pending offer — the window in which
+        # direct sends (deliver_offers / deliver_stop) may use the live
+        # connection. A direct send outside this window would either race
+        # the fresh dispatch or emit a frame before the agent's hello has
+        # been answered; anything missed here is re-covered by the next
+        # fresh dispatch (_pending_offers / _pending_stops).
+        self._session_live = False
+        # Serializes offer DISPATCHES on this connection (fresh-connection
+        # dispatch in _run_once and direct sends in send_pending_offers):
+        # two concurrent _pending_offers runs could both see a task still
+        # "pending" and both flip+send it — one claim per task, ever.
+        self._offer_dispatch_lock = asyncio.Lock()
+
+    async def run(self) -> None:
+        backoff = RECONNECT_BACKOFF_START_SEC
+        try:
+            while True:
+                try:
+                    completed_session = await self._run_once()
+                except _ConnectionEnded:
+                    break
+                except asyncio.CancelledError:
+                    raise
+                except _SessionFailed as exc:
+                    # Protocol error / pong timeout: a FAILED session —
+                    # the backoff keeps growing (no reset below).
+                    log.warning(
+                        "session with agent %s failed: %s", self.cn, exc
+                    )
+                    completed_session = False
+                except Exception:
+                    log.exception("connection to agent %s failed", self.cn)
+                    completed_session = False
+                # The connection dropped (gracefully or not): offline
+                # bookkeeping before the reconnect decision.
+                with contextlib.suppress(Exception):
+                    await asyncio.to_thread(_mark_offline, self.cn)
+                if completed_session:
+                    backoff = RECONNECT_BACKOFF_START_SEC
+                if not await asyncio.to_thread(_agent_has_active_tasks, self.cn):
+                    break
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2, RECONNECT_BACKOFF_MAX_SEC)
+        finally:
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(_mark_offline, self.cn)
+
+    async def _run_once(self) -> bool:
+        """One dial + session. Returns True when the session ended CLEANLY
+        (hello handshake completed, transport closed without a protocol
+        error — the reconnect backoff resets); False after a failed
+        handshake. Raises for dial errors (caller backoffs),
+        _SessionFailed on protocol errors / pong timeout (no backoff
+        reset) and _ConnectionEnded to stop the task."""
+        endpoint = await asyncio.to_thread(_get_agent_endpoint, self.cn)
+        if endpoint is None:
+            log.warning(
+                "agent %s has no registry row or listen endpoint; ending connection",
+                self.cn,
+            )
+            raise _ConnectionEnded()
+        host, port = endpoint
+        # StreamReader limit above the max frame size so chunk frames
+        # (slice 3) never trip the internal buffer guard.
+        reader, writer = await asyncio.wait_for(
+            asyncio.open_connection(
+                host,
+                port,
+                ssl=self._tls_context(),
+                limit=frame_codec.MAX_FRAME_BYTES + 1024,
+            ),
+            timeout=CONNECT_TIMEOUT_SEC,
+        )
+        try:
+            self._writer = writer
+            if not await self._verify_peer(writer):
+                return False
+            if not await self._handle_hello(reader, writer):
+                return False
+            # Fresh-connection dispatch: pending offers first, then stops
+            # (never re-offers of running missions — module docstring).
+            # The dispatch holds the per-connection offer lock so a
+            # concurrent direct dispatch (send_pending_offers) can never
+            # claim the same pending task twice.
+            async with self._offer_dispatch_lock:
+                dispatch = await asyncio.to_thread(_pending_offers, self.cn)
+                sent = 0
+                try:
+                    for _mission_id, envelope in dispatch:
+                        await self._send_json(writer, frame_codec.MISSION, envelope)
+                        sent += 1
+                except Exception:
+                    # The connection dropped mid-dispatch: revert every offer
+                    # that was NOT sent back to "pending" so the reconnect
+                    # loop re-offers it — a send failure must never strand a
+                    # task in "starting" (nothing else ever retries it).
+                    unsent = [mission_id for mission_id, _env in dispatch[sent:]]
+                    log.warning(
+                        "offer dispatch to agent %s failed after %d/%d frame(s); "
+                        "reverting unsent offers to pending",
+                        self.cn,
+                        sent,
+                        len(dispatch),
+                    )
+                    with contextlib.suppress(Exception):
+                        await asyncio.to_thread(_revert_unsent_offers, self.cn, unsent)
+                    raise
+            # Direct sends may proceed from here on: the handshake is done
+            # and this dispatch already claimed every pending offer, so a
+            # direct send can no longer race it (see _session_live).
+            self._session_live = True
+            for mission_id in await asyncio.to_thread(_pending_stops, self.cn):
+                await self.send_mission_stop(mission_id)
+            await self._session_loop(reader, writer)
+            return True
+        finally:
+            self._session_live = False
+            self._writer = None
+            writer.close()
+            with contextlib.suppress(Exception):
+                await writer.wait_closed()
+
+    def _tls_context(self) -> ssl.SSLContext:
+        """TLS 1.3 client context: OUR capture CA as the only trust anchor
+        + NV's mission client cert (mTLS both directions).
+
+        check_hostname stays False because agent certs are CN-only
+        certificates issued from our CSR flow (no SAN dNSName to match);
+        the identity check happens explicitly after the handshake by
+        comparing the peer certificate CN with the expected agent CN
+        (_verify_peer). load_cert_chain needs file paths, so we hand it
+        the persisted files — exactly the content ensure_nv_client_cert()
+        returns (it either loaded those files or wrote them).
+        """
+        ca = capture_ca.get_capture_ca()
+        capture_ca.ensure_nv_client_cert()
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_REQUIRED
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+        ctx.load_verify_locations(
+            cadata=ca.cert.public_bytes(serialization.Encoding.PEM).decode("ascii")
+        )
+        ctx.load_cert_chain(
+            str(settings.capture_ca_dir / capture_ca.NV_CLIENT_CERT_FILENAME),
+            str(settings.capture_ca_dir / capture_ca.NV_CLIENT_KEY_FILENAME),
+        )
+        return ctx
+
+    async def _verify_peer(self, writer: asyncio.StreamWriter) -> bool:
+        """Post-handshake identity check: the peer certificate's CN must
+        EQUAL the expected agent CN (the cert chain itself is already
+        verified against our CA during the handshake)."""
+        ssl_object = writer.get_extra_info("ssl_object")
+        peer_der = ssl_object.getpeercert(binary_form=True) if ssl_object else None
+        if not peer_der:
+            log.warning("agent %s presented no peer certificate; closing", self.cn)
+            return False
+        peer_cn = _cert_common_name(x509.load_der_x509_certificate(peer_der))
+        if peer_cn != self.cn:
+            log.warning(
+                "agent %s presented peer CN '%s'; closing (CN mismatch)", self.cn, peer_cn
+            )
+            return False
+        return True
+
+    async def _handle_hello(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> bool:
+        """The agent's first frame MUST be hello with protocol == 1
+        (PROTOCOL.md section 2); anything else gets an error frame (when
+        possible) and a close."""
+        try:
+            frame_type, payload = await asyncio.wait_for(
+                frame_codec.read_frame(reader), timeout=HELLO_TIMEOUT_SEC
+            )
+        except TimeoutError:
+            log.warning("agent %s sent no hello within %ss", self.cn, HELLO_TIMEOUT_SEC)
+            return False
+        except frame_codec.FrameError as exc:
+            log.warning("agent %s sent an invalid first frame: %s", self.cn, exc)
+            await self._send_error(writer, "bad_request", "invalid frame")
+            return False
+        if frame_type != frame_codec.HELLO:
+            log.warning(
+                "agent %s sent frame type 0x%02x instead of hello", self.cn, frame_type
+            )
+            await self._send_error(writer, "bad_request", "expected hello")
+            return False
+        try:
+            message = json.loads(payload.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            log.warning("agent %s sent a malformed hello; closing", self.cn)
+            return False
+        capabilities = message.get("capabilities") if isinstance(message, dict) else None
+        if not isinstance(message, dict) or message.get("protocol") != 1:
+            protocol = message.get("protocol") if isinstance(message, dict) else None
+            log.warning("agent %s hello has unsupported protocol %r", self.cn, protocol)
+            await self._send_error(writer, "protocol_version", "protocol 1 required")
+            return False
+        agent_id = message.get("agent_id")
+        if agent_id != self.cn:
+            # Identity spoofing guard (PROTOCOL.md section 2: the agent
+            # cert CN = host identity): hello.agent_id must equal the
+            # peer cert CN already verified in _verify_peer. Checked
+            # BEFORE the hello is trusted (no mark_online / capability
+            # sheet refresh from a spoofed identity).
+            log.warning(
+                "agent %s hello agent_id %r does not match the peer cert CN; closing",
+                self.cn,
+                agent_id,
+            )
+            await self._send_error(writer, "bad_request", "agent_id mismatch")
+            return False
+        await asyncio.to_thread(
+            _hello_online, self.cn, capabilities if isinstance(capabilities, dict) else None
+        )
+        return True
+
+    async def _session_loop(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        """Main loop: read frames, ping on a FIXED interval cadence, flush
+        the in-memory last-seen to the DB at most every 30 s.
+
+        Ping cadence (PROTOCOL.md section 2: NV MUST ping at least every
+        heartbeat_interval_seconds while missions run): the ping timer is
+        INDEPENDENT of inbound traffic — agent frames do not postpone it
+        (the agent refreshes its watchdog only on frames RECEIVED FROM
+        NV, agent/conn.go, so silence-triggered pinging would orphan a
+        healthy streaming mission).
+
+        Dead-connection detection stays separate from the cadence: every
+        ping must be answered by a pong (same seq) within
+        PONG_TIMEOUT_SEC, and any other received frame proves the pipe
+        alive (it clears outstanding pings). A ping left unanswered past
+        its deadline raises _SessionFailed so the reconnect loop takes
+        over; a transport EOF/reset after a working session returns
+        cleanly (the backoff resets)."""
+        heartbeat = max(1, settings.capture_heartbeat_interval_sec)
+        next_ping = time.monotonic() + heartbeat
+        last_flush = time.monotonic()
+        while True:
+            now = time.monotonic()
+            timeout = max(0.0, next_ping - now)
+            if self._pings_outstanding:
+                pong_deadline = min(self._pings_outstanding.values())
+                timeout = min(timeout, max(0.0, pong_deadline - now))
+            try:
+                frame_type, payload = await asyncio.wait_for(
+                    frame_codec.read_frame(reader), timeout=timeout
+                )
+            except TimeoutError:
+                now = time.monotonic()
+                if self._pings_outstanding and now >= min(
+                    self._pings_outstanding.values()
+                ):
+                    raise _SessionFailed(
+                        f"no pong within {PONG_TIMEOUT_SEC}s (dead connection)"
+                    ) from None
+                # Fixed-interval ping (PROTOCOL.md section 2): sent
+                # regardless of inbound traffic.
+                self._ping_seq += 1
+                self._pings_outstanding[self._ping_seq] = now + PONG_TIMEOUT_SEC
+                await self._send_json(
+                    writer,
+                    frame_codec.PING,
+                    {
+                        "type": "ping",
+                        "seq": self._ping_seq,
+                        "ts": mission_protocol.rfc3339_utc(datetime.now(UTC)),
+                    },
+                )
+                next_ping = time.monotonic() + heartbeat
+                continue
+            except ConnectionError:
+                # Transport EOF/reset after a working session: a CLEAN
+                # session end (the reconnect backoff resets); protocol
+                # errors take the _SessionFailed path instead.
+                return
+            self._last_seen = datetime.now(UTC)
+            if frame_type != frame_codec.PONG:
+                # Any non-pong frame proves the pipe alive: pings that
+                # were in flight count as answered-by-implication.
+                self._pings_outstanding.clear()
+            if time.monotonic() - last_flush >= LAST_SEEN_FLUSH_SEC:
+                last_flush = time.monotonic()
+                await asyncio.to_thread(_refresh_last_seen, self.cn)
+            await self._handle_frame(writer, frame_type, payload)
+
+    async def _handle_frame(
+        self, writer: asyncio.StreamWriter, frame_type: int, payload: bytes
+    ) -> None:
+        """One agent frame. Returns when the connection stays up; raises
+        _SessionFailed when the session must end on a protocol error (the
+        reconnect backoff must NOT reset — module docstring)."""
+        if frame_type == frame_codec.CHUNK:
+            # Slice 3 (milestone A): persist-then-ack (PROTOCOL.md §4,
+            # decision #16). A chunk is NEVER a protocol violation: bad
+            # payloads and unknown missions are logged + audited and left
+            # unacked — the agent retries then parks them (§4), and a
+            # reconnect re-delivers the parked bytes.
+            self._chunks_seen += 1
+            await self._handle_chunk_frame(writer, payload)
+            return
+        try:
+            message = json.loads(payload.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            log.warning(
+                "agent %s sent malformed JSON (frame type 0x%02x); closing",
+                self.cn,
+                frame_type,
+            )
+            raise _SessionFailed(
+                f"malformed JSON in frame type 0x{frame_type:02x}"
+            ) from None
+        if not isinstance(message, dict):
+            log.warning("agent %s sent non-object JSON; closing", self.cn)
+            raise _SessionFailed("non-object JSON payload") from None
+
+        if frame_type == frame_codec.PONG:
+            seq = message.get("seq")
+            if (
+                isinstance(seq, int)
+                and not isinstance(seq, bool)
+                and seq in self._pings_outstanding
+            ):
+                self._pings_outstanding.pop(seq, None)
+            else:
+                # Unsolicited / stale pong (PROTOCOL.md section 2: pong
+                # carries the same seq as its ping): counted and logged,
+                # never silently accepted — but a stale pong alone does
+                # not desync anything (pings re-fire on cadence), so the
+                # connection stays up. A burst of these points at a
+                # broken agent.
+                self._pong_mismatches += 1
+                log.warning(
+                    "agent %s sent pong seq %r with no matching outstanding ping "
+                    "(mismatch #%d)",
+                    self.cn,
+                    seq,
+                    self._pong_mismatches,
+                )
+            return
+        if frame_type == frame_codec.MISSION_ACCEPT:
+            await asyncio.to_thread(
+                _handle_mission_accept, self.cn, message.get("mission_id")
+            )
+            return
+        if frame_type == frame_codec.MISSION_REFUSE:
+            await asyncio.to_thread(
+                _handle_mission_refuse,
+                self.cn,
+                message.get("mission_id"),
+                message.get("code"),
+                message.get("detail"),
+            )
+            return
+        if frame_type == frame_codec.MISSION_STATUS:
+            await asyncio.to_thread(
+                _handle_mission_status,
+                self.cn,
+                message.get("mission_id"),
+                message,
+            )
+            return
+        if frame_type == frame_codec.MISSION_COMPLETE:
+            await asyncio.to_thread(
+                _handle_mission_complete, self.cn, message.get("mission_id"), message
+            )
+            return
+        if frame_type == frame_codec.ERROR:
+            log.error(
+                "agent %s sent error frame: code=%s detail=%s",
+                self.cn,
+                message.get("code"),
+                message.get("detail"),
+            )
+            raise _SessionFailed(
+                f"agent error frame: code={message.get('code')!r} "
+                f"detail={message.get('detail')!r}"
+            ) from None
+
+        # Unknown frame types are fatal (PROTOCOL.md section 1): error
+        # frame best-effort, then close.
+        log.warning(
+            "agent %s sent unknown frame type 0x%02x; closing", self.cn, frame_type
+        )
+        await self._send_error(writer, "bad_request", "unknown frame type")
+        raise _SessionFailed(f"unknown frame type 0x{frame_type:02x}") from None
+
+    async def _handle_chunk_frame(
+        self, writer: asyncio.StreamWriter, payload: bytes
+    ) -> None:
+        """One CHUNK frame (PROTOCOL.md §4): parse, persist durably on a
+        worker thread, THEN ack. The session loop awaits this, so acks go
+        out strictly after their bytes are durable — the agent frees the
+        chunk on ack (decision #16) and an ack-before-durable would lose
+        capture data on the retry boundary.
+
+        No-ack paths keep the connection up (the agent's own recovery):
+        - malformed payload: audit + log (chunk_ingest.record_malformed_chunk);
+        - unknown mission: audit + log inside ingest_chunk (e.g. after an
+          NV DB loss — parked chunks get re-delivered on reconnect);
+        - storage failure (disk/DB): logged, NOT acked — the agent retries
+          the identical bytes later.
+
+        Chunks arriving after a stop was requested are still stored+acked:
+        §3 graceful stop has the agent flush the partial chunk and deliver
+        buffered chunks best-effort AFTER the stop, so mission state is
+        deliberately not checked here — only mission existence is.
+        """
+        try:
+            chunk = chunk_ingest.parse_chunk_payload(payload)
+        except chunk_ingest.ChunkPayloadError as exc:
+            await asyncio.to_thread(
+                chunk_ingest.record_malformed_chunk, self.cn, len(payload), str(exc)
+            )
+            return
+        try:
+            result = await asyncio.to_thread(
+                chunk_ingest.ingest_chunk,
+                self.cn,
+                chunk.mission_id,
+                chunk.seq,
+                chunk.gzip_data,
+            )
+        except Exception:
+            # Never ack unproven durability; the reconnect loop must NOT
+            # treat a storage hiccup as a session failure either, so the
+            # exception is fully absorbed here.
+            log.exception(
+                "chunk ingest failed (agent %s, mission %s, seq %d); not acked",
+                self.cn,
+                chunk.mission_id,
+                chunk.seq,
+            )
+            return
+        if result.outcome == "unknown_mission":
+            # Already audited inside ingest_chunk.
+            return
+        # "stored" and "duplicate" both carry durable bytes: the ack is
+        # idempotent for duplicates (PROTOCOL.md §4 — re-ack MUST be a
+        # no-op), which covers reconnect re-delivery (identical bytes for
+        # a given (mission_id, seq), §4) and lost-ack redelivery.
+        await self._send_json(
+            writer,
+            frame_codec.CHUNK_ACK,
+            {"type": "chunk_ack", "mission_id": chunk.mission_id, "seq": chunk.seq},
+        )
+        # Slice 3 milestone B: the durable bytes now need folding into the
+        # mission's merged live topology (strict seq order per agent,
+        # coalesced on a background worker — never on this session loop,
+        # never blocking the ack above). Scheduled for duplicates too: a
+        # duplicate implies an earlier store whose schedule could have
+        # been lost (e.g. a crash between store and schedule), and the
+        # scan is a cheap no-op when nothing is applicable.
+        mission_live.schedule_apply(chunk.mission_id)
+
+    async def _send_json(
+        self, writer: asyncio.StreamWriter, frame_type: int, message: dict
+    ) -> None:
+        writer.write(frame_codec.encode_frame(frame_type, _compact_json(message)))
+        await writer.drain()
+
+    async def _send_error(
+        self, writer: asyncio.StreamWriter, code: str, detail: str
+    ) -> None:
+        """Best-effort error frame (the peer may already be gone)."""
+        with contextlib.suppress(Exception):
+            await self._send_json(
+                writer,
+                frame_codec.ERROR,
+                {"type": "error", "code": code, "detail": detail},
+            )
+
+    async def send_mission_stop(self, mission_id: str) -> None:
+        """Send one mission_stop on the live connection (no-op when the
+        session is not fully established — the fresh-connection dispatch
+        re-sends "stopping" tasks right after hello, and the reconnect
+        path keeps re-sending them)."""
+        if self._writer is None or not self._session_live:
+            return
+        await self._send_json(
+            self._writer,
+            frame_codec.MISSION_STOP,
+            {"type": "mission_stop", "mission_id": mission_id},
+        )
+
+    async def send_pending_offers(self) -> None:
+        """Dispatch this agent's pending offers DIRECTLY on the live
+        connection — the mirror of the fresh-connection dispatch in
+        _run_once, with the same semantics:
+
+        - _pending_offers builds + commits every envelope first (each task
+          flips to "starting" with its audit row BEFORE the frame is sent);
+        - the envelopes go out in order;
+        - a send failure reverts the tasks whose frame never made it onto
+          the wire back to "pending" (_revert_unsent_offers) so a dying
+          connection can never strand a task in "starting" — the reconnect
+          loop re-offers them.
+
+        Single-writer discipline: like send_mission_stop, this runs on the
+        dialer loop thread (scheduled by DialerThread.deliver_offers) and
+        reads the writer exactly once, so it never races _session_loop's
+        writer bookkeeping. The offer lock serializes the dispatch against
+        the fresh-connection dispatch (one claim per pending task).
+
+        No-op when the session is not fully established (_writer is None
+        or the handshake/dispatch has not completed): the running
+        connection task re-dispatches after its next hello — exactly the
+        mission_stop fallback.
+
+        Interleaving note: on a FRESH connection the wire order is
+        strictly offers-then-stops (_run_once). On a LIVE connection a
+        direct offer may interleave with a direct mission_stop for another
+        mission (both single frames on the same loop thread; each frame is
+        written atomically). That is accepted: the offers-before-stops
+        ordering matters only for a fresh connection where the agent has
+        seen neither mission yet — on an established session every frame
+        is independently actionable by the agent.
+        """
+        async with self._offer_dispatch_lock:
+            writer = self._writer
+            if writer is None or not self._session_live:
+                return
+            dispatch = await asyncio.to_thread(_pending_offers, self.cn)
+            sent = 0
+            try:
+                for _mission_id, envelope in dispatch:
+                    await self._send_json(writer, frame_codec.MISSION, envelope)
+                    sent += 1
+            except Exception:
+                # The connection dropped mid-dispatch: revert every offer
+                # that was NOT sent back to "pending" so the reconnect
+                # loop re-offers it — a send failure must never strand a
+                # task in "starting" (nothing else ever retries it).
+                unsent = [mission_id for mission_id, _env in dispatch[sent:]]
+                log.warning(
+                    "direct offer dispatch to agent %s failed after %d/%d "
+                    "frame(s); reverting unsent offers to pending",
+                    self.cn,
+                    sent,
+                    len(dispatch),
+                )
+                with contextlib.suppress(Exception):
+                    await asyncio.to_thread(_revert_unsent_offers, self.cn, unsent)
+                raise
+
+
+# ── DialerThread (singleton) ───────────────────────────────────────────
+
+
+@dataclass
+class _ConnectionEntry:
+    conn: AgentConnection
+    task: "asyncio.Task"
+
+
+class DialerThread:
+    """The daemon thread owning the asyncio loop and all connections.
+
+    All bookkeeping (_connections) happens on the loop thread only; the
+    sync notify hooks schedule coroutines onto the loop instead of
+    touching it directly.
+    """
+
+    def __init__(self):
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._ready = threading.Event()
+        self._connections: dict[str, _ConnectionEntry] = {}
+        self._thread = threading.Thread(
+            target=self._run, name="netvisor-dialer", daemon=True
+        )
+        self._thread.start()
+        if not self._ready.wait(timeout=10):
+            log.error("dialer thread failed to start its event loop")
+        # Slice 4: the orphan/retention-of-stuck-missions sweep rides on
+        # the dialer's lifecycle (there is nothing to sweep before the
+        # first mission, and tests disable it explicitly via env).
+        if settings.capture_orphan_sweep_enabled:
+            capture_lifecycle.start_orphan_sweeper()
+
+    def _run(self) -> None:
+        self._loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(self._loop)
+        self._ready.set()
+        try:
+            self._loop.run_forever()
+        finally:
+            self._loop.close()
+
+    # -- called from sync route context --
+
+    def ensure_agent_connection(self, cn: str) -> None:
+        """Idempotently schedule the one connection task for cn."""
+        if not self._loop_is_running():
+            log.error("dialer loop not running; cannot connect to agent %s", cn)
+            return
+        asyncio.run_coroutine_threadsafe(self._ensure(cn), self._loop)
+
+    def deliver_stop(self, cn: str, mission_id: str) -> None:
+        """Deliver one mission_stop: directly on the live connection when
+        one exists, else dial a fresh connection (its post-hello dispatch
+        re-sends the stop for tasks in the "stopping" state)."""
+        if not self._loop_is_running():
+            log.error("dialer loop not running; cannot stop mission %s", mission_id)
+            return
+        future = asyncio.run_coroutine_threadsafe(
+            self._deliver_stop(cn, mission_id), self._loop
+        )
+        try:
+            future.result(timeout=NOTIFY_TIMEOUT_SEC)
+        except Exception:
+            log.exception("stop delivery to agent %s failed (mission %s)", cn, mission_id)
+
+    def deliver_offers(self, cn: str) -> None:
+        """Dispatch this agent's pending offers: directly on the live
+        connection when one exists, else dial a fresh connection (its
+        post-hello dispatch sends pending offers automatically)."""
+        if not self._loop_is_running():
+            log.error("dialer loop not running; cannot dispatch offers to agent %s", cn)
+            return
+        future = asyncio.run_coroutine_threadsafe(self._deliver_offers(cn), self._loop)
+        try:
+            future.result(timeout=NOTIFY_TIMEOUT_SEC)
+        except Exception:
+            log.exception("offer dispatch to agent %s failed", cn)
+
+    def shutdown(self) -> None:
+        """Cancel all connection tasks and stop the loop (tests only)."""
+        capture_lifecycle.stop_orphan_sweeper()
+        if self._loop_is_running():
+            try:
+                asyncio.run_coroutine_threadsafe(self._cancel_all(), self._loop).result(
+                    timeout=10
+                )
+            except Exception:
+                log.exception("dialer shutdown: cancelling connections failed")
+            with contextlib.suppress(Exception):
+                self._loop.call_soon_threadsafe(self._loop.stop)
+        if self._thread.is_alive():
+            self._thread.join(timeout=10)
+
+    # -- coroutines: run on the loop thread --
+
+    def _loop_is_running(self) -> bool:
+        return self._loop is not None and self._loop.is_running()
+
+    async def _ensure(self, cn: str) -> None:
+        entry = self._connections.get(cn)
+        if entry is not None and not entry.task.done():
+            return
+        conn = AgentConnection(cn)
+        task = asyncio.create_task(conn.run(), name=f"dialer-conn-{cn}")
+        self._connections[cn] = _ConnectionEntry(conn=conn, task=task)
+        task.add_done_callback(lambda done, cn=cn: self._forget(cn, done))
+
+    def _forget(self, cn: str, done_task: "asyncio.Task") -> None:
+        """Drop the registry entry when ITS task finished (never a newer
+        entry that may have replaced it meanwhile)."""
+        entry = self._connections.get(cn)
+        if entry is not None and entry.task is done_task:
+            self._connections.pop(cn, None)
+
+    async def _deliver_stop(self, cn: str, mission_id: str) -> None:
+        entry = self._connections.get(cn)
+        if entry is not None and not entry.task.done():
+            try:
+                await entry.conn.send_mission_stop(mission_id)
+            except Exception:
+                log.exception(
+                    "direct mission_stop send failed (agent %s, mission %s); "
+                    "the reconnect path will re-send it",
+                    cn,
+                    mission_id,
+                )
+            return
+        await self._ensure(cn)
+
+    async def _deliver_offers(self, cn: str) -> None:
+        entry = self._connections.get(cn)
+        if entry is not None and not entry.task.done():
+            try:
+                await entry.conn.send_pending_offers()
+            except Exception:
+                log.exception(
+                    "direct offer dispatch failed (agent %s); the reconnect "
+                    "path will re-send pending offers",
+                    cn,
+                )
+            return
+        await self._ensure(cn)
+
+    async def _cancel_all(self) -> None:
+        for entry in list(self._connections.values()):
+            entry.task.cancel()
+        await asyncio.gather(
+            *(entry.task for entry in list(self._connections.values())),
+            return_exceptions=True,
+        )
+        self._connections.clear()
+
+
+_DIALER: DialerThread | None = None
+_DIALER_LOCK = threading.Lock()
+
+
+def _get_dialer() -> DialerThread:
+    """The process-wide dialer thread (created lazily on first notify)."""
+    global _DIALER
+    with _DIALER_LOCK:
+        if _DIALER is None:
+            _DIALER = DialerThread()
+        return _DIALER
+
+
+def reset_dialer() -> None:
+    """Stop the dialer thread and drop the singleton (tests)."""
+    global _DIALER
+    with _DIALER_LOCK:
+        instance, _DIALER = _DIALER, None
+    if instance is not None:
+        instance.shutdown()
+
+
+def _mission_dial_targets(mission_id: str) -> list[str]:
+    """Agent CNs of a mission's tasks (unique, order-preserving)."""
+    with _db_session() as db:
+        mission = db.query(CaptureMission).filter_by(id=mission_id).first()
+        if mission is None:
+            return []
+        return list(dict.fromkeys(task.agent_cn for task in mission.tasks))
+
+
+def _mission_stop_targets(mission_id: str) -> list[str]:
+    """Agent CNs of the mission's non-terminal tasks — a stop must reach
+    every host that may still be capturing."""
+    with _db_session() as db:
+        rows = (
+            db.query(CaptureMissionTask.agent_cn)
+            .filter(
+                CaptureMissionTask.mission_id == mission_id,
+                CaptureMissionTask.state.notin_(mission_service.TERMINAL_TASK_STATES),
+            )
+            .all()
+        )
+        return list(dict.fromkeys(row[0] for row in rows))
+
+
+def notify_mission_created(mission_id: str) -> None:
+    """Dispatch the pending offers of this mission's agents (called from
+    the sync route context after commit).
+
+    For each agent CN: direct dispatch on the live connection when one
+    exists (the offer goes out immediately — the frozen user story is
+    mission -> live graph assembling without waiting for a reconnect),
+    otherwise dial a fresh connection whose post-hello dispatch picks the
+    pending offers up. Never raises: a dispatch failure must never fail
+    an already-committed request.
+    """
+    try:
+        dialer = _get_dialer()
+        for cn in _mission_dial_targets(mission_id):
+            dialer.deliver_offers(cn)
+    except Exception:
+        log.exception("mission %s dispatch failed", mission_id)
+
+
+def notify_mission_stop(mission_id: str) -> None:
+    """Deliver mission_stop to every agent holding a non-terminal task of
+    this mission (called from the sync route context after commit).
+
+    For each CN: direct send on the live connection when one exists,
+    otherwise dial a fresh connection — its post-hello dispatch re-sends
+    stops for tasks in the "stopping" state. Never raises.
+    """
+    try:
+        dialer = _get_dialer()
+        for cn in _mission_stop_targets(mission_id):
+            dialer.deliver_stop(cn, mission_id)
+    except Exception:
+        log.exception("mission %s stop dispatch failed", mission_id)

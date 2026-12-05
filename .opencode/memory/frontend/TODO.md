@@ -104,7 +104,7 @@ Prioritized task list for NetVisor Frontend. Work on `fix/`, `ux/`, `feat/` or
 
 ---
 
-## Priority 3 — Live Capture UI (`feat/capture-live-ui`) — PLANNED 2026-12-02, BLOCKED on the backend contract
+## Priority 3 — Live Capture UI (`feat/capture-live-ui`) — PLANNED 2026-12-02, UNBLOCKED 2026-12-05 (backend contract landed — Branch 2 complete + review-gated @ 7f5b778, merge pending user sign-off)
 
 > The FE slice of LIVE CAPTURE AGENTS (the 2026-12-02 specced "MAJOR
 > feature" — design APPROVED AND FROZEN; canonical spec, single source

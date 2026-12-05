@@ -5,6 +5,283 @@ Read this file at the start of every session for context.
 
 ---
 
+## 2026-12-04/05 — BRANCH 2 COMPLETE: mission service ALL 4 slices landed + review-gated, merge-ready @ 7f5b778 (squash-merge pending user sign-off); deployment MCP verified; minipc agreed as agent-test playground
+
+**Done:**
+
+- **OPS — deployment MCP chain verified for the coming cluster work:**
+  supergateway bridge (127.0.0.1:8931) was DOWN (does not survive
+  reboot; P3 startup-task backlog item still open); restarted with the
+  documented command, token from the config backup
+  (`opencode - kopia.jsonc`). `deployment-mcp v2.0.0` verified end-to-end
+  (JSON-RPC probe over the bridge: all 11 tools). NetVisor pod on the
+  minipc k3s: 1/1 Running (v1.13.1), 1 restart = user booting it, logs
+  clean. **USER DECISION: the minipc is the agent-test playground —
+  agent deployed MANUALLY there (build linux binary, scp, on-host key
+  gen + CSR flow by hand); the Ansible role stays a COMMERCIAL
+  deliverable, not used for the test.** Minipc is not always on —
+  cluster "down" is a normal state, not an incident.
+- **Branch 2 `feat/capture-mission-service` — SLICE 2 FINISHED** (wip
+  1607568 + fixes 6bd192e): orchestrator gate on the halted WIP ran
+  FIRST (pytest 404 passed — the kanban thread had claimed 388, NOT
+  verified; ruff clean). Explorer gap analysis vs PROTOCOL.md found
+  3 real bugs + 3 hardening items, ALL FIXED: fixed-interval ping
+  cadence (silence-triggered pings would orphan healthy streaming
+  missions), dispatch send-failure reverts unsent offers to pending,
+  error frames count as FAILED sessions for backoff, pong seq
+  validation, hello agent_id==peer-CN guard, mission_status downgrade
+  guard. → 425 passed.
+- **SLICE 3A (a5fd167): chunk ingest + durable storage + ack-then-delete**
+  (`chunk_ingest.py`, migration c9d0e1f2a3b4): parse §4 layout, fsync +
+  DB row BEFORE ack (agent frees on ack — never ack unproven bytes);
+  idempotent re-ack; conflicting bytes = first capture wins + audit;
+  unknown/malformed = audited, NOT acked, connection stays up.
+  **APPROVED DEVIATION: idempotency anchor = UNIQUE (mission_id,
+  agent_cn, seq)** — multi-host missions share mission_id while each
+  agent counts seq from 0; the naive (mission_id, seq) would have
+  silently dropped every host but the first. → 451 passed.
+- **SLICE 3B (ad7ce95): incremental topology + ONE merged growing graph
+  + SSE** (`mission_live.py`, migration d0e1f2a3b4c5): strict
+  per-(mission, agent) seq-ordered apply (gap stalls, retries fill),
+  applied-marker same-transaction idempotency, fingerprinted
+  topology.json + deterministic re-derivation as recovery, coalesced
+  worker off the dialer loop, `GET /api/capture/missions/{id}/stream`
+  (owner-scoped, snapshot → deltas → status → 15s keepalive → clean
+  terminal close). `device_classifier.py` refactored for incremental
+  folding (accumulate_packet + classify_behaviors; faithful extraction,
+  orchestrator reviewed the full diff — non-mutating MAC-strip is MORE
+  correct than the old in-place clear). → 475 passed.
+- **SLICE 4 (d284eed): finalization + orphan sweep + retention + audit +
+  api-contract** (`capture_lifecycle.py`, migration d4e5f6a7b8c9):
+  finalize_mission assembles chunks in strict (agent_cn, seq) order →
+  existing pcap_merge → pcapstore → STANDARD SessionModel with
+  capture_meta (browsable with ALL existing tooling incl. AI); idempotent
+  guarded claim; zero-data finalizes w/o session; counter reconciliation
+  (dropped audited, mismatches warn-never-block); orphan sweep retires
+  the B4 known issue (capture_orphan_threshold_sec=300); retention
+  startup sweep; audit for every transition; api-contract.md Live
+  capture section. schemas/topology.py UNTOUCHED (no FE types needed).
+  → 490 passed.
+- **PRE-MERGE REVIEW GATE exercised (2nd time):** parallel standards +
+  spec reviewers on diff main...HEAD (32 files +11.6k). Standards:
+  PASS-WITH-NOTES. Spec: PASS-WITH-NOTES — reviewer independently re-ran
+  all 173 capture tests green. **MUST-FIX found and fixed:** missions
+  created while the agent connection was ALREADY LIVE were never
+  dispatched (offer path only on fresh connections; a test had codified
+  the gap as intended — wrong, violates the frozen user story) →
+  AgentConnection.send_pending_offers mirroring fresh-dispatch semantics,
+  gated on _session_live + serialized by _offer_dispatch_lock (fresh
+  dispatch holds the same lock; _session_live flips only after it) —
+  fixes 7f5b778. Also fixed: accept→STARTING vocabulary (agent's real
+  starting→running progression reachable), private-API imports promoted,
+  one shared settle_mission(), state constants everywhere, speculative
+  test-only seams removed. **WAIVED (user sign-off requested): standards
+  #7 — mission_live re-implements build_topology aggregation packet-fold;
+  guarded by e2e parity tests (test_matches_session_topology_engine +
+  real-fixture equality); shared-fold refactor deferred (would touch the
+  live session pipeline).** Final: pytest 488 (−2 removed dead-seam
+  tests) + ruff clean, orchestrator's own runs at EVERY step
+  (404→425→451→475→490→488).
+- **VIZ: docs/viz/diagrams.json updated + re-rendered** (11 SVGs incl.
+  NEW "NV mission pipeline (Branch 2 backend)" flowchart; scope/
+  architecture/e2e diagrams moved mission service → impl). Rendered with
+  system Chrome via MERMAID_EXECUTABLE (chrome-headless-shell + Edge both
+  failed to launch headless — Chrome works; note for next time).
+
+**Gotchas:**
+
+- **MEMORY LIVES ON THE BRANCH:** the 2026-12-04 memory updates
+  (c956a6e, ef2dc12) are on feat/capture-mission-service, NOT main — a
+  session sitting on main sees the OLD TODO (this session's first read
+  showed 1606 lines, then 943 after the parallel docs/viz session
+  switched the main checkout to main). The squash-merge reconciles.
+  Main checkout is CONTESTED while the docs/viz session runs — all
+  branch work happened in the dedicated worktree
+  `C:\Users\Byczki\AppData\Local\Temp\opencode\wt\netvisor-capture-mission-service`.
+- chrome-headless-shell AND Edge fail headless launch on this box;
+  set MERMAID_EXECUTABLE to Chrome
+  (`C:\Program Files\Google\Chrome\Application\chrome.exe`).
+- The old process rule (VISIBLE kanban thread thr_dp3hwb58ua) was
+  inoperative this session (BB_CLI unset) — work ran in-session +
+  standard subagents with orchestrator gate runs as the evidence
+  standard. Worked well; user got progress at every step.
+
+**Next:**
+
+- **USER: sign off the squash-merge** (approves the waiver) → merge to
+  main + archive/feat/capture-mission-service + memory reconciles to main.
+- Branch 3 FE `feat/capture-live-ui` (UNBLOCKED — contract landed):
+  Capture page per the frozen spec + FE TODO.
+- Release (⚠️ CHANGELOG must flag 4 new migrations), cluster deploy
+  (restart supergateway bridge first; verify PVC covers capture-ca +
+  capture-chunks; NETVISOR_CAPTURE_* env), manual agent deploy on the
+  minipc, then the user's end-to-end UI test (incl. second-mission-on-
+  live-agent case — the bug the review caught).
+
+---
+
+## 2026-12-04 — BRANCH 1 SHIPPED: Go capture agent implemented + reviewed + MERGED to main (873bdff); Branch 2 mission-service SLICE 1 landed (dc59d8d + d1f9e6f, pushed); Go-vs-alternatives language decision settled (stdlib-only)
+
+**Done:**
+
+- **Branch 1 — `feat/capture-agent` — COMPLETE + MERGED to main (squash 873bdff,
+  pushed) + archived `archive/feat/capture-agent` (remote branch left in place).**
+  New top-level Go module `netvisor-agent/` (49 files, ~6.5k lines, 6 feat/deploy/docs
+  commits + fix commit ffd4cb0): AF_PACKET capture with structured filters → cBPF +
+  userspace double-check, gzip classic-pcap chunks (5 s / 5 MB rotation), 2 MB rolling
+  buffer with 4-retry ack-then-delete, mTLS TLS 1.3 listener (per-host cert CN =
+  host identity), ed25519 signed-mission verification over canonical JSON, allowlist
+  enforcement (sound by construction), mission-scoped keepalive watchdog (3 missed
+  pings → orphan), panic-file killswitch, passive capability sheet (/sys/class/net +
+  /proc/net), JSONL audit + syslog, concurrent missions (default 2). Hardened systemd
+  unit + reference Ansible role (on-host key gen + CSR flow). Wire contract:
+  `netvisor-agent/docs/PROTOCOL.md` — BRANCH 2 IMPLEMENTS AGAINST IT.
+  **Approved deviations from the spec** (documented in PROTOCOL §7/§8): classic pcap
+  instead of pcapng; STRUCTURED filters ({proto, ports, hosts, capture_all}) instead
+  of free-text BPF — makes allowlist enforcement unrepresentable-to-violate.
+- **LANGUAGE DECISION SETTLED with the user:** user challenged "why Go" (target =
+  conservative admins, checkable/secure/trusted). Outcome: **Go + STDLIB-ONLY
+  (zero third-party deps, `go list -m all` = 1 module)** — trust story = Go stdlib +
+  readable source + built-in `go version -m` SBOM. Static binary: target hosts need
+  NOTHING installed. User also confirmed the per-host cert identity model ("would be
+  good if each agent have individual cert set up during deployment" — already design
+  decision #10). Rust/Python alternatives rejected (see trace above).
+- **MANDATORY PRE-MERGE REVIEW GATE exercised for the first time** (new rule from
+  43c2736): standards review = PASS-WITH-NOTES (commit-type wording, dead code, small
+  dupes); **spec review = FAIL with 3 must-fix** (chunker data race on multi-interface
+  missions; watchdog dying WITH the connection instead of keeping the capture
+  self-stopping after NV loss; PROTOCOL.md traps — mission_complete never sent,
+  reconnect never un-parked buffer, framing prose contradiction) + 5 should-fix.
+  ALL 14 findings fixed in ffd4cb0 (chunker mutex + structural-integrity concurrent
+  test; mission-scoped watchdog + orphan tests; mission_complete wired with final
+  stats; reconnect → ResetAttempts; register-ack-before-send; real size-cap headroom;
+  /proc port-0 noise filtered; ExecReload removed). Orchestrator re-verified ALL
+  gates personally: build/vet/gofmt clean, 11/11 test packages fresh (-count=1),
+  linux amd64+arm64 cross-compile, stdlib-only confirmed.
+- **Go 1.27.4 installed on the dev box** (winget; PATH: full path
+  `C:\Program Files\Go\bin\go.exe` in stale shells). go.mod stays `go 1.21` (minimum).
+- **Git reconciliation of the parallel-session tangle:** the 2026-12-03 docs commits
+  lived only on origin/feat/capture-agent (930f99c + 27bedac) while a parallel session
+  RESTRUCTURED main's memory (6e85064/6ddba36) and REMOVED the project-viz + BB-Tasks
+  sections from AGENTS.md (43c2736 adds the pre-merge review gate). Salvaged ONLY
+  docs/viz/diagrams.json + .gitignore entry to main (24d6f64, docs-only); the stale
+  remote branch force-reset to main tip (docs commits superseded, recoverable in
+  remote reflog). AGENTS.md/memory edits on that branch deliberately DROPPED (would
+  undo the parallel reorg).
+- **Knowledge base updated** (eeac448): tech-stack.md + project-structure.md record
+  the netvisor-agent Go stack + PROTOCOL.md as Branch 2's contract.
+- **Branch 2 — `feat/capture-mission-service` cut from main; SLICE 1 of 4 LANDED
+  (dc59d8d + d1f9e6f, PUSHED; pytest 353 passed [317+36 new] + ruff clean — verified
+  by the orchestrator):**
+  - `NETVISOR_CAPTURE_*` config block exactly per design §Mission service (duration
+    900 s, 100 MiB, retention 0, concurrency 2, chunk 5 s, CA/signing/token paths,
+    `capture_ca_dir` under data/)
+  - `src/services/capture_ca.py`: external CA load (key-verified-against-cert) OR
+    self-signed ECDSA P-256 auto-generated at first use under `data/capture-ca/`;
+    NV ed25519 mission-signing keypair (load-or-generate; pub = base64 raw 32 bytes
+    matching the agent's ParsePublicKey); `canonical_mission_payload()` +
+    `sign_mission_payload()` + `sign_csr()` (825 d, clientAuth EKU)
+  - **CANONICAL-JSON BYTE-VERIFICATION vs go1.27.4** — the Python encoder mirrors Go
+    `encoding/json` exactly (omitempty only on filter ports/hosts/capture_all; nil
+    slice → null vs empty → []; \b\f short escapes; U+2028/2029 escaped; StdEncoding
+    base64) — 8/8 cases byte-identical, Go test literal pinned in
+    tests/test_capture_ca.py. SLICE 2 MUST compose payloads already sorted + always
+    emit `interfaces` (never omit).
+  - DB migration `b8c9d0e1f2a3` (head; down b7c8d9e0f1a2): capture_agents (cn PK,
+    capabilities JSON, status, approved_manifest, listen addr/port), capture_missions
+    (owner_user_id NOT NULL — decisions #14/#21, mandatory reason, 6-state machine,
+    window, bundled_bytes), capture_mission_tasks (filter_json = agent filter shape,
+    interfaces, per-task state), capture_audit (APPEND-ONLY, no FKs by design)
+  - Registry service (upsert/capability-sheet/online-offline/last_seen) + single
+    `record_audit()` funnel + `POST /api/agents/csr` (Bearer capture_deploy_token;
+    403 when unset = disabled by default; 400/422 shapes; token never logged)
+- **User verified on prod (2026-12-04): multi-PCAP upload ✅, rename ✅, 24 h
+  anonymous expiry ✅** — recorded in TODOs.
+- **PROCESS CHANGE (user demand, after the user could not see anything): NO MORE
+  SILENT LONG-RUNNING SUBAGENTS.** Anything longer than a few minutes runs in its
+  own VISIBLE BB thread (kanban) — spawned `thr_dp3hwb58ua` ("Capture mission
+  service", NV board) to own Branch 2 slices 2–4; it verified its guard (waits for
+  the slice-1 commit, found it pushed) and is IDLE awaiting the GO signal. A 60 s
+  heartbeat automation (aut_241720737001HKNAHLwjRhjpnZ) was created for progress
+  pings and DELETED at the user's request later in the session.
+- **bb CLI gotcha discovered:** the PATH `bb.exe` is the GUI wrapper — spawns Electron
+  GPU-cache noise and produces NO stdout (cannot confirm `thread tell` delivery or
+  read `thread status`). The real CLI is `$env:BB_CLI`
+  (`...\bb-app\host-daemon\dist\bb` / `bb.cmd` on PATH); PowerShell piping of its
+  stderr still trips NativeCommandError — use cmd /c redirects. Unresolved: reliable
+  cross-thread status probing from Code Mode (agent_traces cannot route to another
+  thread without a turn id).
+
+**Open / next:**
+- Branch 2 slices 2–4 in thr_dp3hwb58ua: ② mission API + outbound mTLS dialer
+  (NV dials agents, decision #11; NV needs own client cert CN netvisor-mission-service;
+  ping ≤ every 5 s) + signed-mission issuance (compose sorted, interfaces always
+  emitted) → ③ chunk ingest + ack/idempotent re-ack + incremental topology deltas +
+  SSE live stream → ④ session finalization into the existing pipeline (pcapstore) +
+  orphan handling + api-contract.md update. Then pre-merge review gate + Branch 3
+  (`feat/capture-live-ui`: Capture page, missions list, big STOP ALL, live merged
+  graph over SSE).
+- Agent live-Linux verification (real AF_PACKET run) NOT yet done — Windows box has
+  no Linux/WSL/Docker; target: home k3s or a VM, needs the Branch 2 backend first.
+- GA4 Realtime verification (user step) still pending from v1.13.1.
+
+## 2026-12-04 — AFTERNOON ADDENDUM: Branch 2 slice 2 IN PROGRESS (halted by owner) + the VISIBILITY PROTOCOL (spinner rule) + bb CLI gotchas + evidence-based progress checking
+
+**Branch 2 slice 2 state at halt (all UNCOMMITTED in the MAIN checkout, branch
+feat/capture-mission-service @ d02a8e0):**
+- Mission thread thr_dp3hwb58ua (BB kanban, its own worktree env) did slice 2
+  milestone A: `mission_service.py` (create/list/get/stop + limits: mandatory
+  reason, duration #22, per-agent concurrency #20 → 409, filter validated against
+  approved manifest + capability sheet), `mission_protocol.py` (build payload +
+  signed envelope via slice-1 canonicalizer, key_id = pubkey sha256 fingerprint),
+  dialer stub, schemas + owner-scoped REST (POST/GET /api/capture/missions,
+  detail, stop), `tests/test_capture_missions.py` (+35). Thread self-reported
+  pytest 388 passed + ruff clean — ORCHESTRATOR GATE NOT RUN (halted first).
+- Milestone B (outbound mTLS dialer) PARTIAL, writer went silent at 16:08:44:
+  `dialer.py` + `frame_codec.py` + `tests/test_capture_dialer.py` written;
+  `capture_ca.py` + `config.py` + `routes/capture.py` + `schemas/capture.py` edited.
+- Owner ordered full stop ~16:1x; WIP snapshotted as wip commit (see git log).
+  NEXT SESSION: review/finish milestone B IN THE OPEN, run pytest+ruff gates,
+  one feat(capture) commit, push, then slices 3–4 (same open mode), review gate,
+  merge, then Branch 3 FE.
+
+**Process lessons burned into protocol (user demanded visibility twice, rightfully):**
+- **NO SILENT LONG-RUNNING SUBAGENTS** — anything > minutes runs in a VISIBLE
+  BB kanban thread; user watches live.
+- **SPINNER RULE**: a thread must NEVER end its turn with background work running
+  without posting `RUNNING IN BACKGROUND: what · since HH:MM · expected duration ·
+  idle is normal`; on completion it posts files-touched + gate results immediately;
+  its last message always states what it is waiting on and since when.
+- **EVIDENCE OVER NARRATION**: "running in background" claims are worthless without
+  proof — the stall was caught by file mtimes (nothing written 16:08→16:14) and
+  confirmed when the thread's claimed subagent session turned out NOT TO EXIST
+  (session-not-found error ses_dbe91616...). agent_traces showed ZERO tracked
+  subagents. New amendment: a background claim without evidence = treat as stalled;
+  liveness check within 3 minutes of starting any helper, else do the work in the
+  open foreground.
+- Owner chose MIXED mode in the formal dialog (subagents may write; verification
+  runs in visible foreground; per-file board notes per milestone).
+- The mission thread works in the MAIN checkout (its BB worktree
+  thr_dp3hwb58ua-1 is STALE at eeac448 = pre-slice-1) — accepted: main checkout
+  is on the right branch; worktree left for cleanup, thread told to ignore it.
+
+**bb CLI gotchas (cost real time — do not rediscover):**
+- PATH `bb.exe` = Electron GUI wrapper: spawns GPU-cache stderr noise, produces
+  NO stdout — cannot confirm `thread tell` delivery, cannot read thread status.
+- The REAL CLI: `$env:BB_CLI` =
+  `...\bb-app\host-daemon\dist\bb` (extensionless — PowerShell `&` fails with
+  "Cannot run a document"; use the `bb.cmd` shim via `cmd /c "bb ..."`) —
+  `bb thread status <id>` works and `bb thread tell <id> --message-file <path>`
+  returns "Thread ... steered" on success.
+- Message content that looks like flags (e.g. "pytest -q" inside a tell) gets
+  parsed as CLI options → always use `--message-file`.
+- `agent_traces` cannot route to another thread without an active turn id;
+  it DID work with explicit threadId + view turns/turn=N from Code Mode.
+- User-heartbeat automations (every-1-min prompt wakes) work but were deleted at
+  owner request; minimum interval is 1 minute (30 s unsupported).
+
+---
+
 ## 2026-12-02 — LIVE CAPTURE AGENTS (entry 2 of 2 for the date — AFTER the INFRA session below): feature grilled + specced, design FROZEN, spec on main (26ae594), `feat/capture-agent` cut — implementation starts next session
 
 **Done:**

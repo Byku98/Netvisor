@@ -1,0 +1,359 @@
+"""Mission service — create/list/stop for live-capture missions (Branch 2).
+
+Implements the mission record as THE claim (decision #14: no separate
+booking entity — mandatory reason, owner auto-filled from the JWT, never
+typed) with strict per-user ownership (decision #21: users see/control
+only their own missions; other users' missions are indistinguishable from
+missing — no existence leak).
+
+All validations raise HTTPException here so the routes stay thin. Filter
+checks mirror what the agent will refuse at offer time (PROTOCOL.md §8/§9
+— empty filter matches nothing, any-port filters refused, unfiltered
+capture gated by the allowlist manifest): rejecting them up front gives
+the operator a 400 instead of a post-dispatch refusal.
+
+States: mission/task vocabulary mirrors the protocol mission_status
+states — "pending" (created, not yet offered), "starting", "running",
+then terminal "completed" | "stopped" | "orphaned" | "failed". One
+NV-INTERNAL task state exists on top: "stopping" = stop requested but the
+agent has not confirmed yet; the stop survives reconnects (the dialer
+re-sends mission_stop for "stopping" tasks) and the AGENT's final states
+stay per protocol — agent mission_status/complete frames drive the
+terminal transition. The mission state AGGREGATES its tasks
+(compute_mission_state); state flips happen only through agent frames
+(dialer) or this bookkeeping stop, never inside create.
+"""
+
+import ipaddress
+from datetime import UTC, datetime
+
+from fastapi import HTTPException
+from sqlalchemy import func
+from sqlalchemy.orm import Session as DbSession
+from sqlalchemy.orm import joinedload
+
+from src.config import settings
+from src.db.models import CaptureAgent, CaptureMission, CaptureMissionTask, User
+from src.schemas.capture import MissionCreateRequest, MissionFilter
+from src.services import capture_audit
+
+# Task states (PROTOCOL.md §3 vocabulary plus the NV-internal "stopping").
+# A task is "pending" until its offer is dispatched, "starting" while the
+# agent took the mission and boots the capture (dispatch flip and
+# mission_accept both land here), and "running" once the agent's
+# mission_status frame reports the capture live.
+PENDING_TASK_STATE = "pending"
+STARTING_TASK_STATE = "starting"
+RUNNING_TASK_STATE = "running"
+# NV-internal task state: stop requested, agent not yet confirmed.
+STOPPING_TASK_STATE = "stopping"
+# Task states that keep a mission active in the AGGREGATE (compute_mission_state).
+ACTIVE_TASK_STATES = (PENDING_TASK_STATE, STARTING_TASK_STATE, RUNNING_TASK_STATE)
+# Task states that hold a per-agent concurrency slot (decision #20): a
+# stopping mission still occupies its capture slot until the agent confirms.
+SLOT_HOLDING_TASK_STATES = ACTIVE_TASK_STATES + (STOPPING_TASK_STATE,)
+# Terminal task states (PROTOCOL.md §3); "failed" is the NV-side state
+# for refused offers / dial failures.
+TERMINAL_TASK_STATES = ("completed", "stopped", "orphaned", "failed")
+
+# Aggregation priority when terminal states are mixed across a mission's
+# tasks: the worst outcome wins so it is never hidden behind a "completed".
+_TERMINAL_PRIORITY = ("failed", "orphaned", "stopped", "completed")
+
+
+def canonical_filter_json(flt: MissionFilter) -> dict:
+    """filter_json as stored on the task row: sorted ports/hosts.
+
+    Sorting is for canonical reproducibility — the signed mission payload
+    built later (mission_protocol) must byte-match whatever we stored.
+    """
+    return {
+        "proto": flt.proto,
+        "ports": sorted(flt.ports) if flt.ports is not None else None,
+        "hosts": sorted(flt.hosts) if flt.hosts is not None else None,
+        "capture_all": flt.capture_all,
+    }
+
+
+def create_mission(
+    db: DbSession, owner_user: User, body: MissionCreateRequest
+) -> CaptureMission:
+    """Validate + persist a new pending mission with one task per host.
+
+    Commits on success. Raises HTTPException (400 validation, 409
+    concurrency) — nothing is written when validation fails.
+    """
+    reason = body.reason.strip()
+    if not reason:
+        raise HTTPException(status_code=400, detail="reason must not be empty")
+
+    duration = body.duration_sec
+    if duration is None:
+        duration = settings.capture_max_mission_duration_sec
+    elif duration <= 0 or duration > settings.capture_max_mission_duration_sec:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "duration exceeds capture_max_mission_duration_sec="
+                f"{settings.capture_max_mission_duration_sec}"
+            ),
+        )
+
+    seen_cns: list[str] = []
+    for task in body.tasks:
+        if task.agent_cn in seen_cns:
+            raise HTTPException(status_code=400, detail=f"duplicate agent CN={task.agent_cn}")
+        seen_cns.append(task.agent_cn)
+
+    for task in body.tasks:
+        _validate_task(db, task)
+
+    _check_concurrency_cap(db, seen_cns)
+
+    mission = CaptureMission(
+        owner_user_id=owner_user.id,
+        reason=reason,
+        state="pending",
+        requested_duration_sec=duration,
+        # window_start/window_end stay NULL: window_end is computed at
+        # dispatch time (mission_protocol, from the then-current clock) so
+        # a queued mission can never carry a stale window.
+    )
+    db.add(mission)
+    # SessionLocal runs with autoflush=False: flush so mission.id exists
+    # before the task rows and the audit row reference it.
+    db.flush()
+    for task in body.tasks:
+        db.add(
+            CaptureMissionTask(
+                mission_id=mission.id,
+                agent_cn=task.agent_cn,
+                filter_json=canonical_filter_json(task.filter),
+                interfaces=list(task.interfaces) if task.interfaces is not None else None,
+                state="pending",
+            )
+        )
+    capture_audit.record_audit(
+        db,
+        "mission_created",
+        actor_user_id=owner_user.id,
+        mission_id=mission.id,
+        detail={
+            "reason": reason,
+            "duration_sec": duration,
+            "tasks": [
+                {
+                    "agent_cn": task.agent_cn,
+                    "filter": canonical_filter_json(task.filter),
+                    "interfaces": task.interfaces,
+                }
+                for task in body.tasks
+            ],
+        },
+    )
+    db.commit()
+    return mission
+
+
+def list_missions(db: DbSession, owner_user_id: str) -> list[CaptureMission]:
+    """The user's own missions, newest first (decision #21: no admin role,
+    no cross-user visibility)."""
+    return (
+        db.query(CaptureMission)
+        .options(joinedload(CaptureMission.tasks))
+        .filter(CaptureMission.owner_user_id == owner_user_id)
+        .order_by(CaptureMission.created_at.desc())
+        .all()
+    )
+
+
+def get_own_mission(
+    db: DbSession, mission_id: str, owner_user_id: str
+) -> CaptureMission | None:
+    """Fetch one mission owned by the user, or None.
+
+    None covers BOTH a missing id and another user's mission — the route
+    answers 404 either way, so foreign missions are indistinguishable
+    from missing ones (same pattern as the sessions routes).
+    """
+    return (
+        db.query(CaptureMission)
+        .options(joinedload(CaptureMission.tasks))
+        .filter(
+            CaptureMission.id == mission_id,
+            CaptureMission.owner_user_id == owner_user_id,
+        )
+        .first()
+    )
+
+
+def stop_mission(db: DbSession, mission: CaptureMission, owner_user: User) -> CaptureMission:
+    """Record a stop REQUEST: every non-terminal task flips to the
+    NV-internal "stopping" state so the stop SURVIVES RECONNECTS — the
+    dialer re-sends mission_stop for "stopping" tasks after any
+    reconnect, and the agent's mission_status frames drive the terminal
+    transition (the agent's final states stay per protocol:
+    completed|stopped|orphaned|failed). The mission's own state column is
+    NOT flipped here; it keeps aggregating (compute_mission_state)."""
+    if mission.state not in ACTIVE_TASK_STATES:
+        raise HTTPException(status_code=409, detail=f"mission already {mission.state}")
+    for task in mission.tasks:
+        if task.state not in TERMINAL_TASK_STATES:
+            task.state = STOPPING_TASK_STATE
+    capture_audit.record_audit(
+        db,
+        "mission_stop_requested",
+        actor_user_id=owner_user.id,
+        mission_id=mission.id,
+        detail={"hosts": [task.agent_cn for task in mission.tasks]},
+    )
+    db.commit()
+    return mission
+
+
+def compute_mission_state(tasks) -> str:
+    """Aggregate task states into the mission state (pure function).
+
+    Any active task (or a task in the NV-internal "stopping" state — the
+    mission is still live until the agent confirms) keeps the mission
+    active: "pending" only while no task has moved past pending, else
+    "running". All-terminal missions take the worst outcome:
+    failed > orphaned > stopped > completed.
+    """
+    states = [task.state for task in tasks]
+    if any(
+        state in ACTIVE_TASK_STATES or state == STOPPING_TASK_STATE for state in states
+    ):
+        return (
+            "running"
+            if any(
+                state in ("starting", "running") or state == STOPPING_TASK_STATE
+                for state in states
+            )
+            else "pending"
+        )
+    for state in _TERMINAL_PRIORITY:
+        if state in states:
+            return state
+    return "completed"
+
+
+def settle_mission(mission: CaptureMission) -> None:
+    """Recompute the aggregate state + stamp ended_at when every task is
+    terminal — the shared tail of every agent-frame handler (dialer) and
+    the orphan sweep (capture_lifecycle)."""
+    mission.state = compute_mission_state(mission.tasks)
+    if mission.state in TERMINAL_TASK_STATES and mission.ended_at is None:
+        mission.ended_at = datetime.now(UTC)
+
+
+# ── Validation helpers (raise, never write) ────────────────────────────
+
+
+def _validate_task(db: DbSession, task) -> None:
+    """Validate one per-host task against the agent's registry row."""
+    agent = db.query(CaptureAgent).filter(CaptureAgent.cn == task.agent_cn).first()
+    if agent is None:
+        raise HTTPException(status_code=400, detail=f"unknown agent CN={task.agent_cn}")
+    if not agent.listen_addr or not agent.listen_port:
+        # NV is always the dialer (decision #11) — without a listen
+        # endpoint there is nothing to dial.
+        raise HTTPException(
+            status_code=400, detail=f"agent {task.agent_cn} has no listen endpoint"
+        )
+    manifest = agent.approved_manifest
+    if not isinstance(manifest, dict):
+        # Conservative: no manifest means nothing is approved, so nothing
+        # is capturable on this host.
+        raise HTTPException(
+            status_code=400, detail=f"agent {task.agent_cn} has no approved manifest"
+        )
+    _validate_filter(task.filter, manifest, task.agent_cn)
+    _validate_interfaces(agent, task)
+
+
+def _validate_filter(flt: MissionFilter, manifest: dict, agent_cn: str) -> None:
+    """Filter checks mirroring the agent's allowlist refusals."""
+    if not flt.ports and not flt.capture_all:
+        # Agents refuse any-port filters (PROTOCOL.md §9) and an empty
+        # filter matches nothing (§8) — neither is a usable mission.
+        raise HTTPException(
+            status_code=400, detail="filter must constrain ports or set capture_all"
+        )
+    approved_ports = manifest.get("approved_ports") or []
+    for port in flt.ports or []:
+        if not 1 <= port <= 65535:
+            raise HTTPException(status_code=400, detail=f"port {port} out of range 1-65535")
+        if port not in approved_ports:
+            raise HTTPException(
+                status_code=400, detail=f"port {port} not approved for agent {agent_cn}"
+            )
+    if flt.capture_all and not manifest.get("allow_unfiltered_capture"):
+        raise HTTPException(
+            status_code=400,
+            detail=f"unfiltered capture not allowed for agent {agent_cn}",
+        )
+    _validate_hosts(flt.hosts)
+
+
+def _validate_hosts(hosts: list[str] | None) -> None:
+    """hosts: bare IP addresses only (no CIDR in v1), one address family
+    (PROTOCOL.md §8 — the agent's matcher cannot mix families)."""
+    if not hosts:
+        return
+    families: set[int] = set()
+    for host in hosts:
+        try:
+            families.add(ipaddress.ip_address(host).version)
+        except ValueError:
+            raise HTTPException(
+                status_code=400, detail=f"filter host {host} is not a bare IP address"
+            ) from None
+    if len(families) > 1:
+        raise HTTPException(
+            status_code=400, detail="filter hosts must be a single address family"
+        )
+
+
+def _validate_interfaces(agent: CaptureAgent, task) -> None:
+    """Requested interfaces must exist on THIS host's capability sheet —
+    filters are composed only from what the agent itself reported."""
+    if task.interfaces is None:
+        return
+    reported: set[str] = set()
+    capabilities = agent.capabilities
+    if isinstance(capabilities, dict):
+        for iface in capabilities.get("interfaces") or []:
+            if isinstance(iface, dict) and iface.get("name"):
+                reported.add(str(iface["name"]))
+    for name in task.interfaces:
+        if name not in reported:
+            raise HTTPException(
+                status_code=400,
+                detail=f"interface {name} not reported by agent {agent.cn}",
+            )
+
+
+def _check_concurrency_cap(db: DbSession, agent_cns: list[str]) -> None:
+    """Per-agent concurrency cap (decision #20): every new mission adds
+    one active task per host; refuse if that would exceed the cap. A
+    stopping mission still holds its slot (the agent has not confirmed
+    the stop yet — SLOT_HOLDING_TASK_STATES)."""
+    cap = settings.capture_max_concurrent_per_agent
+    active = (
+        db.query(CaptureMissionTask.agent_cn, func.count(CaptureMissionTask.id))
+        .join(CaptureMission, CaptureMissionTask.mission_id == CaptureMission.id)
+        .filter(
+            CaptureMissionTask.agent_cn.in_(agent_cns),
+            CaptureMissionTask.state.in_(SLOT_HOLDING_TASK_STATES),
+        )
+        .group_by(CaptureMissionTask.agent_cn)
+        .all()
+    )
+    counts = {agent_cn: count for agent_cn, count in active}
+    for agent_cn in agent_cns:
+        if counts.get(agent_cn, 0) + 1 > cap:
+            raise HTTPException(
+                status_code=409,
+                detail=f"agent {agent_cn} busy: concurrency cap {cap} reached",
+            )

@@ -108,6 +108,58 @@ class Settings(BaseSettings):
     llm_enabled: bool = True  # kill-switch
     encryption_key: str = ""  # Fernet key — required for personal-key storage
 
+    # Live capture (Branch 2, mission service) — per the frozen design
+    # (.opencode/memory/backend/plans/2026-12-02-live-capture-design.md,
+    # decisions #10, #15, #20, #22). All deployment-configurable via
+    # NETVISOR_CAPTURE_* env vars.
+    capture_max_mission_duration_sec: int = 900  # decision #22: 15 min default
+    capture_max_mission_bytes: int = 100 * 1024 * 1024  # decision #22: 100 MB bundled pcap
+    capture_retention_days: int = 0  # 0 = retain forever (decision #22)
+    capture_max_concurrent_per_agent: int = 2  # decision #20
+    capture_chunk_seconds: int = 5  # chunk cadence override sent to agents (decision #15)
+    # NV -> agent ping cadence (PROTOCOL.md section 2: NV MUST ping at
+    # least every heartbeat_interval_seconds, agent default 5; NV uses 4 s
+    # to stay safely under the agent's 3-missed-pings watchdog trip).
+    capture_heartbeat_interval_sec: int = 4
+    # CA material (decision #10: "CA external via config variable,
+    # auto-generated if absent"). When capture_ca_cert AND capture_ca_key
+    # point at an external CA they are loaded; otherwise a self-signed CA is
+    # generated on first use under capture_ca_dir. capture_signing_key is
+    # the NV ed25519 mission-signing private key (optional external path;
+    # auto-generated under capture_ca_dir when unset). Both path pairs must
+    # be set together (one without the other is a config error).
+    capture_ca_cert: Path | None = None
+    capture_ca_key: Path | None = None
+    capture_signing_key: Path | None = None
+    capture_ca_dir: Path = data_dir / "capture-ca"
+    # Mission chunk store (slice 3 milestone A): raw gzipped classic-pcap
+    # chunk files as delivered by agents, scoped per (mission, agent).
+    # Milestone B merges them into the bundled pcap. Created lazily on
+    # first write — like pcapstore_dir, it stays absent until used.
+    capture_chunks_dir: Path = data_dir / "capture-chunks"
+    # Static deploy token protecting the machine-facing CSR endpoint
+    # (Authorization: Bearer). Unset = CSR endpoint disabled (403 always).
+    # Never served via GET /api/config and never logged.
+    capture_deploy_token: str = ""
+    # SSE live-graph stream (slice 3 milestone B): keepalive comment
+    # cadence so idle proxies do not kill the stream. Deployments behind
+    # aggressive idle-timeout proxies can lower it via env.
+    capture_sse_keepalive_sec: int = 15
+    # Orphan handling (slice 4, PROTOCOL.md §5): a task in
+    # starting/running/stopping whose agent connection is down (or has
+    # sent no frames) for longer than this is marked ORPHANED by the NV
+    # sweep and the mission finalizes from the chunks already delivered.
+    # The agent itself orphans at ~15 s of missed pings and frees its
+    # chunk buffer after orphan_buffer_seconds (agent default 300 s) —
+    # the NV threshold deliberately matches that retention window, so NV
+    # never finalizes while the agent might still re-deliver buffered
+    # chunks on a reconnect.
+    capture_orphan_threshold_sec: int = 300
+    # Master switch for the background orphan/retention sweeper thread
+    # (owned by the dialer thread lifecycle). Tests disable it via env to
+    # drive the sweep deterministically; production leaves it on.
+    capture_orphan_sweep_enabled: bool = True
+
     # Visitor analytics (GA4) — DEMO-ONLY by policy: the Measurement ID is
     # delivered only to the operator's public demo deployment via the CI
     # .env.ga4 fragment (see model_config above); panel env vars do not
