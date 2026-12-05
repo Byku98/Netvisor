@@ -292,6 +292,11 @@ const dict = {
     captureAllHint:
       "Captures all traffic on this host (empty filter). Port and interface picks are ignored.",
     captureAllNotAllowed: "This agent does not allow unfiltered capture",
+    captureSelectionTitle: "Selected",
+    captureClearHostFilters: "Clear this host's filters",
+    captureRemoveElement: "Remove {element} from the selection",
+    captureSelectionIgnoredHint:
+      "Picks are ignored while capture-everything is on.",
     captureSummaryAll: "Will capture: everything",
     captureSummarySelected: "Will capture: {ports} port(s) on {ifaces} interface(s)",
     captureSummaryNothing: "Select ports or enable capture-everything",
@@ -639,6 +644,11 @@ const dict = {
     captureAllHint:
       "Przechwytuje cały ruch na tym hoście (pusty filtr). Wybór portów i interfejsów jest ignorowany.",
     captureAllNotAllowed: "Ten agent nie zezwala na przechwytywanie bez filtrów",
+    captureSelectionTitle: "Wybrane",
+    captureClearHostFilters: "Wyczyść filtry tego hosta",
+    captureRemoveElement: "Usuń {element} z wyboru",
+    captureSelectionIgnoredHint:
+      "Wybór jest ignorowany, gdy włączone jest przechwytywanie wszystkiego.",
     captureSummaryAll: "Zostanie przechwycone: wszystko",
     captureSummarySelected: "Zostanie przechwycone: {ports} port(y) na {ifaces} interfejs(y)",
     captureSummaryNothing: "Wybierz porty lub włącz przechwytywanie wszystkiego",
