@@ -324,6 +324,10 @@ export function CapturePage({
                 stopping={stoppingId === detailMission.id}
                 onStop={stopOne}
                 onOpenSession={onLoadSession}
+                // The live stream saw the mission go terminal: refresh so
+                // the detail + list pick up the final state, session id and
+                // per-host counters.
+                onTerminal={() => void loadMissions()}
                 onBack={() => {
                   setDetailMission(null);
                   setDetailError(null);

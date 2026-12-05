@@ -1,7 +1,7 @@
 /**
- * Mission detail view — mission state + per-host tasks + stop control.
- * Milestone A: the live merged topology graph is a disabled placeholder;
- * milestone B wires the SSE stream + growing graph here.
+ * Mission detail view — mission state + per-host tasks + stop control,
+ * plus the live merged topology graph fed by the mission's SSE stream
+ * (milestone B: MissionLiveView).
  */
 
 import type { MissionOut } from "@/types/capture.types";
@@ -14,8 +14,8 @@ import {
   StateChip,
   TaskRow,
 } from "@/components/capture/capture-status";
+import { MissionLiveView } from "@/components/capture/MissionLiveView";
 import {
-  Activity,
   ArrowLeft,
   ExternalLink,
   Loader2,
@@ -30,6 +30,8 @@ interface MissionDetailProps {
   onStop: (missionId: string) => void;
   /** Open the session the mission finalized into (normal session UI). */
   onOpenSession: (sessionId: string) => void;
+  /** The stream observed a terminal state — refresh the parent's data. */
+  onTerminal?: () => void;
   onBack: () => void;
 }
 
@@ -38,6 +40,7 @@ export function MissionDetail({
   stopping,
   onStop,
   onOpenSession,
+  onTerminal,
   onBack,
 }: MissionDetailProps) {
   const { t } = useI18n();
@@ -134,14 +137,14 @@ export function MissionDetail({
         </div>
       </div>
 
-      {/* Live graph placeholder — milestone B wires the SSE merged graph here */}
-      <div className="flex items-center gap-3 rounded-lg border border-dashed border-zinc-700 bg-zinc-900/50 p-5 opacity-70">
-        <Activity className="h-5 w-5 text-zinc-600 shrink-0" />
-        <div className="min-w-0">
-          <p className="text-sm font-medium text-zinc-400">{t("captureLiveTitle")}</p>
-          <p className="text-xs text-zinc-600 mt-0.5">{t("captureLiveComingSoon")}</p>
-        </div>
-      </div>
+      {/* Live merged topology — SSE stream (milestone B). Keyed by mission
+          id so switching missions starts from a fresh stream state. */}
+      <MissionLiveView
+        key={mission.id}
+        mission={mission}
+        onOpenSession={onOpenSession}
+        onTerminal={onTerminal}
+      />
 
       {/* Per-host tasks */}
       <div className="space-y-2">

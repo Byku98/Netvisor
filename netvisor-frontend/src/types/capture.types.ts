@@ -7,6 +7,8 @@
  * so these interfaces do too.
  */
 
+import type { SessionStats, TopologyResponse } from "@/types/network.types";
+
 /** Structured capture filter protocol literal (backend MissionFilter). */
 export type MissionProto = "tcp" | "udp" | "any";
 
@@ -95,6 +97,72 @@ export interface MissionOut {
   session_id?: string | null;
   tasks: MissionTaskOut[];
 }
+
+// ── Mission live SSE stream (GET /capture/missions/{id}/stream) ─────────
+// Event payload mirrors netvisor-backend/src/api/routes/capture.py (module
+// docstring) + services/mission_live.py — the authoritative event builder.
+
+/** NV-side mission counters delivered with every snapshot/delta event. */
+export interface MissionCounters {
+  /** Chunks received from agents (stored on disk). */
+  chunks_stored: number;
+  /** Chunks folded into the live topology (contiguous seq prefix per agent). */
+  chunks_applied: number;
+  /** Compressed chunk bytes on disk. */
+  chunk_bytes: number;
+  /** UNCOMPRESSED pcap bytes folded in so far (the protocol size-cap metric). */
+  bundled_bytes: number;
+}
+
+/** Mission brief carried by snapshot events (subset of MissionOut). */
+export interface MissionLiveBrief {
+  id: string;
+  state: MissionState;
+  started_at?: string | null;
+  ended_at?: string | null;
+  bundled_bytes: number;
+  /** Standard session id once the mission finalized (null until then). */
+  session_id?: string | null;
+}
+
+/**
+ * `snapshot` event — the CURRENT full state: sent on connect, on the
+ * reconnect recovery path, and as the FINAL event before the server's
+ * clean close once the mission reaches a terminal state.
+ */
+export interface MissionSnapshotEvent {
+  mission: MissionLiveBrief;
+  /** TopologyResponse shape — paint it with the same renderer as a session. */
+  topology: TopologyResponse;
+  counters: MissionCounters;
+}
+
+/**
+ * `delta` event — sent as chunks are applied; carries ONLY the new/updated
+ * elements (the FE merges by element id). stats/counters are full
+ * replacements, not patches.
+ */
+export interface MissionDeltaEvent {
+  /** Agent chunk seq just applied. */
+  seq: number;
+  agent_cn: string;
+  elements: TopologyResponse["elements"];
+  /** Full SessionStats after the merge. */
+  stats: SessionStats;
+  counters: MissionCounters;
+}
+
+/** `status` event — mission state change (running/stopped/orphaned/failed/...). */
+export interface MissionStatusEvent {
+  state: MissionState;
+  detail?: string;
+}
+
+/** One parsed SSE frame of the mission live stream. */
+export type MissionStreamEvent =
+  | { kind: "snapshot"; payload: MissionSnapshotEvent }
+  | { kind: "delta"; payload: MissionDeltaEvent }
+  | { kind: "status"; payload: MissionStatusEvent };
 
 /** One reported interface of the agent capability sheet (PROTOCOL.md §2). */
 export interface AgentInterface {

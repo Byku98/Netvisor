@@ -71,3 +71,13 @@ export async function stopMission(missionId: string): Promise<MissionOut> {
     method: "POST",
   });
 }
+
+/**
+ * SSE stream URL for one mission's live merged topology
+ * (GET /capture/missions/{id}/stream). Same API-base convention as every
+ * other capture call: `/api` in dev (Vite proxy), `/backend/api` in prod.
+ * Auth is the JWT cookie — same-origin EventSource sends it by default.
+ */
+export function missionStreamUrl(missionId: string): string {
+  return `${API_BASE}/capture/missions/${missionId}/stream`;
+}

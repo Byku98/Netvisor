@@ -12,6 +12,7 @@ import {
   TaskRow,
 } from "@/components/capture/capture-status";
 import {
+  Activity,
   ChevronDown,
   ChevronRight,
   ExternalLink,
@@ -130,6 +131,17 @@ export function MissionsList({
                 <StateChip state={mission.state} className="shrink-0" />
               </div>
               <div className="flex items-center gap-2 shrink-0">
+                {/* Running missions have a live merged graph behind the detail view */}
+                {mission.state === "running" && (
+                  <button
+                    type="button"
+                    onClick={() => onOpen(mission.id)}
+                    title={t("captureViewLive")}
+                    className="p-1.5 text-emerald-500 hover:text-emerald-300 transition-colors"
+                  >
+                    <Activity className="h-3.5 w-3.5" />
+                  </button>
+                )}
                 {mission.session_id && (
                   <button
                     type="button"
