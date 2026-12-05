@@ -3,7 +3,7 @@
 import type { CaptureAgentOut } from "@/types/capture.types";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { Cpu, MonitorSmartphone } from "lucide-react";
+import { Cpu, MonitorSmartphone, Trash2 } from "lucide-react";
 
 /** Per-host filter selection state (all click-driven — nothing typed). */
 export interface HostSelection {
@@ -17,6 +17,39 @@ export const EMPTY_HOST_SELECTION: HostSelection = {
   ports: [],
   captureAll: false,
 };
+
+/**
+ * One removable "selected" chip — label + trashcan. The whole chip removes
+ * that single element. Same trashcan language as TopologyFilters: rose on
+ * hover, scale-down press feedback, blue-tinted body like the active
+ * capture-everything toggle (selected = blue family in this card).
+ */
+function SelectedChip({
+  label,
+  onRemove,
+  removeLabel,
+}: {
+  label: string;
+  onRemove: () => void;
+  removeLabel: string;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onRemove}
+      title={removeLabel}
+      aria-label={removeLabel}
+      className={cn(
+        "flex items-center gap-1 px-2 py-1 rounded-md text-xs border transition-all active:scale-[0.95]",
+        "bg-blue-950/40 border-blue-600/60 text-blue-300",
+        "hover:border-rose-700 hover:text-rose-300",
+      )}
+    >
+      <span className="max-w-[10rem] truncate">{label}</span>
+      <Trash2 className="h-3 w-3 shrink-0" />
+    </button>
+  );
+}
 
 interface AgentCardProps {
   agent: CaptureAgentOut;
@@ -91,6 +124,24 @@ export function AgentCard({ agent, selection, onChange }: AgentCardProps) {
     );
   };
 
+  // Removal from the selected-chips summary — works even while
+  // capture-everything is on (pruning ignored picks is safe cleanup).
+  const removeInterface = (name: string) => {
+    onChange({ ...selection, interfaces: selection.interfaces.filter((i) => i !== name) });
+  };
+
+  const removePort = (port: number) => {
+    onChange({ ...selection, ports: selection.ports.filter((p) => p !== port) });
+  };
+
+  // Per-host clear-all (the analogue of TopologyFilters' per-section
+  // trashcans): wipes interface and port picks in one click. captureAll is
+  // intentionally left alone — it has its own toggle, and turning capture
+  // off is a semantic decision, not a cleanup.
+  const clearHostSelection = () => {
+    onChange({ ...selection, interfaces: [], ports: [] });
+  };
+
   const toggleCaptureAll = () => {
     // capture-everything = empty filter: the port/interface picks stop
     // applying (they stay in state but are disabled and ignored).
@@ -98,6 +149,11 @@ export function AgentCard({ agent, selection, onChange }: AgentCardProps) {
   };
 
   const usable = selection.captureAll || selection.ports.length > 0;
+
+  // Anything picked for this host — drives the selected-chips row and the
+  // clear-all trashcan (same conditional-visibility rule as TopologyFilters'
+  // per-section trashcans: shown only when there is something to clear).
+  const hasPicks = selection.interfaces.length > 0 || selection.ports.length > 0;
 
   return (
     <div className="bg-zinc-900 border border-zinc-800 rounded-lg p-4 space-y-3">
@@ -224,6 +280,61 @@ export function AgentCard({ agent, selection, onChange }: AgentCardProps) {
           </div>
         )}
       </div>
+
+      {/* Selected-elements summary — the TopologyFilters interaction language:
+          every pick gets its own chip with a trashcan removing that single
+          element, and the heading carries one clear-all trashcan for the host,
+          shown only when there is anything to clear.
+          While capture-everything is on the picks are ignored — choice made:
+          keep the row VISIBLE but dimmed (same opacity-40 rule as the two
+          sections above) with an explicit hint, instead of hiding it. That
+          mirrors how the click-target sections behave (dimmed, not removed)
+          and keeps the underlying state discoverable; the remove buttons stay
+          enabled because pruning ignored picks is safe cleanup. */}
+      {hasPicks && (
+        <div className={cn("space-y-1.5", selection.captureAll && "opacity-40")}>
+          <div className="flex items-center gap-1.5">
+            <p className="flex-1 text-[11px] font-medium uppercase tracking-wide text-zinc-500">
+              {t("captureSelectionTitle")}
+            </p>
+            <button
+              type="button"
+              onClick={clearHostSelection}
+              title={t("captureClearHostFilters")}
+              aria-label={t("captureClearHostFilters")}
+              className="text-zinc-600 hover:text-rose-400 transition-colors active:scale-90"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {selection.interfaces.map((name) => (
+              <SelectedChip
+                key={`iface:${name}`}
+                label={name}
+                onRemove={() => removeInterface(name)}
+                removeLabel={t("captureRemoveElement").replace("{element}", name)}
+              />
+            ))}
+            {selection.ports.map((port) => {
+              // Same proto grouping label as the click-target chips.
+              const protos = [...portProtos.get(port) ?? []].join("+");
+              const label = `${protos}/${port}`;
+              return (
+                <SelectedChip
+                  key={`port:${port}`}
+                  label={label}
+                  onRemove={() => removePort(port)}
+                  removeLabel={t("captureRemoveElement").replace("{element}", label)}
+                />
+              );
+            })}
+          </div>
+          {selection.captureAll && (
+            <p className="text-[10px] text-zinc-600">{t("captureSelectionIgnoredHint")}</p>
+          )}
+        </div>
+      )}
 
       {/* Per-host outcome summary */}
       <div
