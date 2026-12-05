@@ -1,0 +1,495 @@
+/**
+ * Live Capture page (milestone A): agents + click-path mission composer,
+ * the user's own missions list, stop controls, and the mission detail view
+ * (live graph placeholder — milestone B wires the SSE stream).
+ */
+
+import { useCallback, useEffect, useState } from "react";
+import {
+  createMission,
+  fetchCaptureAgents,
+  fetchMission,
+  fetchMissions,
+  stopMission,
+} from "@/api/capture.api";
+import type {
+  CaptureAgentOut,
+  MissionCreateRequest,
+  MissionOut,
+  MissionTaskIn,
+} from "@/types/capture.types";
+import { AppHeader } from "@/components/auth/AppHeader";
+import {
+  AgentCard,
+  EMPTY_HOST_SELECTION,
+  type HostSelection,
+} from "@/components/capture/AgentCard";
+import { MissionsList } from "@/components/capture/MissionsList";
+import { MissionDetail } from "@/components/capture/MissionDetail";
+import { parseHostsInput } from "@/components/capture/capture-status";
+import { useAuthStore } from "@/stores/auth.store";
+import { useI18n } from "@/i18n";
+import { Loader2, Radio, Square, X } from "lucide-react";
+
+/**
+ * Mission duration cap. The deployment's capture_max_mission_duration_sec
+ * is not exposed via /api/config, so the FE caps at the spec default
+ * (design decision #22: 15 min) — the backend re-validates either way.
+ */
+const MAX_DURATION_SEC = 900;
+/** Dropdown choices (minutes), filtered to the deployment cap. */
+const DURATION_MINUTES = [1, 2, 5, 10, 15, 30].filter((m) => m * 60 <= MAX_DURATION_SEC);
+
+interface CapturePageProps {
+  onHome: () => void;
+  onNewSession: () => void;
+  onAISettings?: () => void;
+  /** Open a finalized mission's session in the normal session UI. */
+  onLoadSession: (sessionId: string) => void;
+}
+
+export function CapturePage({
+  onHome,
+  onNewSession,
+  onAISettings,
+  onLoadSession,
+}: CapturePageProps) {
+  const user = useAuthStore((s) => s.user);
+  const { t } = useI18n();
+
+  // ── Agents (registry) ────────────────────────────────────────
+  const [agents, setAgents] = useState<CaptureAgentOut[]>([]);
+  const [agentsLoading, setAgentsLoading] = useState(true);
+  const [agentsError, setAgentsError] = useState<string | null>(null);
+
+  // ── Missions (own list) ──────────────────────────────────────
+  const [missions, setMissions] = useState<MissionOut[]>([]);
+  const [missionsLoading, setMissionsLoading] = useState(true);
+  const [missionsError, setMissionsError] = useState<string | null>(null);
+
+  // ── Mission composer ─────────────────────────────────────────
+  const [selections, setSelections] = useState<Record<string, HostSelection>>({});
+  const [hostsInput, setHostsInput] = useState("");
+  const [hostsError, setHostsError] = useState<"invalid" | "mixedFamily" | null>(null);
+  const [reason, setReason] = useState("");
+  const [durationSec, setDurationSec] = useState(DURATION_MINUTES[DURATION_MINUTES.length - 1] * 60);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+
+  // ── Detail view (open mission) ───────────────────────────────
+  const [detailMission, setDetailMission] = useState<MissionOut | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+
+  // ── Stop controls ────────────────────────────────────────────
+  const [stoppingId, setStoppingId] = useState<string | null>(null);
+  const [stopAllRunning, setStopAllRunning] = useState(false);
+  const [stopError, setStopError] = useState<string | null>(null);
+
+  const loadAgents = useCallback(() => {
+    setAgentsLoading(true);
+    setAgentsError(null);
+    fetchCaptureAgents()
+      .then(setAgents)
+      .catch((e) => setAgentsError((e as Error).message))
+      .finally(() => setAgentsLoading(false));
+  }, []);
+
+  const loadMissions = useCallback(async (): Promise<MissionOut[]> => {
+    setMissionsLoading(true);
+    setMissionsError(null);
+    try {
+      const fresh = await fetchMissions();
+      setMissions(fresh);
+      // Keep an open detail view in sync with the refreshed data.
+      setDetailMission((prev) =>
+        prev ? fresh.find((m) => m.id === prev.id) ?? prev : null,
+      );
+      return fresh;
+    } catch (e) {
+      setMissionsError((e as Error).message);
+      return [];
+    } finally {
+      setMissionsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!user) return;
+    loadAgents();
+    void loadMissions();
+  }, [user, loadAgents, loadMissions]);
+
+  const setSelection = (cn: string, next: HostSelection) => {
+    setSelections((prev) => ({ ...prev, [cn]: next }));
+  };
+
+  const onHostsInputChange = (value: string) => {
+    setHostsInput(value);
+    const parsed = parseHostsInput(value);
+    setHostsError("error" in parsed ? parsed.error : null);
+  };
+
+  const parsedHosts = parseHostsInput(hostsInput);
+  const hostList = "hosts" in parsedHosts ? parsedHosts.hosts : [];
+
+  /** Per-host tasks composed only from hosts with a usable filter. */
+  const composedTasks: MissionTaskIn[] = agents
+    .map((agent) => ({ agent, selection: selections[agent.cn] }))
+    .filter(
+      ({ selection }) =>
+        selection && (selection.captureAll || selection.ports.length > 0),
+    )
+    .map(({ agent, selection }) => ({
+      agent_cn: agent.cn,
+      // capture-everything ignores the interface/port picks (empty filter).
+      interfaces:
+        !selection.captureAll && selection.interfaces.length > 0
+          ? selection.interfaces
+          : null,
+      filter: {
+        proto: "any" as const,
+        ports: selection.captureAll ? null : selection.ports,
+        hosts: hostList.length > 0 ? hostList : null,
+        capture_all: selection.captureAll,
+      },
+    }));
+
+  const canSubmit =
+    !submitting && reason.trim().length > 0 && hostsError == null && composedTasks.length > 0;
+
+  const handleSubmit = async () => {
+    if (!canSubmit) return;
+    setSubmitting(true);
+    setSubmitError(null);
+    const body: MissionCreateRequest = {
+      reason: reason.trim(),
+      duration_sec: durationSec,
+      tasks: composedTasks,
+    };
+    try {
+      const mission = await createMission(body);
+      setMissions((prev) => [mission, ...prev]);
+      setDetailMission(mission);
+      void loadMissions();
+    } catch (e) {
+      setSubmitError((e as Error).message);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const openDetail = useCallback(
+    async (missionId: string) => {
+      setDetailError(null);
+      setDetailLoading(true);
+      try {
+        const mission = await fetchMission(missionId);
+        setDetailMission(mission);
+      } catch (e) {
+        setDetailError((e as Error).message);
+      } finally {
+        setDetailLoading(false);
+      }
+    },
+    [],
+  );
+
+  const stopOne = async (missionId: string) => {
+    if (!confirm(t("captureStopConfirm"))) return;
+    setStopError(null);
+    setStoppingId(missionId);
+    try {
+      const updated = await stopMission(missionId);
+      setDetailMission((prev) => (prev?.id === missionId ? updated : prev));
+      setMissions((prev) => prev.map((m) => (m.id === missionId ? updated : m)));
+      void loadMissions();
+    } catch (e) {
+      setStopError((e as Error).message);
+      void loadMissions();
+    } finally {
+      setStoppingId(null);
+    }
+  };
+
+  /** Big STOP ALL: request a stop for every non-terminal own mission. */
+  const stopAll = async () => {
+    if (!confirm(t("captureStopAllConfirm"))) return;
+    setStopError(null);
+    setStopAllRunning(true);
+    const targets = missions.filter((m) => m.state === "pending" || m.state === "running");
+    const results = await Promise.allSettled(targets.map((m) => stopMission(m.id)));
+    const failed = results.find((r) => r.status === "rejected");
+    if (failed && failed.status === "rejected") {
+      setStopError((failed.reason as Error).message);
+    }
+    setStopAllRunning(false);
+    void loadMissions();
+  };
+
+  // Sign-in gate — the mission API is owner-scoped JWT auth (401 otherwise).
+  if (!user) {
+    return (
+      <div className="min-h-screen flex flex-col">
+        <AppHeader onHome={onHome} onAISettings={onAISettings} />
+        <main className="flex-1 flex items-center justify-center">
+          <p className="text-zinc-500">{t("capturePleaseSignIn")}</p>
+        </main>
+      </div>
+    );
+  }
+
+  const stoppableCount = missions.filter(
+    (m) => m.state === "pending" || m.state === "running",
+  ).length;
+
+  return (
+    <div className="min-h-screen flex flex-col">
+      <AppHeader
+        onHome={onHome}
+        onNewSession={onNewSession}
+        onAISettings={onAISettings}
+      />
+
+      <main className="flex-1 p-6">
+        <div className="max-w-5xl mx-auto">
+          {/* Page header + big STOP ALL */}
+          <div className="flex items-center justify-between gap-4 mb-2">
+            <div className="flex items-center gap-3">
+              <Radio className="h-6 w-6 text-blue-500" />
+              <h2 className="text-2xl font-bold">{t("captureTitle")}</h2>
+              <span className="text-sm text-zinc-500 ml-2">
+                {t("captureOperator")}: <span className="text-zinc-300">{user.username}</span>
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={stopAll}
+              disabled={stoppableCount === 0 || stopAllRunning}
+              title={
+                stoppableCount === 0 ? t("captureStopAllNone") : t("captureStopAllConfirm")
+              }
+              className={
+                stoppableCount > 0 && !stopAllRunning
+                  ? "flex items-center gap-2 px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white text-sm rounded-lg transition-colors"
+                  : "flex items-center gap-2 px-4 py-2 bg-zinc-800/60 text-zinc-600 text-sm rounded-lg cursor-not-allowed"
+              }
+            >
+              {stopAllRunning ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Square className="h-4 w-4" />
+              )}
+              {stopAllRunning ? t("captureStopping") : t("captureStopAll")}
+            </button>
+          </div>
+          <p className="text-sm text-zinc-500 mb-6">{t("captureSubtitle")}</p>
+
+          {/* Stop error banner */}
+          {stopError && (
+            <div className="mb-4 flex items-center justify-between gap-3 bg-rose-950/90 border border-rose-800 text-rose-300 rounded-lg px-4 py-2 text-sm">
+              <span>{stopError}</span>
+              <button
+                type="button"
+                onClick={() => setStopError(null)}
+                title={t("dismiss")}
+                className="text-rose-400 hover:text-rose-200 transition-colors"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+
+          {/* Detail view replaces the composer while open; a failed fetch
+              shows a dismissible error banner instead. */}
+          {detailError ? (
+            <div className="flex items-center justify-between gap-3 bg-rose-950/90 border border-rose-800 text-rose-300 rounded-lg px-4 py-2 text-sm">
+              <span>{detailError}</span>
+              <button
+                type="button"
+                onClick={() => setDetailError(null)}
+                title={t("dismiss")}
+                className="text-rose-400 hover:text-rose-200 transition-colors"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          ) : detailMission ? (
+            <div className="space-y-6">
+              {detailLoading && (
+                <div className="h-5 w-5 animate-spin rounded-full border-2 border-zinc-400 border-t-transparent" />
+              )}
+              <MissionDetail
+                mission={detailMission}
+                stopping={stoppingId === detailMission.id}
+                onStop={stopOne}
+                onOpenSession={onLoadSession}
+                onBack={() => {
+                  setDetailMission(null);
+                  setDetailError(null);
+                }}
+              />
+            </div>
+          ) : (
+            <>
+              {/* Mission composer */}
+              <section className="bg-zinc-900 border border-zinc-800 rounded-lg p-5 space-y-5">
+                <div>
+                  <h3 className="text-lg font-semibold text-zinc-100">
+                    {t("captureNewMission")}
+                  </h3>
+                  <p className="text-xs text-zinc-500 mt-0.5">{t("captureAgentsHint")}</p>
+                </div>
+
+                {/* Agents */}
+                {agentsLoading ? (
+                  <div className="text-center py-8">
+                    <div className="h-6 w-6 animate-spin rounded-full border-2 border-zinc-400 border-t-transparent mx-auto" />
+                    <p className="text-zinc-500 mt-3">{t("captureLoadingAgents")}</p>
+                  </div>
+                ) : agentsError ? (
+                  <div className="text-center py-8 space-y-2">
+                    <p className="text-red-400">{agentsError}</p>
+                    <p className="text-xs text-zinc-600">{t("captureAgentsErrorHint")}</p>
+                    <button
+                      onClick={loadAgents}
+                      className="px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs rounded-lg transition-colors"
+                    >
+                      {t("retry")}
+                    </button>
+                  </div>
+                ) : agents.length === 0 ? (
+                  <div className="text-center py-8">
+                    <Radio className="h-10 w-10 text-zinc-700 mx-auto mb-3" />
+                    <p className="text-zinc-500">{t("captureNoAgents")}</p>
+                    <p className="text-sm text-zinc-600 mt-1">{t("captureNoAgentsHint")}</p>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {agents.map((agent) => (
+                      <AgentCard
+                        key={agent.cn}
+                        agent={agent}
+                        selection={selections[agent.cn] ?? EMPTY_HOST_SELECTION}
+                        onChange={(next) => setSelection(agent.cn, next)}
+                      />
+                    ))}
+                  </div>
+                )}
+
+                {/* Optional IP constraints (either side — the filter's
+                    `hosts` matches src OR dst, one address family) */}
+                <div>
+                  <label className="block text-xs font-medium text-zinc-400 mb-1">
+                    {t("captureHostsLabel")}
+                  </label>
+                  <input
+                    type="text"
+                    value={hostsInput}
+                    onChange={(e) => onHostsInputChange(e.target.value)}
+                    placeholder={t("captureHostsPlaceholder")}
+                    className="w-full rounded-lg bg-zinc-800 border border-zinc-700 px-3 py-2 text-sm text-zinc-200 placeholder-zinc-600 outline-none focus:border-blue-500"
+                  />
+                  {hostsError ? (
+                    <p className="text-[11px] text-rose-400 mt-1">
+                      {hostsError === "invalid"
+                        ? t("captureIpInvalid")
+                        : t("captureIpMixedFamily")}
+                    </p>
+                  ) : (
+                    <p className="text-[11px] text-zinc-600 mt-1">{t("captureIpHint")}</p>
+                  )}
+                </div>
+
+                {/* Mandatory reason + duration */}
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div className="md:col-span-2">
+                    <label className="block text-xs font-medium text-zinc-400 mb-1">
+                      {t("captureReasonLabel")}
+                    </label>
+                    <textarea
+                      value={reason}
+                      onChange={(e) => setReason(e.target.value)}
+                      placeholder={t("captureReasonPlaceholder")}
+                      rows={2}
+                      className="w-full rounded-lg bg-zinc-800 border border-zinc-700 px-3 py-2 text-sm text-zinc-200 placeholder-zinc-600 outline-none focus:border-blue-500 resize-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-400 mb-1">
+                      {t("captureDurationLabel")}
+                    </label>
+                    <select
+                      value={durationSec}
+                      onChange={(e) => setDurationSec(Number(e.target.value))}
+                      className="w-full rounded-lg bg-zinc-800 border border-zinc-700 px-3 py-2 text-sm text-zinc-200 outline-none focus:border-blue-500"
+                    >
+                      {DURATION_MINUTES.map((m) => (
+                        <option key={m} value={m * 60}>
+                          {t("captureDurationMinutes").replace("{n}", String(m))}
+                        </option>
+                      ))}
+                    </select>
+                    <p className="text-[11px] text-zinc-600 mt-1">
+                      {t("captureDurationMax").replace(
+                        "{n}",
+                        String(MAX_DURATION_SEC / 60),
+                      )}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Submit */}
+                <div className="space-y-2">
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={handleSubmit}
+                      disabled={!canSubmit}
+                      title={
+                        canSubmit ? t("captureStart") : t("captureSelectAgent")
+                      }
+                      className={
+                        canSubmit
+                          ? "flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-sm rounded-lg transition-colors"
+                          : "flex items-center gap-2 px-4 py-2 bg-blue-600/40 text-white/60 text-sm rounded-lg cursor-not-allowed"
+                      }
+                    >
+                      {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
+                      {submitting ? t("captureStarting") : t("captureStart")}
+                    </button>
+                    {composedTasks.length === 0 && agents.length > 0 && !agentsLoading && (
+                      <span className="text-xs text-amber-400">{t("captureSelectAgent")}</span>
+                    )}
+                  </div>
+                  {submitError && (
+                    <div className="bg-rose-950/90 border border-rose-800 text-rose-300 rounded-lg px-4 py-2 text-sm">
+                      {t("captureErrorCreate")}: {submitError}
+                    </div>
+                  )}
+                </div>
+              </section>
+
+              {/* Missions list */}
+              <section className="mt-8">
+                <h3 className="text-lg font-semibold text-zinc-100 mb-3">
+                  {t("captureMissionsTitle")}
+                </h3>
+                <MissionsList
+                  missions={missions}
+                  loading={missionsLoading}
+                  error={missionsError}
+                  stoppingId={stoppingId}
+                  onStop={stopOne}
+                  onOpen={openDetail}
+                  onOpenSession={onLoadSession}
+                  onRetry={() => void loadMissions()}
+                />
+              </section>
+            </>
+          )}
+        </div>
+      </main>
+    </div>
+  );
+}

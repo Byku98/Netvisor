@@ -11,6 +11,7 @@ import { NodeDetails } from "@/components/details/NodeDetails";
 import { EdgeDetails } from "@/components/details/EdgeDetails";
 import { AppHeader } from "@/components/auth/AppHeader";
 import { MySessions } from "@/components/sessions/MySessions";
+import { CapturePage } from "@/components/capture/CapturePage";
 import { SessionRenameInput } from "@/components/sessions/SessionRenameInput";
 import { PacketTable } from "@/components/packets/PacketTable";
 import { PacketDetails } from "@/components/packets/PacketDetails";
@@ -47,6 +48,8 @@ interface GraphViewProps {
   onNewSession: () => void;
   /** Show the full-page AI Settings. */
   onAISettings: () => void;
+  /** Show the Live Capture page. */
+  onCapture: () => void;
   /** Logout — clears auth and returns to the pristine start screen. */
   onLogout: () => void;
   /** Rename the loaded session (display label). Throws on failure so the
@@ -58,7 +61,7 @@ interface GraphViewProps {
  * Full graph visualization view.
  * Shows the network graph, controls, legend, stats, and detail panels.
  */
-function GraphView({ topology, onHome, onMySessions, onNewSession, onAISettings, onLogout, onRenameSession }: GraphViewProps) {
+function GraphView({ topology, onHome, onMySessions, onNewSession, onAISettings, onCapture, onLogout, onRenameSession }: GraphViewProps) {
   const { filteredElements, selectedNode, selectedEdge, availableProtocols } =
     useGraphState(topology);
   const selectedNodeId = useUiStore((s) => s.selectedNodeId);  const selectedEdgeId = useUiStore((s) => s.selectedEdgeId);
@@ -293,6 +296,7 @@ function GraphView({ topology, onHome, onMySessions, onNewSession, onAISettings,
         onMySessions={onMySessions}
         onNewSession={onNewSession}
         onAISettings={onAISettings}
+        onCapture={user ? onCapture : undefined}
         onLogout={onLogout}
         hasSession
       >
@@ -483,6 +487,7 @@ export function App() {
   const setAiPanelOpen = useAiStore((s) => s.setPanelOpen);
   const [showMySessions, setShowMySessions] = useState(false);
   const [showAISettings, setShowAISettings] = useState(false);
+  const [showCapture, setShowCapture] = useState(false);
   const [sessions, setSessions] = useState<SessionListItem[]>([]);
   const [activeTopology, setActiveTopology] = useState<TopologyResponse | null>(null);
 
@@ -513,6 +518,7 @@ export function App() {
     setActiveTopology(null);
     setShowMySessions(false);
     setShowAISettings(false);
+    setShowCapture(false);
     queryClient.removeQueries({ queryKey: ["topology"] });
     if (!user) {
       fetchSessions().then(setSessions).catch(console.error);
@@ -533,11 +539,19 @@ export function App() {
     setActiveTopology(null);
     setShowMySessions(true);
     setShowAISettings(false);
+    setShowCapture(false);
   }, []);
 
   const handleAISettings = useCallback(() => {
     // Keep the current view state — Back returns to wherever the user came from.
     setShowAISettings(true);
+  }, []);
+
+  const handleCapture = useCallback(() => {
+    setActiveTopology(null);
+    setShowMySessions(false);
+    setShowAISettings(false);
+    setShowCapture(true);
   }, []);
 
   const handleBackFromAISettings = useCallback(() => {
@@ -556,6 +570,7 @@ export function App() {
       setActiveTopology(topology);
       setShowMySessions(false);
       setShowAISettings(false);
+      setShowCapture(false);
     } catch (err) {
       console.error("Failed to load session:", err);
     }
@@ -622,6 +637,7 @@ export function App() {
         onMySessions={handleMySessions}
         onNewSession={handleHome}
         onAISettings={handleAISettings}
+        onCapture={handleCapture}
         onLogout={handleLogout}
         onRenameSession={handleRenameActiveSession}
       />
@@ -634,6 +650,17 @@ export function App() {
         onLoadSession={handleLoadSession}
         onNewSession={handleHome}
         onAISettings={handleAISettings}
+        onCapture={handleCapture}
+      />
+    );
+  } else if (showCapture) {
+    // Live Capture view (logged-in users; the page itself guards anonymous)
+    view = (
+      <CapturePage
+        onHome={handleHome}
+        onNewSession={handleHome}
+        onAISettings={handleAISettings}
+        onLoadSession={handleLoadSession}
       />
     );
   } else {
@@ -645,6 +672,7 @@ export function App() {
         onMySessions={user ? handleMySessions : undefined}
         onNewSession={user ? handleHome : undefined}
         onAISettings={handleAISettings}
+        onCapture={user ? handleCapture : undefined}
         onLogout={handleLogout}
       />
 
