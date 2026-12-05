@@ -57,7 +57,9 @@ RestrictNamespaces=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
 SystemCallArchitectures=native
-RestrictAddressFamilies=AF_PACKET AF_UNIX AF_INET AF_INET6
+# AF_NETLINK is required too: Go's net.Interfaces() enumerates interfaces
+# over a read-only NETLINK_ROUTE socket (the passive capability sheet).
+RestrictAddressFamilies=AF_PACKET AF_UNIX AF_INET AF_INET6 AF_NETLINK
 UMask=0077
 
 # --- resource limits ------------------------------------------------------
