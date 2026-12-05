@@ -73,12 +73,17 @@ def encryption_available() -> bool:
     return encryption_issue() is None
 
 
-def encrypt_key(plain: str) -> str:
-    """Encrypt a user API key for storage. Raises ValueError if unavailable."""
+def _require_fernet() -> Fernet:
+    """Ready Fernet instance, or ValueError naming the key problem."""
     f = _try_fernet()
     if f is None:
         raise ValueError(f"NETVISOR_ENCRYPTION_KEY {encryption_issue()}")
-    return f.encrypt(plain.encode()).decode()
+    return f
+
+
+def encrypt_key(plain: str) -> str:
+    """Encrypt a user API key for storage. Raises ValueError if unavailable."""
+    return _require_fernet().encrypt(plain.encode()).decode()
 
 
 def decrypt_key(encrypted: str) -> str | None:
@@ -98,10 +103,7 @@ def encrypt_bytes(data: bytes) -> bytes:
 
     Raises ValueError when no usable KEK is resolvable.
     """
-    f = _try_fernet()
-    if f is None:
-        raise ValueError(f"NETVISOR_ENCRYPTION_KEY {encryption_issue()}")
-    return f.encrypt(data)
+    return _require_fernet().encrypt(data)
 
 
 def decrypt_bytes(token: bytes) -> bytes:
@@ -110,10 +112,7 @@ def decrypt_bytes(token: bytes) -> bytes:
     Raises InvalidToken on a wrong/rotated KEK (callers decide whether a
     plaintext fallback applies) and ValueError when no KEK is resolvable.
     """
-    f = _try_fernet()
-    if f is None:
-        raise ValueError(f"NETVISOR_ENCRYPTION_KEY {encryption_issue()}")
-    return f.decrypt(token)
+    return _require_fernet().decrypt(token)
 
 
 def mask_key(plain: str) -> str:

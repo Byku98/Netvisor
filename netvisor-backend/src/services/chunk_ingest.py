@@ -161,7 +161,9 @@ _RACE_RECHECK_ATTEMPTS = 5
 _RACE_RECHECK_DELAY_S = 0.02
 
 
-def _stored_row_after_race(db, mission_id: str, agent_cn: str, seq: int):
+def _stored_row_after_race(
+    db, mission_id: str, agent_cn: str, seq: int
+) -> CaptureChunk | None:
     """Re-query for the winner's row after losing a concurrent race.
 
     Returns the committed CaptureChunk for (mission_id, agent_cn, seq),
@@ -260,6 +262,56 @@ class IngestResult:
     outcome: str  # "stored" | "duplicate" | "unknown_mission"
     size_bytes: int
     sha256: str
+
+
+def _resolve_duplicate(
+    db,
+    mission_id: str,
+    agent_cn: str,
+    seq: int,
+    sha256: str,
+    size_bytes: int,
+) -> IngestResult | None:
+    """Resolve a lost same-(mission, agent, seq) race as a duplicate.
+
+    Shared by both race paths (the Windows PermissionError at os.replace
+    and the cross-platform IntegrityError at commit): re-queries for the
+    winner's committed row; None means the bounded re-check window ran
+    out with no winner — the caller re-raises its original storage error
+    (no ack without proven durability). Otherwise the conflict flag is
+    computed from the sha comparison — an IntegrityError can carry
+    DIFFERENT bytes for the same key just like the file race can; the
+    FIRST stored capture wins either way (PROTOCOL.md §4) — audited as
+    chunk_duplicate with that true flag, committed, stats bumped, and
+    the duplicate IngestResult returned for the caller's re-ack.
+    Conflicting bytes log.error for parity with the pre-persist
+    duplicate path.
+    """
+    winner = _stored_row_after_race(db, mission_id, agent_cn, seq)
+    if winner is None:
+        return None
+    conflict = winner.sha256 != sha256
+    if conflict:
+        log.error(
+            "chunk conflict: (mission %s, agent %s, seq %d) already stored "
+            "with sha256 %s; redelivery carries %s (PROTOCOL.md §4 requires "
+            "identical bytes); keeping the stored capture",
+            mission_id,
+            agent_cn,
+            seq,
+            winner.sha256,
+            sha256,
+        )
+    capture_audit.record_audit(
+        db,
+        "chunk_duplicate",
+        mission_id=mission_id,
+        agent_cn=agent_cn,
+        detail={"seq": seq, "sha256": sha256, "conflict": conflict},
+    )
+    db.commit()
+    _bump(mission_id, received=1, duplicates=1)
+    return IngestResult("duplicate", size_bytes, sha256)
 
 
 def ingest_chunk(agent_cn: str, mission_id: str, seq: int, gzip_data: bytes) -> IngestResult:
@@ -361,27 +413,17 @@ def ingest_chunk(agent_cn: str, mission_id: str, seq: int, gzip_data: bytes) -> 
             # — a blind retry could overwrite the winner's file with
             # conflicting bytes.
             db.rollback()  # drop the read snapshot; the re-query must see the winner
-            winner = _stored_row_after_race(db, mission_id, agent_cn, seq)
-            if winner is not None:
-                conflict = winner.sha256 != sha256
-                capture_audit.record_audit(
-                    db,
-                    "chunk_duplicate",
-                    mission_id=mission_id,
-                    agent_cn=agent_cn,
-                    detail={"seq": seq, "sha256": sha256, "conflict": conflict},
-                )
-                db.commit()
-                _bump(mission_id, received=1, duplicates=1)
-                log.debug(
-                    "lost the file race for seq %d (mission %s, agent %s); "
-                    "winner's row committed, resolved as duplicate",
-                    seq,
-                    mission_id,
-                    agent_cn,
-                )
-                return IngestResult("duplicate", size_bytes, sha256)
-            raise
+            result = _resolve_duplicate(db, mission_id, agent_cn, seq, sha256, size_bytes)
+            if result is None:
+                raise
+            log.debug(
+                "lost the file race for seq %d (mission %s, agent %s); "
+                "winner's row committed, resolved as duplicate",
+                seq,
+                mission_id,
+                agent_cn,
+            )
+            return result
         db.add(
             CaptureChunk(
                 mission_id=mission_id,
@@ -397,23 +439,16 @@ def ingest_chunk(agent_cn: str, mission_id: str, seq: int, gzip_data: bytes) -> 
             # Concurrent delivery of the same (mission, agent, seq): the
             # unique constraint is the idempotency anchor — one row won.
             # Never delete the file here: the winning row (possibly the
-            # other thread's) points at it. Confirm the anchor actually
-            # fired by re-querying: if no row exists for this key, the
-            # IntegrityError is a genuine DB failure and must propagate
-            # (no ack without proven durability).
+            # other thread's) points at it. _resolve_duplicate confirms
+            # the anchor actually fired by re-querying and returns None
+            # when no row exists for this key — then the IntegrityError
+            # is a genuine DB failure and must propagate (no ack without
+            # proven durability).
             db.rollback()
-            if _stored_row_after_race(db, mission_id, agent_cn, seq) is None:
+            result = _resolve_duplicate(db, mission_id, agent_cn, seq, sha256, size_bytes)
+            if result is None:
                 raise
-            capture_audit.record_audit(
-                db,
-                "chunk_duplicate",
-                mission_id=mission_id,
-                agent_cn=agent_cn,
-                detail={"seq": seq, "sha256": sha256, "conflict": False},
-            )
-            db.commit()
-            _bump(mission_id, received=1, duplicates=1)
-            return IngestResult("duplicate", size_bytes, sha256)
+            return result
         _bump(mission_id, received=1, acked=1, stored_bytes=size_bytes)
         log.debug(
             "stored chunk seq %d for mission %s (agent %s, %d bytes)",
