@@ -11,6 +11,9 @@ Two audiences share this router:
   cookie auth, strict per-user ownership (decision #21). The dialer is
   notified fire-and-forget after commit — a dispatch failure never fails
   the request (reconnects/retries are the dialer's own concern).
+- Agent list (GET /capture/agents): same JWT audience, serving the
+  registered agents (capability sheet + approved manifest + connection
+  state) to the FE capture page.
 
 SSE live stream — GET /capture/missions/{mission_id}/stream (slice 3
 milestone B; event payloads as consumed by the frontend, one merged
@@ -58,11 +61,12 @@ from sqlalchemy.orm import Session as DbSession
 from src.auth.dependencies import require_auth
 from src.config import settings
 from src.db.engine import get_db
-from src.db.models import CaptureMission, User
+from src.db.models import CaptureAgent, CaptureMission, User
 from src.logging import get_logger
 from src.schemas.capture import (
     AgentCsrRequest,
     AgentCsrResponse,
+    CaptureAgentOut,
     MissionCreateRequest,
     MissionOut,
 )
@@ -184,6 +188,46 @@ def submit_agent_csr(
     return AgentCsrResponse(
         cert_pem=cert.public_bytes(serialization.Encoding.PEM).decode("ascii")
     )
+
+
+# ── Agent list (owner-scoped, JWT cookie) ──────────────────────────────
+
+
+def agent_to_dict(agent: CaptureAgent) -> dict:
+    """CaptureAgentOut-shaped dict built explicitly (allowlist-style, like
+    mission_to_dict — the registry row holds no secrets today, but the
+    serialization must never grow one by accident)."""
+    return {
+        "cn": agent.cn,
+        "display_hostname": agent.display_hostname,
+        "status": agent.status,
+        "last_seen_at": agent.last_seen_at,
+        "listen_addr": agent.listen_addr,
+        "listen_port": agent.listen_port,
+        "capabilities": agent.capabilities,
+        "approved_manifest": agent.approved_manifest,
+    }
+
+
+@router.get("/capture/agents", response_model=list[CaptureAgentOut])
+def list_capture_agents(
+    db: DbSession = Depends(get_db),
+    current_user: User = Depends(require_auth),
+) -> list[dict]:
+    """List every registered capture agent for the FE capture page.
+
+    ``status`` IS the online/offline source of truth: the dialer's
+    connection handler marks agents online/offline
+    (agent_registry.mark_online/mark_offline) — never recomputed here.
+    ``capabilities`` is the sheet stored from the agent's last hello (null
+    for an agent that registered but never connected); the approved
+    manifest is served exactly as stored. Sort: online first, then
+    everything else by CN (stable and deterministic). 401 without a valid
+    JWT cookie (missions are JWT-only).
+    """
+    agents = db.query(CaptureAgent).all()
+    agents.sort(key=lambda agent: (agent.status != "online", agent.cn))
+    return [agent_to_dict(agent) for agent in agents]
 
 
 # ── Mission API (owner-scoped, JWT cookie) ─────────────────────────────

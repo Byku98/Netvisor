@@ -90,6 +90,22 @@ endpoint disabled entirely, always 403, when the token is unset):
   token is never logged); 400 unparseable/self-inconsistent CSR; 422 no
   commonName (or >255 chars). Audit row `agent_issued`.
 
+Browser-facing agent list (JWT cookie, same auth as the mission API;
+consumed by the FE capture page):
+- `GET /api/capture/agents` — every registered capture agent, sorted
+  online first then by CN (stable). 200 list of CaptureAgentOut:
+  `{cn, display_hostname, status, last_seen_at, listen_addr,
+  listen_port, capabilities, approved_manifest}`. `status` is the
+  registry's own connection state (`unknown` = cert issued but never
+  connected; `online`/`offline` as marked by the dialer's connection
+  handler — never recomputed by this endpoint). `capabilities` mirrors
+  the last hello's capability sheet (`{protocol, agent_id, generated_at,
+  interfaces: [{name, ifindex, mtu, oper_state, ips}], listeners:
+  [{proto, port}]}`) or null for an agent that never connected;
+  `approved_manifest` is the stored allowlist (`{approved_ports,
+  approved_interfaces?, allow_unfiltered_capture}`) or null. 401
+  without a valid JWT. No secrets are ever included.
+
 Owner-scoped mission API (JWT cookie; decision #21 strict per-user
 ownership — foreign or missing ids answer 404, no existence leak):
 - `POST /api/capture/missions` — body `{reason` (mandatory, whitespace

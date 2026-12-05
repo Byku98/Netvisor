@@ -3,7 +3,7 @@ import { useAuthStore } from "@/stores/auth.store";
 import { useUiStore } from "@/stores/ui.store";
 import { useAiStore } from "@/stores/ai.store";
 import { useI18n, type Lang } from "@/i18n";
-import { Network, LogIn, LogOut, ChevronDown, FolderOpen, Upload, Sun, Moon, Terminal, Sparkles, Settings } from "lucide-react";
+import { Network, LogIn, LogOut, ChevronDown, FolderOpen, Upload, Sun, Moon, Terminal, Sparkles, Settings, Radio } from "lucide-react";
 import { LoginModal } from "./LoginModal";
 import { cn } from "@/lib/utils";
 
@@ -18,6 +18,8 @@ interface AppHeaderProps {
   hasSession?: boolean;
   /** Navigate to the full-page AI Settings (profile dropdown item). */
   onAISettings?: () => void;
+  /** Navigate to the Live Capture page (profile dropdown item). */
+  onCapture?: () => void;
   /** Logout — clears auth AND resets the app to the start screen. When
    *  omitted, logout only clears the user (view state untouched). */
   onLogout?: () => void;
@@ -25,7 +27,7 @@ interface AppHeaderProps {
   children?: React.ReactNode;
 }
 
-export function AppHeader({ onHome, onMySessions, onNewSession, hasSession, onAISettings, onLogout, children }: AppHeaderProps) {
+export function AppHeader({ onHome, onMySessions, onNewSession, hasSession, onAISettings, onCapture, onLogout, children }: AppHeaderProps) {
   const user = useAuthStore((s) => s.user);
   const logout = useAuthStore((s) => s.logout);
   const theme = useUiStore((s) => s.theme);
@@ -160,6 +162,18 @@ export function AppHeader({ onHome, onMySessions, onNewSession, hasSession, onAI
                         >
                           <FolderOpen className="h-4 w-4" />
                           {t("mySessions")}
+                        </button>
+                      )}
+                      {onCapture && (
+                        <button
+                          onClick={() => {
+                            setShowMenu(false);
+                            onCapture();
+                          }}
+                          className="w-full flex items-center gap-2 px-3 py-2 text-sm text-zinc-300 hover:bg-zinc-800 transition-colors"
+                        >
+                          <Radio className="h-4 w-4" />
+                          {t("captureNav")}
                         </button>
                       )}
                       {onAISettings && (

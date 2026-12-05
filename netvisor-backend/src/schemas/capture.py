@@ -116,3 +116,24 @@ class MissionOut(BaseModel):
     # session pipeline once every task is terminal).
     session_id: str | None = None
     tasks: list[MissionTaskOut] = []
+
+
+class CaptureAgentOut(BaseModel):
+    """One registered capture agent as returned by GET /api/capture/agents
+    (FE capture page — mirror: netvisor-frontend/src/types/capture.types.ts).
+
+    ``status`` is the registry's own connection state (the dialer marks
+    agents online/offline via agent_registry.mark_online/mark_offline) —
+    never recomputed here. ``capabilities`` mirrors the last hello frame's
+    capability sheet (PROTOCOL.md §2) or null for an agent that never
+    connected; ``approved_manifest`` is the stored allowlist (§9) or null.
+    """
+
+    cn: str
+    display_hostname: str | None = None
+    status: str  # "unknown" | "online" | "offline"
+    last_seen_at: datetime | None = None
+    listen_addr: str | None = None
+    listen_port: int | None = None
+    capabilities: dict | None = None
+    approved_manifest: dict | None = None

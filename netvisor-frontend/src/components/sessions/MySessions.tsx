@@ -29,9 +29,11 @@ interface MySessionsProps {
   onNewSession: () => void;
   /** Navigate to the full-page AI Settings (profile dropdown item). */
   onAISettings?: () => void;
+  /** Navigate to the Live Capture page (profile dropdown item). */
+  onCapture?: () => void;
 }
 
-export function MySessions({ onHome, onLoadSession, onNewSession, onAISettings }: MySessionsProps) {
+export function MySessions({ onHome, onLoadSession, onNewSession, onAISettings, onCapture }: MySessionsProps) {
   const user = useAuthStore((s) => s.user);
   const { t } = useI18n();
   const [sessions, setSessions] = useState<SessionItem[]>([]);
@@ -96,6 +98,7 @@ export function MySessions({ onHome, onLoadSession, onNewSession, onAISettings }
         onMySessions={() => {}}
         onNewSession={onNewSession}
         onAISettings={onAISettings}
+        onCapture={onCapture}
       />
 
       <main className="flex-1 p-6">

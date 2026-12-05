@@ -15,7 +15,7 @@ from cryptography.hazmat.primitives.asymmetric import ed25519
 from fastapi import HTTPException
 
 from src.config import settings
-from src.db.models import CaptureAudit, CaptureMission, CaptureMissionTask
+from src.db.models import CaptureAgent, CaptureAudit, CaptureMission, CaptureMissionTask
 from src.services import agent_registry, capture_ca, mission_protocol, mission_service
 from src.services import dialer as dialer_module
 from src.services.dialer import notify_mission_created, notify_mission_stop
@@ -546,6 +546,95 @@ class TestMissionStop:
             f"/api/capture/missions/{uuid.uuid4()}/stop", cookies=_auth_cookie(token)
         )
         assert resp.status_code == 404
+
+
+# ── Agent list (GET /api/capture/agents, FE milestone A) ───────────────
+
+
+class TestListCaptureAgents:
+    def test_401_without_auth_cookie(self, client):
+        resp = client.get("/api/capture/agents")
+        assert resp.status_code == 401
+
+    def test_empty_registry_returns_empty_list(self, client, db, user):
+        # Route commits persist in the shared test DB, so clear the
+        # registry first (every other test creates its own unique CNs).
+        db.query(CaptureAgent).delete()
+        db.commit()
+        _, token = user
+        resp = client.get("/api/capture/agents", cookies=_auth_cookie(token))
+        assert resp.status_code == 200
+        assert resp.json() == []
+
+    def test_list_returns_capability_manifest_and_connection_state(
+        self, client, db, user
+    ):
+        cn = _unique_cn()
+        _make_agent(db, cn)
+        _, token = user
+        resp = client.get("/api/capture/agents", cookies=_auth_cookie(token))
+        assert resp.status_code == 200
+        row = next(a for a in resp.json() if a["cn"] == cn)
+        # Registered but never connected -> unknown, no last_seen yet.
+        assert row["status"] == "unknown"
+        assert row["last_seen_at"] is None
+        assert row["display_hostname"] is None
+        assert row["listen_addr"] == "10.0.0.5"
+        assert row["listen_port"] == 9443
+        assert row["capabilities"]["interfaces"][0]["name"] == "eth0"
+        assert row["approved_manifest"]["approved_ports"] == [443, 9090]
+        # Explicit allowlist: exactly these keys, nothing secret-ish.
+        assert set(row) == {
+            "cn",
+            "display_hostname",
+            "status",
+            "last_seen_at",
+            "listen_addr",
+            "listen_port",
+            "capabilities",
+            "approved_manifest",
+        }
+
+    def test_online_first_then_others_by_cn(self, client, db, user):
+        cn_online = f"m-online-{uuid.uuid4().hex[:8]}"
+        cn_unknown = f"a-unknown-{uuid.uuid4().hex[:8]}"
+        cn_off_a = f"z-off-a-{uuid.uuid4().hex[:8]}"
+        cn_off_b = f"z-off-b-{uuid.uuid4().hex[:8]}"
+        _make_agent(db, cn_online)
+        agent_registry.mark_online(db, cn_online)  # dialer's own liveness path
+        _make_agent(db, cn_unknown)  # never connected -> unknown
+        _make_agent(db, cn_off_a)
+        agent_registry.mark_offline(db, cn_off_a)
+        _make_agent(db, cn_off_b)
+        agent_registry.mark_offline(db, cn_off_b)
+        db.commit()
+        _, token = user
+        resp = client.get("/api/capture/agents", cookies=_auth_cookie(token))
+        assert resp.status_code == 200
+        rows = [
+            a
+            for a in resp.json()
+            if a["cn"] in {cn_online, cn_unknown, cn_off_a, cn_off_b}
+        ]
+        assert [r["cn"] for r in rows] == [
+            cn_online,  # online before everything else
+            cn_unknown,  # non-online bucket sorted by CN
+            cn_off_a,
+            cn_off_b,
+        ]
+        online_row = rows[0]
+        assert online_row["status"] == "online"
+        assert online_row["last_seen_at"] is not None  # mark_online touched it
+
+    def test_agent_without_capability_sheet_serializes_null(self, client, db, user):
+        cn = _unique_cn()
+        _make_agent(db, cn, capabilities=None)  # registered, never hello'd
+        _, token = user
+        resp = client.get("/api/capture/agents", cookies=_auth_cookie(token))
+        assert resp.status_code == 200
+        row = next(a for a in resp.json() if a["cn"] == cn)
+        assert row["capabilities"] is None
+        assert row["status"] == "unknown"
 
 
 # ── Mission service (pure helpers) ─────────────────────────────────────
