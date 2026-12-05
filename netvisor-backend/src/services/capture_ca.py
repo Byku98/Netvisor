@@ -20,6 +20,22 @@ if absent; agent private keys never leave the host — CSR flow"):
   The agent requires and verifies this certificate and checks the peer CN
   equals its nv_client_cn config before accepting missions.
 
+Private keys AUTO-GENERATED under capture_ca_dir (capture-ca.key,
+nv_signing.key) are stored Fernet-encrypted at rest when a server KEK is
+resolvable — NETVISOR_ENCRYPTION_KEY (or the data/encryption.key
+fallback), the SAME key that encrypts stored user LLM API keys
+(src/services/crypto.py): one secret to manage, one reviewed
+implementation. Without a usable KEK they are written as plaintext PEM
+exactly as before, announced by a loud one-time warning. Loading is
+mixed-mode: KEK-encrypted and plaintext PEM both load (a KEK added after
+generation never locks the operator out); ciphertext that cannot be
+decrypted fails LOUDLY with the manual fix and is never silently
+regenerated (the existing CA must keep validating issued agent
+certificates). nv-mission-client.key deliberately stays plaintext: the
+dialer hands its file PATH to ssl.SSLContext.load_cert_chain(), which
+parses the file itself (encrypting it needs a dialer-side change —
+separate follow-up).
+
 Mission signatures cover the CANONICAL JSON encoding of MissionPayload as
 defined by netvisor-agent/docs/PROTOCOL.md §3 and pinned byte-for-byte by
 netvisor-agent/internal/signature/signature_test.go. canonical_mission_payload()
@@ -41,12 +57,14 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from cryptography import x509
+from cryptography.fernet import InvalidToken
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from src.config import settings
 from src.logging import get_logger
+from src.services import crypto
 
 log = get_logger("capture_ca")
 
@@ -201,10 +219,7 @@ def canonical_mission_payload(payload: Mapping) -> bytes:
 
 
 def _load_ed25519_private_key(path: Path) -> ed25519.Ed25519PrivateKey:
-    try:
-        data = path.read_bytes()
-    except OSError as exc:
-        raise CaptureCAError(f"cannot read signing key {path}: {exc}") from exc
+    data = _read_private_key(path, "signing key")
     try:
         key = serialization.load_pem_private_key(data, password=None)
     except (ValueError, TypeError) as exc:
@@ -215,14 +230,14 @@ def _load_ed25519_private_key(path: Path) -> ed25519.Ed25519PrivateKey:
 
 
 def _persist_signing_key(key: ed25519.Ed25519PrivateKey, path: Path) -> None:
-    path.write_bytes(
+    _write_private_key(
+        path,
         key.private_bytes(
             serialization.Encoding.PEM,
             serialization.PrivateFormat.PKCS8,
             serialization.NoEncryption(),
-        )
+        ),
     )
-    _restrict(path)
 
 
 def _export_public_key(key: ed25519.Ed25519PrivateKey, path: Path) -> None:
@@ -313,6 +328,82 @@ def _restrict(path: Path) -> None:
         os.chmod(path, 0o600)
 
 
+# ── Private keys at rest (Fernet envelope over the server KEK) ─────────
+
+
+_KEK_WARNING_EMITTED = False
+
+
+def _warn_no_kek_once(directory: Path) -> None:
+    """Loud one-time warning: private keys are written plaintext (no KEK)."""
+    global _KEK_WARNING_EMITTED
+    if _KEK_WARNING_EMITTED:
+        return
+    _KEK_WARNING_EMITTED = True
+    log.warning(
+        "CAPTURE PRIVATE KEYS STORED UNENCRYPTED in %s: NETVISOR_ENCRYPTION_KEY"
+        " is not usable (%s) — set a valid Fernet key to encrypt capture key"
+        " material at rest",
+        directory,
+        crypto.encryption_issue(),
+    )
+
+
+def _write_private_key(path: Path, pem: bytes) -> None:
+    """Persist a private key: KEK-encrypted when possible, plaintext PEM +
+    loud one-time warning otherwise. Permissions stay 0600 either way."""
+    if crypto.encryption_issue() is None:
+        path.write_bytes(crypto.encrypt_bytes(pem) + b"\n")
+    else:
+        _warn_no_kek_once(path.parent)
+        path.write_bytes(pem)
+    _restrict(path)
+
+
+def _read_private_key(path: Path, description: str) -> bytes:
+    """Read a private-key file, decrypting KEK-protected content.
+
+    Mixed mode: a KEK configured AFTER the key was written (plaintext file
+    on disk) still loads — noted at info level, never a lockout. Content
+    that is neither validly KEK-encrypted nor plaintext PEM fails LOUDLY,
+    naming the cause and the manual fix; it is never silently regenerated
+    (the existing CA must keep validating issued agent certificates).
+    """
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        raise CaptureCAError(f"cannot read {description} {path}: {exc}") from exc
+    kek_usable = crypto.encryption_issue() is None
+    if kek_usable:
+        try:
+            return crypto.decrypt_bytes(data.strip())
+        except (InvalidToken, ValueError):
+            pass  # not our ciphertext (or KEK gone) -> fall through to plaintext
+    if b"-----BEGIN" in data and b"PRIVATE KEY" in data:
+        if kek_usable:
+            log.info(
+                "%s %s is stored unencrypted while a KEK is configured; a"
+                " future regeneration would write it encrypted",
+                description,
+                path,
+            )
+        return data
+    if kek_usable:
+        raise CaptureCAError(
+            f"{description} {path} could not be decrypted with"
+            " NETVISOR_ENCRYPTION_KEY and is not plaintext PEM either — if the"
+            " server encryption key was rotated, restore the previous key or"
+            " re-provision this file manually (do NOT delete it and regenerate:"
+            " the existing CA must keep validating issued agent certificates)"
+        )
+    raise CaptureCAError(
+        f"{description} {path} is not a readable PEM private key — if it was"
+        " written KEK-encrypted, set NETVISOR_ENCRYPTION_KEY to the same key"
+        " used at write time (do NOT delete it and regenerate: the existing CA"
+        " must keep validating issued agent certificates)"
+    )
+
+
 def _load_ca_from_paths(
     cert_path: Path, key_path: Path, source: str
 ) -> CaptureCAMaterial:
@@ -320,10 +411,9 @@ def _load_ca_from_paths(
         cert = x509.load_pem_x509_certificate(cert_path.read_bytes())
     except (OSError, ValueError) as exc:
         raise CaptureCAError(f"cannot read CA certificate {cert_path}: {exc}") from exc
+    key_data = _read_private_key(key_path, "CA key")
     try:
-        key = serialization.load_pem_private_key(key_path.read_bytes(), password=None)
-    except OSError as exc:
-        raise CaptureCAError(f"cannot read CA key {key_path}: {exc}") from exc
+        key = serialization.load_pem_private_key(key_data, password=None)
     except (ValueError, TypeError) as exc:
         raise CaptureCAError(f"CA key {key_path} is not a readable PEM key: {exc}") from exc
     # The key must be the cert's key — a mismatched pair would issue certs
@@ -397,14 +487,14 @@ def _load_or_generate_ca(directory: Path) -> CaptureCAMaterial:
 
 
 def _persist_signing_key_ec(key: ec.EllipticCurvePrivateKey, path: Path) -> None:
-    path.write_bytes(
+    _write_private_key(
+        path,
         key.private_bytes(
             serialization.Encoding.PEM,
             serialization.PrivateFormat.PKCS8,
             serialization.NoEncryption(),
-        )
+        ),
     )
-    _restrict(path)
 
 
 _CA_CACHE: CaptureCAMaterial | None = None
@@ -600,7 +690,8 @@ _NV_CLIENT_CERT = _NVClientCertHolder()
 
 def reset_capture_ca_cache() -> None:
     """Drop cached CA + signing key + NV client cert (tests / config reload)."""
-    global _CA_CACHE
+    global _CA_CACHE, _KEK_WARNING_EMITTED
     _CA_CACHE = None
+    _KEK_WARNING_EMITTED = False
     _SIGNING_KEY.reset()
     _NV_CLIENT_CERT.reset()

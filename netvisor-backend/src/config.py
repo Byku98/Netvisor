@@ -106,7 +106,10 @@ class Settings(BaseSettings):
     llm_allow_personal_keys: bool = True  # false = force everyone onto enterprise key
     llm_rate_limit_15min: int = 20  # questions/user/15min on enterprise key; 0 = unlimited
     llm_enabled: bool = True  # kill-switch
-    encryption_key: str = ""  # Fernet key — required for personal-key storage
+    # Server Fernet KEK (NETVISOR_ENCRYPTION_KEY / data/encryption.key):
+    # encrypts stored personal LLM keys AND the auto-generated capture PKI
+    # private keys at rest (capture_ca.py). One secret, one implementation.
+    encryption_key: str = ""
 
     # Live capture (Branch 2, mission service) — per the frozen design
     # (.opencode/memory/backend/plans/2026-12-02-live-capture-design.md,
