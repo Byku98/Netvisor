@@ -31,6 +31,7 @@ import hashlib
 import os
 import re
 import threading
+import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -147,6 +148,40 @@ def _write_chunk_file(path: Path, gzip_data: bytes) -> None:
         raise
 
 
+# Losing a concurrent same-(mission, agent, seq) race at the os.replace
+# step (Windows only — see ingest_chunk): the winner commits its tracking
+# row milliseconds after its own replace, so the loser's re-query must
+# bridge that gap to resolve the race as the duplicate it is instead of
+# misreporting a storage failure. Bounded and tiny: success costs no
+# sleeps at all, and the worst case (~80 ms before re-raising) is
+# negligible next to the agent's ~2 s retry cycle. The replace itself is
+# deliberately NEVER retried — a blind retry could overwrite the winner's
+# file with conflicting bytes (first stored capture wins, PROTOCOL.md §4).
+_RACE_RECHECK_ATTEMPTS = 5
+_RACE_RECHECK_DELAY_S = 0.02
+
+
+def _stored_row_after_race(db, mission_id: str, agent_cn: str, seq: int):
+    """Re-query for the winner's row after losing a concurrent race.
+
+    Returns the committed CaptureChunk for (mission_id, agent_cn, seq),
+    or None once the bounded re-check window is exhausted (the caller
+    then re-raises the original storage error). Runs on a worker thread,
+    so the tiny sleeps never block the session loop.
+    """
+    for attempt in range(_RACE_RECHECK_ATTEMPTS):
+        row = (
+            db.query(CaptureChunk)
+            .filter_by(mission_id=mission_id, agent_cn=agent_cn, seq=seq)
+            .first()
+        )
+        if row is not None:
+            return row
+        if attempt + 1 < _RACE_RECHECK_ATTEMPTS:
+            time.sleep(_RACE_RECHECK_DELAY_S)
+    return None
+
+
 # ── In-memory per-mission stats (milestone B builds on this) ───────────
 
 
@@ -247,6 +282,16 @@ def ingest_chunk(agent_cn: str, mission_id: str, seq: int, gzip_data: bytes) -> 
     Unknown mission (e.g. NV DB loss): audit + no ack, connection stays
     up — the agent retries then parks; if the mission comes back (DB
     restored / re-created) a reconnect re-delivers the parked chunks.
+
+    Concurrent same-key deliveries race twice. On Linux the file rename
+    silently overwrites and the UNIQUE constraint decides at commit time
+    (IntegrityError -> duplicate). On Windows the losing os.replace raises
+    PermissionError (WinError 5) instead — resolved by re-querying for
+    the winner's row: committed -> the duplicate outcome (re-acked, our
+    temp file already removed); still absent -> a genuine storage error,
+    re-raised (no ack). The durability invariant is untouched either way:
+    the winner only ever acks past its own fsync + replace + commit, and
+    the loser only acks past SEEING the winner's committed row.
     """
     size_bytes = len(gzip_data)
     sha256 = hashlib.sha256(gzip_data).hexdigest()
@@ -301,7 +346,42 @@ def ingest_chunk(agent_cn: str, mission_id: str, seq: int, gzip_data: bytes) -> 
 
         # Persist-then-ack: file first (fsynced), then the tracking row.
         path = chunk_file_path(mission_id, agent_cn, seq)
-        _write_chunk_file(path, gzip_data)
+        try:
+            _write_chunk_file(path, gzip_data)
+        except PermissionError:
+            # Windows-only race (see the docstring): two ingests of the
+            # same (mission, agent, seq) replace onto the same destination
+            # and the loser gets WinError 5 instead of Linux's silent
+            # overwrite. Our temp file is already gone (_write_chunk_file
+            # unlinks it before re-raising). If the winner's row is
+            # committed by now, this delivery is the duplicate it looks
+            # like — resolve it as one (audit + re-ack); otherwise the
+            # error is genuine (disk/permission) and must propagate: no
+            # ack without proven durability. The replace is never retried
+            # — a blind retry could overwrite the winner's file with
+            # conflicting bytes.
+            db.rollback()  # drop the read snapshot; the re-query must see the winner
+            winner = _stored_row_after_race(db, mission_id, agent_cn, seq)
+            if winner is not None:
+                conflict = winner.sha256 != sha256
+                capture_audit.record_audit(
+                    db,
+                    "chunk_duplicate",
+                    mission_id=mission_id,
+                    agent_cn=agent_cn,
+                    detail={"seq": seq, "sha256": sha256, "conflict": conflict},
+                )
+                db.commit()
+                _bump(mission_id, received=1, duplicates=1)
+                log.debug(
+                    "lost the file race for seq %d (mission %s, agent %s); "
+                    "winner's row committed, resolved as duplicate",
+                    seq,
+                    mission_id,
+                    agent_cn,
+                )
+                return IngestResult("duplicate", size_bytes, sha256)
+            raise
         db.add(
             CaptureChunk(
                 mission_id=mission_id,
@@ -317,8 +397,13 @@ def ingest_chunk(agent_cn: str, mission_id: str, seq: int, gzip_data: bytes) -> 
             # Concurrent delivery of the same (mission, agent, seq): the
             # unique constraint is the idempotency anchor — one row won.
             # Never delete the file here: the winning row (possibly the
-            # other thread's) points at it.
+            # other thread's) points at it. Confirm the anchor actually
+            # fired by re-querying: if no row exists for this key, the
+            # IntegrityError is a genuine DB failure and must propagate
+            # (no ack without proven durability).
             db.rollback()
+            if _stored_row_after_race(db, mission_id, agent_cn, seq) is None:
+                raise
             capture_audit.record_audit(
                 db,
                 "chunk_duplicate",

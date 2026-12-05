@@ -259,7 +259,10 @@ class TestIngestChunk:
 
     def test_concurrent_same_seq_single_row(self, ingest_env):
         """Racing deliveries of the same (mission, agent, seq): the unique
-        constraint guarantees exactly one row; the loser is a duplicate."""
+        constraint guarantees exactly one row; the loser is a duplicate.
+        On Windows the loser additionally loses the os.replace race
+        (WinError 5) — resolved as the same duplicate outcome instead of
+        a storage error."""
         mission_id = ingest_env
         gz = _pcap_gz()
 
@@ -275,3 +278,140 @@ class TestIngestChunk:
             rows = db.query(CaptureChunk).filter_by(mission_id=mission_id).all()
             assert len(rows) == 1
         assert Path(chunk_ingest.chunk_file_path(mission_id, "worker-a", 0)).exists()
+
+    def test_temp_file_names_are_per_call_unique(self, ingest_env, monkeypatch):
+        """Temp names carry a fresh uuid4 per call, so racing ingests never
+        collide on the temp path itself — the Windows same-seq race is lost
+        at os.replace over the SHARED destination, not at tmp creation."""
+        mission_id = ingest_env
+        real_replace = chunk_ingest.os.replace
+        seen_names: list[str] = []
+
+        def spy_replace(src, dst):
+            seen_names.append(Path(src).name)
+            return real_replace(src, dst)
+
+        monkeypatch.setattr(chunk_ingest.os, "replace", spy_replace)
+        chunk_ingest.ingest_chunk("worker-a", mission_id, 0, _pcap_gz())
+        chunk_ingest.ingest_chunk("worker-a", mission_id, 1, _pcap_gz())
+        assert len(seen_names) == 2
+        assert all(name.startswith(".tmp-") for name in seen_names)
+        assert seen_names[0] != seen_names[1]
+
+    def test_replace_race_loser_resolves_as_duplicate(self, ingest_env, monkeypatch):
+        """Windows same-seq race, deterministic: the loser's os.replace
+        raises PermissionError (WinError 5) right after the winner's row
+        committed. The loser must resolve as a duplicate (re-ackable
+        outcome, chunk_duplicate audit), keep the winner's row, and leave
+        no temp file behind. os.replace is patched through
+        chunk_ingest's module namespace (the binding ingest actually
+        uses); the patch lasts only for this test and is auto-restored,
+        and nothing else runs concurrently in a single-threaded unit
+        test."""
+        mission_id = ingest_env
+        gz = _pcap_gz()
+        winner_sha = hashlib.sha256(gz).hexdigest()
+
+        def winner_won_then_access_denied(src, dst):
+            # Simulate the racing winner: its row commits from its OWN
+            # session (its own thread's SessionLocal) while THIS call is
+            # inside os.replace — then Windows denies the replace.
+            with SessionLocal() as db:
+                db.add(
+                    CaptureChunk(
+                        mission_id=mission_id,
+                        agent_cn="worker-a",
+                        seq=0,
+                        size_bytes=len(gz),
+                        sha256=winner_sha,
+                    )
+                )
+                db.commit()
+            raise PermissionError(5, "Access is denied")
+
+        monkeypatch.setattr(chunk_ingest.os, "replace", winner_won_then_access_denied)
+        result = chunk_ingest.ingest_chunk("worker-a", mission_id, 0, gz)
+
+        assert result.outcome == "duplicate"  # re-ackable per PROTOCOL.md section 4
+        assert result.sha256 == winner_sha
+        with SessionLocal() as db:
+            rows = db.query(CaptureChunk).filter_by(mission_id=mission_id).all()
+            assert len(rows) == 1  # the winner's row survived, no second row
+            assert rows[0].sha256 == winner_sha
+            dup_audits = (
+                db.query(CaptureAudit)
+                .filter_by(mission_id=mission_id, action="chunk_duplicate")
+                .all()
+            )
+            assert len(dup_audits) == 1
+            assert dup_audits[0].detail["conflict"] is False
+        chunk_dir = Path(settings.capture_chunks_dir) / mission_id / "worker-a"
+        assert chunk_dir.exists()
+        assert list(chunk_dir.glob(".tmp-*")) == []  # our temp file was cleaned up
+        assert chunk_ingest.mission_stats(mission_id) == MissionChunkStats(
+            received=1, acked=0, duplicates=1, unknown=0, stored_bytes=0
+        )
+
+    def test_replace_race_loser_conflicting_bytes_audited(self, ingest_env, monkeypatch):
+        """Same race, but the loser carries DIFFERENT bytes: the stored
+        capture still wins untouched and the resolution is audited as a
+        conflict (first stored capture wins, PROTOCOL.md section 4)."""
+        mission_id = ingest_env
+        gz_loser = _pcap_gz(2)
+        winner_sha = hashlib.sha256(_pcap_gz(3)).hexdigest()
+        assert hashlib.sha256(gz_loser).hexdigest() != winner_sha
+
+        def winner_won_then_access_denied(src, dst):
+            with SessionLocal() as db:
+                db.add(
+                    CaptureChunk(
+                        mission_id=mission_id,
+                        agent_cn="worker-a",
+                        seq=0,
+                        size_bytes=123,
+                        sha256=winner_sha,
+                    )
+                )
+                db.commit()
+            raise PermissionError(5, "Access is denied")
+
+        monkeypatch.setattr(chunk_ingest.os, "replace", winner_won_then_access_denied)
+        result = chunk_ingest.ingest_chunk("worker-a", mission_id, 0, gz_loser)
+
+        assert result.outcome == "duplicate"  # still re-acked: first capture wins
+        with SessionLocal() as db:
+            rows = db.query(CaptureChunk).filter_by(mission_id=mission_id).all()
+            assert len(rows) == 1
+            assert rows[0].sha256 == winner_sha
+            dup_audits = (
+                db.query(CaptureAudit)
+                .filter_by(mission_id=mission_id, action="chunk_duplicate")
+                .all()
+            )
+            assert len(dup_audits) == 1
+            assert dup_audits[0].detail["conflict"] is True
+
+    def test_genuine_replace_permission_error_still_raises(self, ingest_env, monkeypatch):
+        """A PermissionError with NO winner row behind it is a genuine
+        storage failure, not a race: it must propagate (no ack without
+        proven durability), store nothing, audit nothing, and still clean
+        up the temp file."""
+        mission_id = ingest_env
+
+        def access_denied(src, dst):
+            raise PermissionError(5, "Access is denied")
+
+        monkeypatch.setattr(chunk_ingest.os, "replace", access_denied)
+        with pytest.raises(PermissionError):
+            chunk_ingest.ingest_chunk("worker-a", mission_id, 0, _pcap_gz())
+
+        with SessionLocal() as db:
+            assert db.query(CaptureChunk).filter_by(mission_id=mission_id).all() == []
+            audits = (
+                db.query(CaptureAudit).filter_by(mission_id=mission_id).all()
+            )
+            assert audits == []
+        chunk_dir = Path(settings.capture_chunks_dir) / mission_id / "worker-a"
+        assert list(chunk_dir.glob(".tmp-*")) == []  # temp cleaned on the failure path
+        assert not Path(chunk_ingest.chunk_file_path(mission_id, "worker-a", 0)).exists()
+        assert chunk_ingest.mission_stats(mission_id) == MissionChunkStats()
