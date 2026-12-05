@@ -2,6 +2,87 @@
 
 All notable changes to NetVisor. Format: keep-a-changelog; semver tags.
 
+## v1.14.0 — 2026-12-05
+
+> ⚠️ **DATABASE MIGRATIONS**: this release ships FOUR new Alembic migrations
+> (`b8c9d0e1f2a3`, `c9d0e1f2a3b4`, `d0e1f2a3b4c5`, `d4e5f6a7b8c9` — capture
+> agents, missions, mission tasks, chunks, finalize columns). They run
+> automatically at startup (`NETVISOR_AUTO_MIGRATE`, v1.12.0). The new
+> feature also writes `data/capture-ca/` and `data/capture-chunks/` —
+> **on Kubernetes, make sure both paths are on a persistent volume** before
+> upgrading, or a pod restart invalidates every issued agent certificate
+> (the shipped `deploy/kubernetes/` manifests now do exactly that via a
+> dedicated `netvisor-capture-ca` PVC).
+
+### Added
+
+- **Live capture agents — the flagship end-to-end feature.** Trigger packet
+  capture on remote servers from the NetVisor UI and watch the topology graph
+  assemble itself live. Designed for environments where pcaps must never leave
+  the network (passive-only invariant; NetVisor is the sole initiator of every
+  connection):
+  - **Capture agent** (`netvisor-agent/`, Go, stdlib-only — zero third-party
+    dependencies, readable trust story): AF_PACKET capture with structured
+    filters (kernel cBPF + userspace double-check), gzipped classic-pcap
+    chunks (5 s / 5 MB rotation), 2 MB rolling buffer with ack-then-delete,
+    mTLS TLS 1.3 listener (per-host certificate, CN = host identity),
+    ed25519 signed-mission verification, allowlist enforcement, mission-
+    scoped keepalive watchdog (3 missed pings → self-stop + orphan),
+    panic-file killswitch, dual audit (JSONL + host syslog). Hardened
+    systemd unit + reference Ansible role. Wire contract:
+    `netvisor-agent/docs/PROTOCOL.md`.
+  - **Mission service** (backend): capture CA (external via config or
+    auto-generated ECDSA P-256), NV mission signing (canonical-JSON ed25519,
+    byte-pinned against the agent's test vectors), agent registry with
+    capability sheets, CSR endpoint (deploy-token protected), owner-scoped
+    mission API (mandatory reason auto-filled from the JWT, per-deployment
+    limits, 6-state machine), outbound mTLS dialer with fixed-interval
+    keepalive, chunk ingest (persist-then-ack, idempotent re-acks, strict
+    per-agent sequence ordering), incremental topology → **ONE merged
+    growing graph** streamed over SSE
+    (`GET /api/capture/missions/{id}/stream`), finalization into a **standard
+    NetVisor session** (full existing tooling applies: packet table, filters,
+    AI), counter reconciliation, orphan sweep, retention, append-only audit
+    of every transition.
+  - **Capture UI**: Live Capture page (agent list with capability sheets,
+    click-path picking of interfaces and approved ports, capture-everything
+    toggle gated by the host's allowlist manifest, mandatory reason, duration
+    dropdown capped at 15 min), own-missions list with explicit
+    running/completed/stopped/orphaned/failed states, STOP ALL + per-mission
+    stop, live mission view with the merged growing graph over SSE and a
+    one-click handoff to the finished session.
+  - New config: `NETVISOR_CAPTURE_*` (CA paths, signing keys, deploy token,
+    duration/bytes/retention/concurrency limits, chunk cadence, heartbeat,
+    orphan threshold, SSE keepalive, chunks dir). See
+    `.opencode/knowledge/contract/api-contract.md` → "Live capture" for the
+    full API surface.
+- **`GET /api/capture/agents`** — browser-facing registry list (JWT-only):
+  agents with capability sheets, allowlist manifests, and online state.
+- **Capture PKI private keys encrypted at rest** — the auto-generated
+  capture CA key and NV mission-signing key are stored as Fernet tokens
+  under the SAME `NETVISOR_ENCRYPTION_KEY` that already protects stored
+  personal AI keys (no new secret to manage). A stolen volume snapshot
+  without the env var is useless. Plaintext legacy keys keep loading
+  (mixed mode); a wrong KEK fails loudly and never regenerates over an
+  existing CA. Public certificates remain plaintext.
+
+### Fixed
+
+- **Concurrent chunk delivery race resolved deterministically** — two
+  racing deliveries of the same `(mission, agent, seq)` on Windows
+  crashed with PermissionError instead of resolving as a duplicate
+  re-ack; the loser now re-queries and confirms the winner's row
+  (first-stored-wins preserved), so a retrying agent gets its ack
+  instead of a silent no-ack loop. Linux behavior unchanged.
+
+### Notes
+
+- **Per-host stop granularity**: stops are per-mission (a mission spans all
+  selected hosts); task-level stop is a planned follow-up.
+- **Live-graph aggregation** is computed incrementally in parallel to the
+  session `build_topology` path; equality is guarded by end-to-end parity
+  tests, and a shared implementation core is a planned refactor.
+
 ## v1.13.1 — 2026-11-29
 
 ### Added
