@@ -2,6 +2,45 @@
 
 All notable changes to NetVisor. Format: keep-a-changelog; semver tags.
 
+## v1.14.1 — 2026-12-05
+
+> ⚠️ **DATABASE MIGRATIONS**: none beyond v1.14.0 — the four capture
+> migrations (`b8c9d0e1f2a3`, `c9d0e1f2a3b4`, `d0e1f2a3b4c5`, `d4e5f6a7b8c9`)
+> shipped with v1.14.0 and auto-run at startup.
+
+### Fixed
+
+- **Login modal blank (black) screen on deployments WITHOUT Google OAuth** —
+  the login view rendered the Google button unconditionally while the OAuth
+  provider mounts only when `/api/config` serves a client ID; any fresh
+  self-hosted/Docker/K8s deployment without `NETVISOR_GOOGLE_CLIENT_ID`
+  crashed the login view. The Google button now renders only when the
+  deployment actually configures it.
+- **Capture port filters captured nothing** — the agent's classic-BPF
+  builder encoded the unconditional jump (`BPF_JA`) skip distance in
+  jt/jf, which the kernel ignores for JA: every mission with a port
+  filter rejected ALL IPv4 traffic while IPv6 multicast passed (inverted
+  accept/reject). JA now carries the distance in K. Regression guard: an
+  in-test classic-BPF interpreter executes compiled programs over
+  synthetic frames (v4/v6/TCP/UDP/ARP) — this bug class can no longer
+  ship. Found and verified live on a real agent deployment.
+- **Agent systemd unit blocked the passive capability sheet** —
+  `RestrictAddressFamilies` lacked `AF_NETLINK`, which Go's
+  `net.Interfaces()` uses, so agents reported empty capability sheets.
+- **Kubernetes: the SQLite database was not persistent** — the
+  `netvisor-db` PVC was mounted at `/app/data/db`, a path the app never
+  writes to (the DB lives at `/app/data/netvisor.db`), so cluster data
+  was lost on every pod restart. The PVC now mounts at `/app/data`; a
+  new `netvisor-capture-ca` PVC persists the capture CA material
+  (losing it invalidates all agent certificates) and mission chunks
+  ride the `netvisor-captures` volume via subPath.
+
+### Changed
+
+- **Capture page UX** — selected interfaces/ports render as removable
+  chips (per-element trashcan) with a per-host clear-all trashcan,
+  matching the filter-panel interaction language.
+
 ## v1.14.0 — 2026-12-05
 
 > ⚠️ **DATABASE MIGRATIONS**: this release ships FOUR new Alembic migrations
