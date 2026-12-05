@@ -48,12 +48,13 @@ spec:
               value: "true"
             # ── Optional (uncomment to enable; keys must exist in the Secret)
             # ─────────────────────────────────────────────────────────────
-            # Fernet key for personal AI keys — see the Secret file:
-            # - name: NETVISOR_ENCRYPTION_KEY
-            #   valueFrom:
-            #     secretKeyRef:
-            #       name: netvisor-secrets
-            #       key: NETVISOR_ENCRYPTION_KEY
+            # Fernet KEK — encrypts stored personal AI keys AND the
+            # auto-generated capture PKI private keys at rest (v1.14.0):
+            - name: NETVISOR_ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: netvisor-secrets
+                  key: NETVISOR_ENCRYPTION_KEY
             # Enables Google sign-in — see the Secret file:
             # - name: NETVISOR_GOOGLE_CLIENT_ID
             #   valueFrom:
@@ -71,11 +72,13 @@ spec:
             # - name: NETVISOR_MAX_BUNDLE_BYTES
             #   value: "15728640"
             # LIVE CAPTURE (v1.14.0) — required for the CSR endpoint to accept
-            # agent certificate requests (403 when unset). Provide a long
-            # random secret; agents use it as the CSR Bearer token during
-            # provisioning ONLY:
-            # - name: NETVISOR_CAPTURE_DEPLOY_TOKEN
-            #   value: ""
+            # agent certificate requests (403 when unset). Agents use it as
+            # the CSR Bearer token during provisioning ONLY:
+            - name: NETVISOR_CAPTURE_DEPLOY_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: netvisor-secrets
+                  key: NETVISOR_CAPTURE_DEPLOY_TOKEN
             # Capture limits (defaults shown — see api-contract.md → Live capture):
             # - name: NETVISOR_CAPTURE_MAX_MISSION_DURATION_SEC
             #   value: "900"
