@@ -94,7 +94,7 @@ type builder struct {
 
 type fixup struct {
 	insn  int
-	which byte // 0 = Jt, 1 = Jf
+	which byte // 0 = Jt, 1 = Jf, 2 = K (BPF_JA skip distance)
 	label int
 }
 
@@ -140,8 +140,15 @@ func (b *builder) jsetRej(k uint32, reject int) {
 	b.mark(cont)
 }
 
-// ja emits an unconditional jump.
-func (b *builder) ja(target int) { b.emitJump(opJa, 0, target, target) }
+// ja emits an unconditional jump. CLASSIC BPF GOTCHA: BPF_JA carries the
+// skip distance in **K** — jt/jf are reserved for conditional jumps and the
+// kernel ignores them for JA (a JA with the offset in jt/jf becomes a
+// jump-by-0 fall-through, silently inverting the filter's accept/reject
+// paths; found live on the minipc deployment).
+func (b *builder) ja(target int) {
+	b.insns = append(b.insns, Insn{Code: opJa})
+	b.fixups = append(b.fixups, fixup{len(b.insns) - 1, 2, target})
+}
 
 // checkProto: load the IP protocol byte at off; mismatch -> reject.
 func (b *builder) checkProto(off int, protoNum byte, reject int) {
@@ -335,10 +342,15 @@ func (b *builder) resolve() ([]Insn, error) {
 		if off < 0 || off > 255 {
 			return nil, fmt.Errorf("bpf: jump offset %d out of range", off)
 		}
-		if f.which == 0 {
+		switch f.which {
+		case 0:
 			b.insns[f.insn].Jt = uint8(off)
-		} else {
+		case 1:
 			b.insns[f.insn].Jf = uint8(off)
+		default:
+			// BPF_JA encodes the skip distance in K (NOT in jt/jf — those
+			// are reserved for conditional jumps and must stay 0).
+			b.insns[f.insn].K = uint32(off)
 		}
 	}
 	return b.insns, nil
