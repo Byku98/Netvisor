@@ -9,7 +9,8 @@
  * returns a deterministic fake stream (snapshot -> deltas -> terminal
  * status -> final snapshot -> clean close) so the live view can be
  * exercised without a backend with capture agents. The production path is
- * the plain native EventSource; the mock is inert otherwise.
+ * the plain native EventSource; the mock is inert otherwise (and hard-gated
+ * on import.meta.env.DEV, so it can never ship in a prod build).
  */
 import { missionStreamUrl } from "@/api/capture.api";
 import type {
@@ -21,7 +22,10 @@ import type {
 } from "@/types/capture.types";
 import type { SessionStats } from "@/types/network.types";
 
-const MOCK_STREAM = import.meta.env.VITE_MOCK_MISSION_STREAM === "1";
+// import.meta.env.DEV keeps the mock unreachable in prod builds even if the
+// env var leaks into the build environment.
+const MOCK_STREAM =
+  import.meta.env.DEV && import.meta.env.VITE_MOCK_MISSION_STREAM === "1";
 
 /** Create the SSE source for one mission's live topology stream. */
 export function createMissionStream(missionId: string): EventSource {

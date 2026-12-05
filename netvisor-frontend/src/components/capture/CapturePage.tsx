@@ -26,7 +26,7 @@ import {
 } from "@/components/capture/AgentCard";
 import { MissionsList } from "@/components/capture/MissionsList";
 import { MissionDetail } from "@/components/capture/MissionDetail";
-import { parseHostsInput } from "@/components/capture/capture-status";
+import { isMissionStoppable, parseHostsInput } from "@/components/capture/capture-status";
 import { useAuthStore } from "@/stores/auth.store";
 import { useI18n } from "@/i18n";
 import { Loader2, Radio, Square, X } from "lucide-react";
@@ -217,7 +217,7 @@ export function CapturePage({
     if (!confirm(t("captureStopAllConfirm"))) return;
     setStopError(null);
     setStopAllRunning(true);
-    const targets = missions.filter((m) => m.state === "pending" || m.state === "running");
+    const targets = missions.filter((m) => isMissionStoppable(m.state));
     const results = await Promise.allSettled(targets.map((m) => stopMission(m.id)));
     const failed = results.find((r) => r.status === "rejected");
     if (failed && failed.status === "rejected") {
@@ -239,9 +239,7 @@ export function CapturePage({
     );
   }
 
-  const stoppableCount = missions.filter(
-    (m) => m.state === "pending" || m.state === "running",
-  ).length;
+  const stoppableCount = missions.filter((m) => isMissionStoppable(m.state)).length;
 
   return (
     <div className="min-h-screen flex flex-col">

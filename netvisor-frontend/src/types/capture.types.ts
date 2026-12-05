@@ -206,7 +206,7 @@ export interface CaptureAgentOut {
   cn: string;
   display_hostname?: string | null;
   /** unknown = cert issued but agent never connected; online/offline otherwise. */
-  status: "unknown" | "online" | "offline" | string;
+  status: "unknown" | "online" | "offline";
   last_seen_at?: string | null;
   listen_addr?: string | null;
   listen_port?: number | null;

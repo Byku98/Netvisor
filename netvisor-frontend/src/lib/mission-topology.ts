@@ -19,8 +19,10 @@ import type {
 } from "@/types/capture.types";
 import type { TopologyResponse } from "@/types/network.types";
 
-/** Terminal mission aggregate states (backend mission state machine §3). */
-const TERMINAL_MISSION_STATES: ReadonlySet<string> = new Set([
+/** Terminal mission aggregate states (backend mission state machine §3).
+ *  Canonical set: tasks share the same terminal vocabulary, so the UI
+ *  imports this directly instead of duplicating the values. */
+export const TERMINAL_MISSION_STATES: ReadonlySet<string> = new Set([
   "completed",
   "stopped",
   "orphaned",

@@ -9,6 +9,7 @@ import type {
   MissionTaskState,
 } from "@/types/capture.types";
 import { useI18n, type TKey } from "@/i18n";
+import { TERMINAL_MISSION_STATES as TERMINAL_TASK_STATES } from "@/lib/mission-topology";
 import {
   Activity,
   AlertTriangle,
@@ -80,13 +81,13 @@ export function isMissionStoppable(state: MissionState): boolean {
   return state === "pending" || state === "running";
 }
 
-const TERMINAL_TASK_STATES = new Set(["completed", "stopped", "orphaned", "failed"]);
-
 /**
  * True when a stop has ALREADY been requested for this mission: the
  * aggregate stays running/pending until the agent confirms, but every
  * task sits in the NV-internal "stopping" state (or went terminal).
- * Used to disable duplicate stop requests.
+ * Used to disable duplicate stop requests. Tasks share the mission state
+ * machine's terminal vocabulary (§3), so TERMINAL_TASK_STATES is the
+ * canonical set from mission-topology.ts imported under the task name.
  */
 export function isMissionStopRequested(mission: MissionOut): boolean {
   return (
