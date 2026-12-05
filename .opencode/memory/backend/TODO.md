@@ -282,11 +282,45 @@ Prioritized task list for NetVisor Backend.
   (file mtimes / agent_traces, never trust "running in background" claims);
   bb CLI = `$env:BB_CLI` via `cmd /c "bb ..."`, NOT the GUI bb.exe.
 
-### Branch 3 of 3 — `feat/capture-live-ui` (P3, frontend — see FE TODO)
+### Branch 3 of 3 — `feat/capture-live-ui` — ✅ DONE 2026-12-05 (merged to main as 46de066, squash of 4 commits; review gate Standards+Spec PASS-WITH-NOTES, fix round 27f0456; waivers: per-host stop → per-mission stop, aggregation duplicate; FE TODO marked UNBLOCKED→DONE context there)
 
-- [ ] Capture page, missions list (own only), big STOP ALL + per-host
-  stop, live merged growing graph over SSE, orphaned/failed states
-  (full checklist in the FE TODO)
+- [x] Capture page, missions list (own only), STOP ALL + per-mission
+  stop, live merged growing graph over SSE, orphaned/failed states,
+  i18n EN/PL, dev-only SSE mock (DEV-hard-gated)
+
+### Capture follow-ups (2026-12-05, user-agreed)
+
+- [ ] **External-CA mode (config switch)** — three parts, per the user:
+  (1) a config switch selecting auto-CA (NV signs CSRs immediately,
+  current behavior) vs EXTERNAL CA (CSRs land in a PENDING queue — an
+  operator signs them in their own PKI/HSM and the signed cert is
+  delivered back; NV NEVER touches the CA key); (2) in external mode
+  NV's OWN client certificate (the one the dialer presents to agents)
+  must also be provided via config, signed by that external CA — not
+  auto-issued; (3) documented rotation/revocation story. This is the
+  military-grade posture; commercial-relevant.
+- [ ] **Per-task (per-host) stop** — backend endpoint + dialer
+  per-task stop plumbing + FE TaskRow button (waived for v1.14.0:
+  per-mission stop only).
+- [ ] **Capture limits in /api/config** — expose duration/bytes caps
+  so the FE dropdown reflects the real deployment limits instead of
+  the spec default 900 s (backend re-validates regardless).
+- [ ] **Consolidate formatBytes** (FE, 3rd copy flagged by review) +
+  consider splitting CapturePage (499 lines) at the next FE milestone.
+- [ ] **Test-suite runtime audit + reduction (user-priority 2026-12-05:**
+  "waiting 15 minutes for something to finish is a waste of time"). Audit
+  what the wait is actually spent on: `pytest --durations=25` (local) +
+  the release pipeline's test job duration; then cut what does not earn
+  its wait. Prime suspects: real-`time.sleep`-based TLS loopback tests in
+  test_capture_dialer.py (TestPingCadence alone ~17 s), busy-poll waits,
+  orphan-sweep wall-clock thresholds; replace wall-clock sleeps with
+  virtual clocks/event-driven sync wherever the logic allows, keep only
+  genuinely-async integration coverage. Acceptance: local full suite
+  meaningfully shorter, CI test job notably faster, no coverage loss on
+  the contract-critical paths (framing, ack semantics, state machine).
+- [ ] **Harden the two timing-sensitive tests** (ping-cadence,
+  concurrent-same-seq chunk race) before the next release — both
+  flaked once under machine load; release gate runs pytest.
 
 ---
 

@@ -35,6 +35,26 @@ spec:
   resources:
     requests:
       # Uploaded PCAPs are stored content-addressed (no duplicate bytes) but
-      # captures add up — grow this to match your expected workload.
+      # captures add up — grow this to match your expected workload. Since
+      # v1.14.0 this volume also holds live-capture mission chunks under the
+      # capture-chunks/ subdirectory (mounted via subPath).
       storage: 5Gi
+  # storageClassName: standard
+---
+# Live-capture CA material (v1.14.0): the capture CA private key + issued
+# certificates + the NV mission-signing key. Kilobytes by nature, but the
+# STRONGEST durability requirement in the stack — losing this PVC invalidates
+# every issued agent certificate and breaks all missions. Kept on its own
+# volume, separate from user data, so backups/upgrades treat it differently.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: netvisor-capture-ca
+  namespace: netvisor
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
   # storageClassName: standard

@@ -7,10 +7,12 @@ the protocol).
 """
 
 import base64
+import logging
 
 import pytest
 from cryptography import x509
 from cryptography.exceptions import InvalidSignature
+from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
@@ -61,6 +63,10 @@ def capture_env(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "capture_ca_cert", None)
     monkeypatch.setattr(settings, "capture_ca_key", None)
     monkeypatch.setattr(settings, "capture_signing_key", None)
+    # Isolate data/encryption.key so a developer's local KEK fallback file
+    # cannot leak into encryption-state assertions (KEK tests set
+    # settings.encryption_key explicitly).
+    monkeypatch.setattr(settings, "data_dir", tmp_path)
     capture_ca.reset_capture_ca_cache()
     yield ca_dir
     capture_ca.reset_capture_ca_cache()
@@ -303,3 +309,142 @@ class TestMissionSigning:
         assert get_signing_public_key_base64() == expected
         # Public key exported for Ansible distribution.
         assert (capture_env / capture_ca.NV_SIGNING_PUB_FILENAME).read_text().strip() == expected
+
+
+# ── Private keys at rest (KEK encryption) ──────────────────────────────
+
+
+class TestEncryptionAtRest:
+    """Auto-generated private keys (capture-ca.key, nv_signing.key) are
+    Fernet-encrypted at rest when the server KEK (NETVISOR_ENCRYPTION_KEY)
+    is usable, plaintext + loud one-time warning otherwise. Loading is
+    mixed-mode; undecryptable ciphertext fails LOUDLY and is never
+    silently regenerated. nv-mission-client.key stays plaintext by design
+    (the dialer hands its path to ssl.load_cert_chain)."""
+
+    def test_kek_set_fresh_generate_writes_encrypted_and_round_trips(
+        self, capture_env, monkeypatch
+    ):
+        monkeypatch.setattr(settings, "encryption_key", Fernet.generate_key().decode())
+        ca = get_capture_ca()
+        cert_path = capture_env / "capture-ca.crt"
+        key_path = capture_env / "capture-ca.key"
+        # Public material stays plaintext PEM...
+        assert cert_path.read_bytes().startswith(b"-----BEGIN CERTIFICATE-----")
+        # ...while the private keys on disk are NOT plaintext PEM.
+        ca_key_on_disk = key_path.read_bytes()
+        assert b"PRIVATE KEY" not in ca_key_on_disk
+        assert b"-----BEGIN" not in ca_key_on_disk
+        sign_csr(_make_csr("enc-worker"))
+
+        # Reload from disk through the decrypt path: same CA keeps signing.
+        capture_ca.reset_capture_ca_cache()
+        ca2 = get_capture_ca()
+        assert ca2.cert.serial_number == ca.cert.serial_number
+        sign_csr(_make_csr("enc-worker")).verify_directly_issued_by(ca2.cert)
+
+        # nv_signing.key: encrypted at rest; ed25519 is deterministic, so an
+        # identical signature after reload proves the SAME key was recovered.
+        canonical = canonical_mission_payload(GO_PINNED_PAYLOAD)
+        sig_before = sign_mission_payload(canonical)
+        nv_key_path = capture_env / "nv_signing.key"
+        assert b"PRIVATE KEY" not in nv_key_path.read_bytes()
+        capture_ca.reset_capture_ca_cache()
+        assert sign_mission_payload(canonical) == sig_before
+        # nv_signing.pub export still works (public material plaintext).
+        pub_text = (capture_env / capture_ca.NV_SIGNING_PUB_FILENAME).read_text().strip()
+        assert len(base64.b64decode(pub_text)) == 32
+
+    def test_kek_set_plaintext_legacy_key_loads_mixed_mode(
+        self, capture_env, monkeypatch, caplog
+    ):
+        # Legacy state: keys written before any KEK existed.
+        monkeypatch.setattr(settings, "encryption_key", "")
+        legacy = get_capture_ca()
+        canonical = canonical_mission_payload(GO_PINNED_PAYLOAD)
+        legacy_sig = sign_mission_payload(canonical)
+        assert b"PRIVATE KEY" in (capture_env / "capture-ca.key").read_bytes()
+
+        # Operator adds the KEK afterwards: plaintext files must still load.
+        monkeypatch.setattr(settings, "encryption_key", Fernet.generate_key().decode())
+        capture_ca.reset_capture_ca_cache()
+        with caplog.at_level(logging.INFO):
+            reloaded = get_capture_ca()
+            sign_mission_payload(canonical)
+        assert reloaded.cert.serial_number == legacy.cert.serial_number
+        assert sign_mission_payload(canonical) == legacy_sig
+        assert any("stored unencrypted" in r.message for r in caplog.records)
+
+    def test_no_kek_fresh_generate_writes_plaintext_and_warns_once(
+        self, capture_env, monkeypatch, caplog
+    ):
+        monkeypatch.setattr(settings, "encryption_key", "")
+        with caplog.at_level(logging.WARNING):
+            get_capture_ca()
+            # Second auto-generated key in the same boot: still ONE warning.
+            sign_mission_payload(canonical_mission_payload(GO_PINNED_PAYLOAD))
+        assert b"PRIVATE KEY" in (capture_env / "capture-ca.key").read_bytes()
+        assert b"PRIVATE KEY" in (capture_env / "nv_signing.key").read_bytes()
+        warnings = [
+            r
+            for r in caplog.records
+            if r.levelno == logging.WARNING and "NETVISOR_ENCRYPTION_KEY" in r.message
+        ]
+        assert len(warnings) == 1
+        assert "UNENCRYPTED" in warnings[0].message
+
+    def test_kek_mismatch_fails_loud_and_never_regenerates(
+        self, capture_env, monkeypatch
+    ):
+        monkeypatch.setattr(settings, "encryption_key", Fernet.generate_key().decode())
+        get_capture_ca()
+        cert_path = capture_env / "capture-ca.crt"
+        key_path = capture_env / "capture-ca.key"
+        cert_before = cert_path.read_bytes()
+
+        # Ciphertext the configured KEK cannot open (rotated/foreign key).
+        wrong_kek_token = Fernet(Fernet.generate_key()).encrypt(b"unrelated pem")
+        key_path.write_bytes(wrong_kek_token + b"\n")
+        monkeypatch.setattr(settings, "encryption_key", Fernet.generate_key().decode())
+        capture_ca.reset_capture_ca_cache()
+        with pytest.raises(CaptureCAError) as excinfo:
+            get_capture_ca()
+        assert "NETVISOR_ENCRYPTION_KEY" in str(excinfo.value)
+        # NO silent regeneration: cert untouched, key file not rewritten.
+        assert cert_path.read_bytes() == cert_before
+        assert key_path.read_bytes() == wrong_kek_token + b"\n"
+
+    def test_kek_removed_after_encrypted_write_fails_loud(
+        self, capture_env, monkeypatch
+    ):
+        monkeypatch.setattr(settings, "encryption_key", Fernet.generate_key().decode())
+        get_capture_ca()
+        cert_path = capture_env / "capture-ca.crt"
+        cert_before = cert_path.read_bytes()
+        monkeypatch.setattr(settings, "encryption_key", "")
+        capture_ca.reset_capture_ca_cache()
+        with pytest.raises(CaptureCAError) as excinfo:
+            get_capture_ca()
+        assert "NETVISOR_ENCRYPTION_KEY" in str(excinfo.value)
+        assert cert_path.read_bytes() == cert_before
+
+    def test_nv_signing_key_mismatch_fails_loud_and_pub_stays_plaintext(
+        self, capture_env, monkeypatch
+    ):
+        monkeypatch.setattr(settings, "encryption_key", Fernet.generate_key().decode())
+        pub_b64 = get_signing_public_key_base64()
+        nv_key_path = capture_env / "nv_signing.key"
+        assert b"PRIVATE KEY" not in nv_key_path.read_bytes()
+        capture_ca.reset_capture_ca_cache()
+        assert get_signing_public_key_base64() == pub_b64  # decrypt-reload round trip
+
+        # Wrong/rotated KEK on the signing key fails loudly too.
+        monkeypatch.setattr(settings, "encryption_key", Fernet.generate_key().decode())
+        nv_key_path.write_bytes(Fernet(Fernet.generate_key()).encrypt(b"junk") + b"\n")
+        capture_ca.reset_capture_ca_cache()
+        with pytest.raises(CaptureCAError) as excinfo:
+            get_signing_public_key_base64()
+        assert "NETVISOR_ENCRYPTION_KEY" in str(excinfo.value)
+        # Public export stays plaintext regardless of the private key state.
+        pub = (capture_env / capture_ca.NV_SIGNING_PUB_FILENAME).read_text().strip()
+        assert len(base64.b64decode(pub)) == 32

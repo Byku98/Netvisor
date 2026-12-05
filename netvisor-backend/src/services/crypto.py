@@ -1,9 +1,14 @@
-"""Fernet-based encryption for stored personal LLM API keys.
+"""Fernet-based encryption for stored secrets — the server KEK.
 
 Uses NETVISOR_ENCRYPTION_KEY (a Fernet key, base64 urlsafe 32 bytes);
 when the env var is empty, data/encryption.key is read instead. If no
 key can be resolved, personal-key mode is unavailable — surfaced via
 `encryption_issue()` so the config endpoint can report the reason.
+
+This is THE server encryption key (KEK): besides stored user LLM API
+keys it also encrypts the auto-generated capture PKI private keys at
+rest (src/services/capture_ca.py) — one secret to manage, one reviewed
+implementation.
 
 Panel env-var UIs sometimes strip whitespace or the trailing '=' padding —
 the key is normalized (stripped, re-padded) before use, and an invalid
@@ -68,12 +73,17 @@ def encryption_available() -> bool:
     return encryption_issue() is None
 
 
-def encrypt_key(plain: str) -> str:
-    """Encrypt a user API key for storage. Raises ValueError if unavailable."""
+def _require_fernet() -> Fernet:
+    """Ready Fernet instance, or ValueError naming the key problem."""
     f = _try_fernet()
     if f is None:
         raise ValueError(f"NETVISOR_ENCRYPTION_KEY {encryption_issue()}")
-    return f.encrypt(plain.encode()).decode()
+    return f
+
+
+def encrypt_key(plain: str) -> str:
+    """Encrypt a user API key for storage. Raises ValueError if unavailable."""
+    return _require_fernet().encrypt(plain.encode()).decode()
 
 
 def decrypt_key(encrypted: str) -> str | None:
@@ -86,6 +96,23 @@ def decrypt_key(encrypted: str) -> str | None:
     except (InvalidToken, ValueError):
         log.warning("Failed to decrypt stored LLM key (wrong or rotated key?)")
         return None
+
+
+def encrypt_bytes(data: bytes) -> bytes:
+    """Encrypt raw bytes with the server KEK (same key as encrypt_key).
+
+    Raises ValueError when no usable KEK is resolvable.
+    """
+    return _require_fernet().encrypt(data)
+
+
+def decrypt_bytes(token: bytes) -> bytes:
+    """Decrypt KEK-protected raw bytes (same key as decrypt_key).
+
+    Raises InvalidToken on a wrong/rotated KEK (callers decide whether a
+    plaintext fallback applies) and ValueError when no KEK is resolvable.
+    """
+    return _require_fernet().decrypt(token)
 
 
 def mask_key(plain: str) -> str:
