@@ -271,7 +271,7 @@ const dict = {
     captureOperator: "Operator",
     captureNewMission: "New mission",
     captureAgentsHint:
-      "Click interfaces and listening ports per host — nothing typed except the reason.",
+      "Pick interfaces and listening ports from the dropdowns per host — nothing typed except the reason.",
     captureLoadingAgents: "Loading agents...",
     captureNoAgents: "No capture agents registered",
     captureNoAgentsHint:
@@ -286,8 +286,11 @@ const dict = {
     capturePortsTitle: "Listening ports",
     captureNoInterfaces: "No interfaces reported",
     captureNoPorts: "No listening ports reported",
-    captureClickPort: "Click to capture this port",
     capturePortNotApproved: "Not approved for capture",
+    captureSelectInterfaces: "Select interfaces...",
+    captureSelectPorts: "Select listening ports...",
+    captureDropdownCount: "{n} selected",
+    captureNotApprovedSuffix: "(not approved)",
     captureAll: "Capture everything",
     captureAllHint:
       "Captures all traffic on this host (empty filter). Port and interface picks are ignored.",
@@ -299,7 +302,7 @@ const dict = {
       "Picks are ignored while capture-everything is on.",
     captureSummaryAll: "Will capture: everything",
     captureSummarySelected: "Will capture: {ports} port(s) on {ifaces} interface(s)",
-    captureSummaryNothing: "Select ports or enable capture-everything",
+    captureSummaryNothing: "Pick ports in the dropdown or enable capture-everything",
     captureHostsLabel: "Host IPs (src or dst) — optional",
     captureHostsPlaceholder: "e.g. 10.0.0.5, 10.0.0.6",
     captureIpHint:
@@ -623,7 +626,7 @@ const dict = {
     captureOperator: "Operator",
     captureNewMission: "Nowa misja",
     captureAgentsHint:
-      "Klikaj interfejsy i porty nasłuchujące per host — nic nie wpisujesz poza powodem.",
+      "Wybieraj interfejsy i porty nasłuchujące z list rozwijanych na każdym hoście — nic nie wpisujesz poza powodem.",
     captureLoadingAgents: "Wczytywanie agentów...",
     captureNoAgents: "Brak zarejestrowanych agentów przechwytywania",
     captureNoAgentsHint:
@@ -638,8 +641,11 @@ const dict = {
     capturePortsTitle: "Porty nasłuchujące",
     captureNoInterfaces: "Brak zgłoszonych interfejsów",
     captureNoPorts: "Brak zgłoszonych portów nasłuchujących",
-    captureClickPort: "Kliknij, aby przechwytywać ten port",
     capturePortNotApproved: "Niezatwierdzony do przechwytywania",
+    captureSelectInterfaces: "Wybierz interfejsy...",
+    captureSelectPorts: "Wybierz porty nasłuchujące...",
+    captureDropdownCount: "Wybrano: {n}",
+    captureNotApprovedSuffix: "(niezatwierdzony)",
     captureAll: "Przechwytuj wszystko",
     captureAllHint:
       "Przechwytuje cały ruch na tym hoście (pusty filtr). Wybór portów i interfejsów jest ignorowany.",
@@ -651,7 +657,7 @@ const dict = {
       "Wybór jest ignorowany, gdy włączone jest przechwytywanie wszystkiego.",
     captureSummaryAll: "Zostanie przechwycone: wszystko",
     captureSummarySelected: "Zostanie przechwycone: {ports} port(y) na {ifaces} interfejs(y)",
-    captureSummaryNothing: "Wybierz porty lub włącz przechwytywanie wszystkiego",
+    captureSummaryNothing: "Wybierz porty z listy rozwijanej lub włącz przechwytywanie wszystkiego",
     captureHostsLabel: "Adresy IP hostów (źródł. lub cel) — opcjonalnie",
     captureHostsPlaceholder: "np. 10.0.0.5, 10.0.0.6",
     captureIpHint:

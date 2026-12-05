@@ -1,11 +1,12 @@
-/** One capture agent host: capability sheet + click-path filter selection. */
+/** One capture agent host: capability sheet + dropdown-based filter selection. */
 
+import { useEffect, useRef, useState } from "react";
 import type { CaptureAgentOut } from "@/types/capture.types";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { Cpu, MonitorSmartphone, Trash2 } from "lucide-react";
+import { Check, ChevronDown, Cpu, MonitorSmartphone, Trash2 } from "lucide-react";
 
-/** Per-host filter selection state (all click-driven — nothing typed). */
+/** Per-host filter selection state (all dropdown-driven — nothing typed). */
 export interface HostSelection {
   interfaces: string[];
   ports: number[];
@@ -18,13 +19,159 @@ export const EMPTY_HOST_SELECTION: HostSelection = {
   captureAll: false,
 };
 
+/** One option row of the multi-select dropdown. */
+interface DropdownOption<T> {
+  value: T;
+  label: string;
+  /** Disabled rows render dimmed and cannot be picked (allowlist / link state). */
+  disabled?: boolean;
+  /** Optional hover tooltip (interface details, not-approved reason). */
+  title?: string;
+}
+
+interface MultiSelectDropdownProps<T> {
+  /** Trigger label shown while nothing is picked. */
+  placeholder: string;
+  options: Array<DropdownOption<T>>;
+  selected: T[];
+  onToggle: (value: T) => void;
+  /** Whole control off — capture-everything ignores both pickers. */
+  disabled?: boolean;
+}
+
 /**
- * One removable "selected" chip — label + trashcan. The whole chip removes
- * that single element. Same trashcan language as TopologyFilters: rose on
- * hover, scale-down press feedback, blue-tinted body like the active
- * capture-everything toggle (selected = blue family in this card).
+ * Multi-select dropdown with checkbox rows.
+ *
+ * Pattern note: the app's reference dropdowns — the former PacketFilterBar
+ * protocol/port selects (deleted when the packet table landed), the mission
+ * duration select on this very page and the AI model select — are all plain
+ * native <select> elements styled with bg-zinc-800 / border-zinc-700 /
+ * rounded-lg / focus:border-blue-500. There is no shared custom dropdown
+ * component to reuse, and a native <select multiple> cannot deliver the
+ * required UX (checkbox rows, per-option disabled "(not approved)" labels)
+ * without ctrl-click clunkiness. So this local component re-creates the
+ * native select's LOOK with the same token classes — the zinc scale remaps
+ * under html.light in index.css, so the light theme follows automatically —
+ * and adds checkbox rows for multi-pick.
  */
-function SelectedChip({
+function MultiSelectDropdown<T extends string | number>({
+  placeholder,
+  options,
+  selected,
+  onToggle,
+  disabled = false,
+}: MultiSelectDropdownProps<T>) {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  // Close on outside click / Escape; force-close when the control gets
+  // disabled (capture-everything turned on while the panel was open).
+  useEffect(() => {
+    if (disabled) {
+      setOpen(false);
+      return;
+    }
+    if (!open) return;
+    const onDocMouseDown = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", onDocMouseDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onDocMouseDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open, disabled]);
+
+  // Trigger label: placeholder while empty, otherwise the picked count.
+  // Multi-select convention — individual labels live in the panel and in
+  // the selected list below, and a count keeps the trigger stable against
+  // long option labels (interface name + IPs).
+  const triggerLabel =
+    selected.length > 0
+      ? t("captureDropdownCount").replace("{n}", String(selected.length))
+      : placeholder;
+
+  return (
+    <div ref={rootRef} className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        disabled={disabled}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        className={cn(
+          "flex w-full items-center justify-between gap-2 rounded-lg border border-zinc-700",
+          "bg-zinc-800 px-3 py-2 text-sm text-zinc-200 outline-none focus:border-blue-500",
+          "cursor-pointer disabled:cursor-not-allowed",
+        )}
+      >
+        <span className={cn("min-w-0 truncate", selected.length === 0 && "text-zinc-500")}>
+          {triggerLabel}
+        </span>
+        <ChevronDown
+          className={cn(
+            "h-4 w-4 shrink-0 text-zinc-500 transition-transform",
+            open && "rotate-180",
+          )}
+        />
+      </button>
+      {open && (
+        <div
+          role="listbox"
+          className="absolute z-20 mt-1 max-h-56 w-full overflow-y-auto rounded-lg border border-zinc-700 bg-zinc-800 shadow-xl"
+        >
+          {options.map((opt) => {
+            const checked = selected.includes(opt.value);
+            return (
+              <button
+                key={String(opt.value)}
+                type="button"
+                role="option"
+                aria-selected={checked}
+                disabled={opt.disabled}
+                onClick={() => onToggle(opt.value)}
+                className={cn(
+                  "flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-zinc-200",
+                  "transition-colors hover:bg-zinc-700/60",
+                  "disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent",
+                )}
+              >
+                {/* Visual checkbox — a real <input> inside a <button> would
+                    nest interactive elements; the row button IS the control. */}
+                <span
+                  className={cn(
+                    "flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-sm border transition-colors",
+                    checked ? "border-blue-600 bg-blue-600 text-white" : "border-zinc-600",
+                  )}
+                >
+                  {checked && <Check className="h-2.5 w-2.5" />}
+                </span>
+                <span className="min-w-0 flex-1 truncate" title={opt.title ?? opt.label}>
+                  {opt.label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * One row of the selected list — label + its own trashcan removing exactly
+ * that element. Same color language as the former chips (blue family =
+ * selected in this card, rose on hover for the remove action), but as a
+ * full-width row instead of an inline chip.
+ */
+function SelectedRow({
   label,
   onRemove,
   removeLabel,
@@ -34,20 +181,20 @@ function SelectedChip({
   removeLabel: string;
 }) {
   return (
-    <button
-      type="button"
-      onClick={onRemove}
-      title={removeLabel}
-      aria-label={removeLabel}
-      className={cn(
-        "flex items-center gap-1 px-2 py-1 rounded-md text-xs border transition-all active:scale-[0.95]",
-        "bg-blue-950/40 border-blue-600/60 text-blue-300",
-        "hover:border-rose-700 hover:text-rose-300",
-      )}
-    >
-      <span className="max-w-[10rem] truncate">{label}</span>
-      <Trash2 className="h-3 w-3 shrink-0" />
-    </button>
+    <div className="flex items-center justify-between gap-2 rounded-md border border-blue-600/60 bg-blue-950/40 px-2 py-1">
+      <span className="min-w-0 truncate text-xs text-blue-300" title={label}>
+        {label}
+      </span>
+      <button
+        type="button"
+        onClick={onRemove}
+        title={removeLabel}
+        aria-label={removeLabel}
+        className="shrink-0 text-blue-400/70 transition-colors hover:text-rose-400 active:scale-90"
+      >
+        <Trash2 className="h-3 w-3" />
+      </button>
+    </div>
   );
 }
 
@@ -99,6 +246,9 @@ export function AgentCard({ agent, selection, onChange }: AgentCardProps) {
   // agent list actually serves the manifest; otherwise the backend
   // validation errors surface on submit.
   const approvedPorts = agent.approved_manifest?.approved_ports;
+  // Same policy for interfaces: a null/absent approved_interfaces list means
+  // every reported interface is allowed; a present list gates the options.
+  const approvedInterfaces = agent.approved_manifest?.approved_interfaces;
   // Backend semantics: capture_all is accepted only when the manifest
   // sets allow_unfiltered_capture truthy (no manifest = unknown — the
   // attempt is allowed and the backend validation decides).
@@ -124,8 +274,8 @@ export function AgentCard({ agent, selection, onChange }: AgentCardProps) {
     );
   };
 
-  // Removal from the selected-chips summary — works even while
-  // capture-everything is on (pruning ignored picks is safe cleanup).
+  // Removal from the selected list — works even while capture-everything is
+  // on (pruning ignored picks is safe cleanup).
   const removeInterface = (name: string) => {
     onChange({ ...selection, interfaces: selection.interfaces.filter((i) => i !== name) });
   };
@@ -150,10 +300,50 @@ export function AgentCard({ agent, selection, onChange }: AgentCardProps) {
 
   const usable = selection.captureAll || selection.ports.length > 0;
 
-  // Anything picked for this host — drives the selected-chips row and the
+  // Anything picked for this host — drives the selected list and the
   // clear-all trashcan (same conditional-visibility rule as TopologyFilters'
   // per-section trashcans: shown only when there is something to clear).
   const hasPicks = selection.interfaces.length > 0 || selection.ports.length > 0;
+
+  // Interface dropdown options. Decision (down interfaces): SHOWN but
+  // disabled, not excluded — the capability sheet stays transparent (the
+  // user sees every interface the host reported, with its state) and the
+  // policy matches the not-approved ports below; a down link cannot carry
+  // traffic, so it is not selectable. Option label format: "wlp1s0 (up) —
+  // 192.168.1.125"; MTU details stay on the row tooltip.
+  const interfaceOptions = interfaces.map((iface) => {
+    const allowed = approvedInterfaces == null || approvedInterfaces.includes(iface.name);
+    const linkUp = !iface.oper_state || iface.oper_state === "up";
+    const ipLabel = iface.ips?.length ? iface.ips.join(", ") : undefined;
+    return {
+      value: iface.name,
+      label:
+        `${iface.name}${iface.oper_state ? ` (${iface.oper_state})` : ""}` +
+        (ipLabel ? ` — ${ipLabel}` : "") +
+        (allowed ? "" : ` ${t("captureNotApprovedSuffix")}`),
+      disabled: !allowed || !linkUp,
+      title: ipLabel
+        ? `${iface.name} — ${ipLabel}${iface.mtu ? ` · MTU ${iface.mtu}` : ""}`
+        : iface.mtu
+          ? `${iface.name} · MTU ${iface.mtu}`
+          : iface.name,
+    };
+  });
+
+  // Port dropdown options — same "tcp/443" grouping label as before. Ports
+  // outside the approved allowlist stay VISIBLE but disabled with an
+  // explicit "(not approved)" suffix: the user sees the full listener list
+  // and why a port cannot be picked.
+  const portOptions = ports.map((port) => {
+    const approved = approvedPorts == null || approvedPorts.includes(port);
+    const protos = [...portProtos.get(port) ?? []].join("+");
+    return {
+      value: port,
+      label: `${protos}/${port}${approved ? "" : ` ${t("captureNotApprovedSuffix")}`}`,
+      disabled: !approved,
+      title: approved ? undefined : t("capturePortNotApproved"),
+    };
+  });
 
   return (
     <div className="bg-zinc-900 border border-zinc-800 rounded-lg p-4 space-y-3">
@@ -196,7 +386,7 @@ export function AgentCard({ agent, selection, onChange }: AgentCardProps) {
         </span>
       </label>
 
-      {/* Interfaces (disabled while capture-everything is on) */}
+      {/* Interfaces multi-select dropdown (disabled while capture-everything is on) */}
       <div className={cn("space-y-1.5", selection.captureAll && "opacity-40")}>
         <p className="text-[11px] font-medium uppercase tracking-wide text-zinc-500">
           {t("captureInterfacesTitle")}
@@ -204,43 +394,17 @@ export function AgentCard({ agent, selection, onChange }: AgentCardProps) {
         {interfaces.length === 0 ? (
           <p className="text-xs text-zinc-600">{t("captureNoInterfaces")}</p>
         ) : (
-          <div className="flex flex-wrap gap-1.5">
-            {interfaces.map((iface) => {
-              const selected = selection.interfaces.includes(iface.name);
-              const ipLabel = iface.ips?.length ? iface.ips.join(", ") : undefined;
-              return (
-                <button
-                  key={iface.name}
-                  type="button"
-                  onClick={() => toggleInterface(iface.name)}
-                  disabled={selection.captureAll}
-                  title={
-                    ipLabel
-                      ? `${iface.name} — ${ipLabel}${iface.mtu ? ` · MTU ${iface.mtu}` : ""}`
-                      : iface.mtu
-                        ? `${iface.name} · MTU ${iface.mtu}`
-                        : iface.name
-                  }
-                  className={cn(
-                    "px-2 py-1 rounded-md text-xs transition-colors disabled:cursor-not-allowed",
-                    selected
-                      ? "bg-blue-600 text-white"
-                      : "bg-zinc-800 text-zinc-300 hover:bg-zinc-700",
-                    iface.oper_state && iface.oper_state !== "up" && !selected && "opacity-60",
-                  )}
-                >
-                  {iface.name}
-                  {iface.oper_state && iface.oper_state !== "up" && (
-                    <span className="ml-1 text-[10px] lowercase">({iface.oper_state})</span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
+          <MultiSelectDropdown
+            placeholder={t("captureSelectInterfaces")}
+            options={interfaceOptions}
+            selected={selection.interfaces}
+            onToggle={toggleInterface}
+            disabled={selection.captureAll}
+          />
         )}
       </div>
 
-      {/* Listening ports (disabled while capture-everything is on) */}
+      {/* Listening ports multi-select dropdown (disabled while capture-everything is on) */}
       <div className={cn("space-y-1.5", selection.captureAll && "opacity-40")}>
         <p className="text-[11px] font-medium uppercase tracking-wide text-zinc-500">
           {t("capturePortsTitle")}
@@ -248,49 +412,25 @@ export function AgentCard({ agent, selection, onChange }: AgentCardProps) {
         {ports.length === 0 ? (
           <p className="text-xs text-zinc-600">{t("captureNoPorts")}</p>
         ) : (
-          <div className="flex flex-wrap gap-1.5">
-            {ports.map((port) => {
-              const selected = selection.ports.includes(port);
-              const approved = approvedPorts == null || approvedPorts.includes(port);
-              const protos = [...portProtos.get(port) ?? []].join("+");
-              return (
-                <button
-                  key={port}
-                  type="button"
-                  onClick={() => togglePort(port)}
-                  disabled={selection.captureAll || !approved}
-                  title={
-                    approved
-                      ? t("captureClickPort")
-                      : t("capturePortNotApproved")
-                  }
-                  className={cn(
-                    "px-2 py-1 rounded-md text-xs transition-colors",
-                    selected
-                      ? "bg-blue-600 text-white"
-                      : approved
-                        ? "bg-zinc-800 text-zinc-300 hover:bg-zinc-700"
-                        : "bg-zinc-800/60 text-zinc-500 cursor-not-allowed",
-                  )}
-                >
-                  {protos}/{port}
-                </button>
-              );
-            })}
-          </div>
+          <MultiSelectDropdown
+            placeholder={t("captureSelectPorts")}
+            options={portOptions}
+            selected={selection.ports}
+            onToggle={togglePort}
+            disabled={selection.captureAll}
+          />
         )}
       </div>
 
-      {/* Selected-elements summary — the TopologyFilters interaction language:
-          every pick gets its own chip with a trashcan removing that single
-          element, and the heading carries one clear-all trashcan for the host,
+      {/* Selected-elements list — one removable row per pick (label + its
+          own trashcan), plus the per-host clear-all trashcan in the heading,
           shown only when there is anything to clear.
           While capture-everything is on the picks are ignored — choice made:
-          keep the row VISIBLE but dimmed (same opacity-40 rule as the two
-          sections above) with an explicit hint, instead of hiding it. That
-          mirrors how the click-target sections behave (dimmed, not removed)
-          and keeps the underlying state discoverable; the remove buttons stay
-          enabled because pruning ignored picks is safe cleanup. */}
+          keep the list VISIBLE but dimmed (same opacity-40 rule as the two
+          dropdown sections above) with an explicit hint, instead of hiding
+          it. That mirrors how the dropdown sections behave (dimmed, not
+          removed) and keeps the underlying state discoverable; the remove
+          buttons stay enabled because pruning ignored picks is safe cleanup. */}
       {hasPicks && (
         <div className={cn("space-y-1.5", selection.captureAll && "opacity-40")}>
           <div className="flex items-center gap-1.5">
@@ -307,9 +447,9 @@ export function AgentCard({ agent, selection, onChange }: AgentCardProps) {
               <Trash2 className="h-3.5 w-3.5" />
             </button>
           </div>
-          <div className="flex flex-wrap gap-1.5">
+          <div className="space-y-1">
             {selection.interfaces.map((name) => (
-              <SelectedChip
+              <SelectedRow
                 key={`iface:${name}`}
                 label={name}
                 onRemove={() => removeInterface(name)}
@@ -317,11 +457,11 @@ export function AgentCard({ agent, selection, onChange }: AgentCardProps) {
               />
             ))}
             {selection.ports.map((port) => {
-              // Same proto grouping label as the click-target chips.
+              // Same proto grouping label as the dropdown options.
               const protos = [...portProtos.get(port) ?? []].join("+");
               const label = `${protos}/${port}`;
               return (
-                <SelectedChip
+                <SelectedRow
                   key={`port:${port}`}
                   label={label}
                   onRemove={() => removePort(port)}
