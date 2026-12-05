@@ -29,5 +29,8 @@ The hierarchy is therefore expressed by role:
 - Cross-session memory lives in `../memory/` (backend/, frontend/) —
   SESSION_LOG.md (newest first) + TODO.md per stack.
 - Permissions follow role: research/review deny `edit`; implementers allow it.
+- Language policy (MANDATORY): conversation with the user in Polish; all repo
+  artifacts (code, identifiers, comments, docs, commit messages, PR/issue text,
+  session-log/TODO entries) in English.
 - Model: the primary's working model (openrouter) — subagent model ids that don't
   exist make delegation fail with "Model not found".

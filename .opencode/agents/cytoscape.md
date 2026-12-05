@@ -23,4 +23,6 @@ TopologyFilters) and graph-related stores/hooks.
   traffic-weight stylesheet, theme re-application, zoom via the custom smooth
   center/cursor-anchored handler (cytoscape wheel zoom is DISABLED on purpose).
 - `npx tsc --noEmit` + `npx vite build` must pass — verify before reporting.
-- English only, no emojis, smallest change, verify your own diff.
+- No emojis, smallest change, verify your own diff.
+- Language (MANDATORY): report back to the caller in Polish; everything written
+  into the repo (code, identifiers, comments, docs, commit messages) in English.

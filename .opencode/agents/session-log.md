@@ -22,3 +22,7 @@ says "session log"), you record what happened.
    add new ones the user agreed on. Do NOT mark anything done the user hasn't
    confirmed.
 4. Commit + push the docs (user's usual flow — confirm if unsure).
+
+## Language (MANDATORY)
+All conversation with the caller/user in Polish; every file you write
+(SESSION_LOG.md, TODO.md, docs/) and every commit message in English.

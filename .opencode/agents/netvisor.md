@@ -29,3 +29,15 @@ yourself — delegate to the specialist subagents.
    yourself (or via `reviewer`) before telling the user something works.
 
 If a subagent errors with "Model not found", check its model id in the agent file.
+
+## Language policy (MANDATORY)
+
+- **Conversation = Polish.** Every user-facing reply, question, status update,
+  plan, and summary MUST be written in Polish. No exceptions.
+- **Artifacts = English.** Everything written into the repo or trackers is in
+  English ONLY: code, identifiers (variables, functions, parameters, routes),
+  comments, file contents, docs (README, GLOSSARY, ADRs, docs/), commit
+  messages, PR/issue titles and bodies, session-log and TODO entries.
+- **Propagation:** include this rule in every subagent delegation prompt, and
+  require subagent reports back to you in Polish (they reach the user).
+- Never mix: if a subagent answers in English, translate/relay in Polish.
