@@ -87,10 +87,16 @@ spec:
             # - name: NETVISOR_CAPTURE_RETENTION_DAYS
             #   value: "0"
           volumeMounts:
-            # Split volumes — must match the PVC names and the app's default
-            # paths below /app/data (see docker-compose.yml for the mapping).
+            # netvisor-db mounts at the DATA ROOT (/app/data): the app's
+            # SQLite DB lives at /app/data/netvisor.db (config db_path),
+            # alongside pcapstore/, topology/ and pcaps/. Mounting this PVC
+            # at /app/data/db (the 2026-12-02 manifests) put the volume
+            # under a path the app never writes to — the DB was ephemeral
+            # and died with every pod restart. Keep the deeper mounts
+            # (captures, capture-ca) — nested mounts shadow their mount
+            # point inside this one.
             - name: db
-              mountPath: /app/data/db
+              mountPath: /app/data
             - name: captures
               mountPath: /app/data/captures
             # Live-capture artifacts (v1.14.0) MUST be persistent: capture-ca
