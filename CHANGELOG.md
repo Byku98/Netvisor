@@ -11,8 +11,9 @@ All notable changes to NetVisor. Format: keep-a-changelog; semver tags.
 > feature also writes `data/capture-ca/` and `data/capture-chunks/` —
 > **on Kubernetes, make sure both paths are on a persistent volume** before
 > upgrading, or a pod restart invalidates every issued agent certificate
-> (the shipped `deploy/kubernetes/` manifests now do exactly that via a
-> dedicated `netvisor-capture-ca` PVC).
+> (the shipped `deploy/kubernetes/` manifests now do exactly that: a
+> dedicated `netvisor-capture-ca` PVC for the CA material, and mission
+> chunks under the existing `netvisor-captures` volume via subPath).
 
 ### Added
 

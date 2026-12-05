@@ -94,8 +94,11 @@ spec:
             # holds the CA private key — losing it invalidates every issued
             # agent certificate (missions break); capture-chunks holds
             # in-flight mission chunks (losing them loses running missions).
+            # subPath isolates chunks under a PVC subdirectory — without it
+            # both mounts would expose the same volume root.
             - name: captures
               mountPath: /app/data/capture-chunks
+              subPath: capture-chunks
             - name: capture-ca
               mountPath: /app/data/capture-ca
           readinessProbe:

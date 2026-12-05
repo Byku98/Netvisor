@@ -35,7 +35,9 @@ spec:
   resources:
     requests:
       # Uploaded PCAPs are stored content-addressed (no duplicate bytes) but
-      # captures add up — grow this to match your expected workload.
+      # captures add up — grow this to match your expected workload. Since
+      # v1.14.0 this volume also holds live-capture mission chunks under the
+      # capture-chunks/ subdirectory (mounted via subPath).
       storage: 5Gi
   # storageClassName: standard
 ---
