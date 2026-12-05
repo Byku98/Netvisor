@@ -63,6 +63,7 @@ async function boot() {
     if (res.ok) {
       const cfg = await res.json();
       googleClientId = cfg.googleClientId ?? "";
+      useConfigStore.getState().setGoogleClientId(googleClientId);
       // Older backends omit ga4MeasurementId — stays "" = analytics OFF.
       if (typeof cfg.ga4MeasurementId === "string") {
         ga4MeasurementId = cfg.ga4MeasurementId;

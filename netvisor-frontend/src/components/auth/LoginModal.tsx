@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useAuthStore } from "@/stores/auth.store";
+import { useConfigStore } from "@/stores/config.store";
 import { GoogleLogin } from "@react-oauth/google";
 import { X, Mail, Lock, User } from "lucide-react";
 
@@ -16,6 +17,7 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
   const [loading, setLoading] = useState(false);
 
   const { login, register, googleLogin, error, clearError } = useAuthStore();
+  const googleClientId = useConfigStore((s) => s.googleClientId);
 
   if (!open) return null;
 
@@ -99,26 +101,32 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
           </div>
         )}
 
-        {/* Google login */}
-        <div className="flex justify-center mb-6">
-          <GoogleLogin
-            onSuccess={(resp) => {
-              if (resp.credential) handleGoogleSuccess(resp.credential);
-            }}
-            onError={() => {}}
-            theme="filled_black"
-            size="large"
-            width="300"
-            text={mode === "login" ? "signin_with" : "signup_with"}
-          />
-        </div>
+        {/* Google login — only when this deployment configured Google OAuth.
+            GoogleLogin throws outside GoogleOAuthProvider, which main.tsx
+            mounts only when the backend served a client ID. */}
+        {googleClientId && (
+          <div className="flex justify-center mb-6">
+            <GoogleLogin
+              onSuccess={(resp) => {
+                if (resp.credential) handleGoogleSuccess(resp.credential);
+              }}
+              onError={() => {}}
+              theme="filled_black"
+              size="large"
+              width="300"
+              text={mode === "login" ? "signin_with" : "signup_with"}
+            />
+          </div>
+        )}
 
-        {/* Divider */}
-        <div className="flex items-center gap-3 mb-6">
-          <div className="flex-1 h-px bg-zinc-800" />
-          <span className="text-xs text-zinc-600">or</span>
-          <div className="flex-1 h-px bg-zinc-800" />
-        </div>
+        {/* Divider — only between the Google button and the form */}
+        {googleClientId && (
+          <div className="flex items-center gap-3 mb-6">
+            <div className="flex-1 h-px bg-zinc-800" />
+            <span className="text-xs text-zinc-600">or</span>
+            <div className="flex-1 h-px bg-zinc-800" />
+          </div>
+        )}
 
         {/* Form */}
         <form onSubmit={handleSubmit} className="space-y-4">

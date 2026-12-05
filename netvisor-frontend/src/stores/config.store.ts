@@ -20,10 +20,16 @@ interface AppConfigState {
    *  GET /api/config ga4MeasurementId. Empty string = analytics OFF (the
    *  default everywhere except the operator's demo deployment). */
   ga4MeasurementId: string;
+  /** Google OAuth client ID served by GET /api/config. Empty string =
+   *  this deployment has no Google sign-in configured: the Google button
+   *  must NOT render (GoogleLogin crashes outside GoogleOAuthProvider,
+   *  which main.tsx only mounts when a client ID exists). */
+  googleClientId: string;
   setMaxUploadBytes: (bytes: number) => void;
   setMaxBundleBytes: (bytes: number) => void;
   setSearchFields: (fields: string[]) => void;
   setGa4MeasurementId: (id: string) => void;
+  setGoogleClientId: (id: string) => void;
 }
 
 export const useConfigStore = create<AppConfigState>()((set) => ({
@@ -31,10 +37,12 @@ export const useConfigStore = create<AppConfigState>()((set) => ({
   maxBundleBytes: 15 * 1024 * 1024, // fallback for older backends without the field
   searchFields: [], // empty = render no searched-fields hint (graceful)
   ga4MeasurementId: "", // empty = analytics OFF (self-hosted default)
+  googleClientId: "", // empty = Google sign-in not configured on this deployment
   setMaxUploadBytes: (bytes) => set({ maxUploadBytes: bytes }),
   setMaxBundleBytes: (bytes) => set({ maxBundleBytes: bytes }),
   setSearchFields: (fields) => set({ searchFields: fields }),
   setGa4MeasurementId: (id) => set({ ga4MeasurementId: id }),
+  setGoogleClientId: (id) => set({ googleClientId: id }),
 }));
 
 /** Bytes -> human MB label ("5 MB", "5.5 MB"). */

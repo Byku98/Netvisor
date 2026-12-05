@@ -56,11 +56,11 @@ spec:
                   name: netvisor-secrets
                   key: NETVISOR_ENCRYPTION_KEY
             # Enables Google sign-in — see the Secret file:
-            # - name: NETVISOR_GOOGLE_CLIENT_ID
-            #   valueFrom:
-            #     secretKeyRef:
-            #       name: netvisor-secrets
-            #       key: NETVISOR_GOOGLE_CLIENT_ID
+            - name: NETVISOR_GOOGLE_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: netvisor-secrets
+                  key: NETVISOR_GOOGLE_CLIENT_ID
             # tshark = richer dissection (built into the image), scapy = pure
             # Python fallback. Unset = auto-detect. The UI badge shows the mode:
             # - name: NETVISOR_PACKET_SOURCE
