@@ -24,15 +24,21 @@ sent still becomes a session from what NV has, with the shortfall audited
 its buffer after orphan_buffer_seconds.
 
 **Orphan sweep** (the B4 debt, PROTOCOL.md §5): a task stuck in
-starting/running/stopping whose agent connection is down (or has sent no
-frames) for longer than capture_orphan_threshold_sec (default 300 s —
-matched to the agent's orphan_buffer_seconds retention, so NV never
-finalizes while the agent might still re-deliver buffered chunks) is
-marked ORPHANED, audited, and its mission finalizes from the chunks
-already delivered. Implemented as a periodic sweep (cheap DB query over
-active tasks joined to agent connection state) — never a per-frame check.
-The sweeper thread is owned by the dialer thread lifecycle and disabled
-via NETVISOR_CAPTURE_ORPHAN_SWEEP_ENABLED=false (tests drive the sweep
+starting/running/stopping is marked ORPHANED when any of the sweep's
+stale criteria holds (connectivity-independent criteria included, so an
+agent that restarted mid-mission — alive, online, but no longer aware of
+the mission — can no longer strand it): the agent connection is down
+(status != "online", or no frames for longer than
+capture_orphan_threshold_sec, default 300 s — matched to the agent's
+orphan_buffer_seconds retention, so NV never finalizes while the agent
+might still re-deliver buffered chunks), OR the mission's capture window
+has been over beyond the threshold with no completion report, OR a stop
+request has gone unconfirmed for longer than the threshold. The
+transition is audited and the mission finalizes from the chunks already
+delivered. Implemented as a periodic sweep (cheap DB query over active
+tasks joined to agent connection state) — never a per-frame check. The
+sweeper thread is owned by the dialer thread lifecycle and disabled via
+NETVISOR_CAPTURE_ORPHAN_SWEEP_ENABLED=false (tests drive the sweep
 directly).
 
 **Retention** (capture_retention_days, 0 = infinite): follows the existing
@@ -68,6 +74,7 @@ from src.config import settings
 from src.db.engine import SessionLocal
 from src.db.models import (
     CaptureAgent,
+    CaptureAudit,
     CaptureChunk,
     CaptureMission,
     CaptureMissionTask,
@@ -540,14 +547,73 @@ def _sweep_finalize_and_publish(mission_id: str, *, retry: bool) -> None:
         log.exception("finalize publish failed for mission %s", mission_id)
 
 
+def _capture_window_over(mission: CaptureMission, cutoff: datetime) -> bool:
+    """Sweep criterion (ii): the mission's capture window
+    (started_at + requested_duration_sec) ended before ``cutoff`` —
+    threshold-length grace past the window end — with no completion
+    report from the agent. Conservative on missing data: a mission
+    without started_at or requested_duration_sec cannot be evaluated
+    and is NEVER swept by this criterion."""
+    started = _as_aware_utc(mission.started_at)
+    duration = mission.requested_duration_sec
+    if started is None or duration is None or duration <= 0:
+        return False
+    return started + timedelta(seconds=duration) < cutoff
+
+
+def _stop_request_stale(db: DbSession, task: CaptureMissionTask, cutoff: datetime) -> bool:
+    """Sweep criterion (iii): the task's stop request (the
+    mission_stop_requested audit row = the moment the task entered
+    "stopping") is older than ``cutoff``. The row is MISSION-scoped
+    (mission_service.stop_mission records it once with a "hosts" detail
+    list, no agent_cn) — matching by mission_id is the timestamp source
+    for every task of the mission, and the dialer's reconnect re-sends
+    never write another row. Conservative on missing data: without the
+    audit row the time in "stopping" cannot be measured and the task is
+    NEVER swept by this criterion."""
+    row = (
+        db.query(CaptureAudit)
+        .filter(
+            CaptureAudit.mission_id == task.mission_id,
+            CaptureAudit.action == "mission_stop_requested",
+        )
+        .order_by(CaptureAudit.id.desc())
+        .first()
+    )
+    if row is None:
+        return False
+    ts = _as_aware_utc(row.ts)
+    return ts is None or ts < cutoff
+
+
 def run_orphan_sweep(db: DbSession | None = None) -> list[dict]:
     """One sweep pass: mark stale active tasks ORPHANED, settle their
     missions, retry unfinalized terminal missions, and finalize/publish.
 
-    A task in starting/running/stopping is stale when its agent's
-    connection state says the agent has been unreachable for longer than
-    capture_orphan_threshold_sec: agent row missing (deleted agent),
-    status != "online", or last_seen_at older than the threshold. The
+    A task in starting/running/stopping is stale when ANY of these
+    criteria holds:
+
+    1. Agent unreachable (the original criterion): agent row missing
+       (deleted agent), status != "online", or last_seen_at older than
+       capture_orphan_threshold_sec — the agent cannot confirm anything.
+    2. Capture window expired (connectivity-INDEPENDENT): a starting or
+       running task whose mission started and whose capture window
+       (mission.started_at + mission.requested_duration_sec) ended more
+       than capture_orphan_threshold_sec ago with no completion report.
+       The agent enforces window_end itself, so an online agent that
+       stays silent past the grace is one that no longer KNOWS the
+       mission (it restarted) — the live evidence behind this criterion.
+       Missions without started_at/requested_duration_sec cannot be
+       evaluated and are skipped by this criterion.
+    3. Stop never confirmed (connectivity-INDEPENDENT): a stopping task
+       whose mission_stop_requested audit row is older than the
+       threshold — the agent was told to stop while apparently reachable
+       and never confirmed, i.e. it lost/never had the mission. The
+       audit row is the timestamp of the moment the task entered
+       "stopping"; a stopping task without one cannot be measured and is
+       skipped by this criterion.
+
+    Completed/stopped tasks are terminal and never candidates. The
     transition is a guarded UPDATE (WHERE state IN orphanable) so two
     concurrent sweeps can never double-orphan or double-audit a task.
 
@@ -562,21 +628,31 @@ def run_orphan_sweep(db: DbSession | None = None) -> list[dict]:
         threshold = max(1, settings.capture_orphan_threshold_sec)
         cutoff = datetime.now(UTC) - timedelta(seconds=threshold)
         candidates = (
-            db.query(CaptureMissionTask, CaptureAgent)
+            db.query(CaptureMissionTask, CaptureAgent, CaptureMission)
             .outerjoin(CaptureAgent, CaptureAgent.cn == CaptureMissionTask.agent_cn)
+            .join(CaptureMission, CaptureMission.id == CaptureMissionTask.mission_id)
             .filter(CaptureMissionTask.state.in_(ORPHANABLE_TASK_STATES))
             .all()
         )
         transitions: list[dict] = []
-        for task, agent in candidates:
+        for task, agent, mission in candidates:
             last_seen = _as_aware_utc(agent.last_seen_at if agent is not None else None)
             status = agent.status if agent is not None else "missing"
+            reason = "agent_unreachable"
             stale = (
                 agent is None
                 or status != "online"
                 or last_seen is None
                 or last_seen < cutoff
             )
+            if not stale and task.state in ("starting", "running"):
+                stale = _capture_window_over(mission, cutoff)
+                if stale:
+                    reason = "capture_window_expired"
+            if not stale and task.state == mission_service.STOPPING_TASK_STATE:
+                stale = _stop_request_stale(db, task, cutoff)
+                if stale:
+                    reason = "stop_unconfirmed"
             if not stale:
                 continue
             claimed = (
@@ -600,6 +676,7 @@ def run_orphan_sweep(db: DbSession | None = None) -> list[dict]:
                     "last_seen_at": (
                         last_seen.isoformat() if last_seen is not None else None
                     ),
+                    "reason": reason,
                 },
             )
             transitions.append(

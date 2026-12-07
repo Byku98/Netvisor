@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sync"
@@ -412,6 +413,17 @@ func (a *Agent) runMission(ms *Mission) {
 			for {
 				pkt, ts, err := src.ReadPacket()
 				if err != nil {
+					if errors.Is(err, capture.ErrReadTimeout) {
+						// Read-tick (SO_RCVTIMEO): not a failure — check
+						// the mission context and keep reading. This is
+						// what makes STOP responsive on quiet interfaces.
+						select {
+						case <-ms.ctx.Done():
+							return
+						default:
+							continue
+						}
+					}
 					select {
 					case <-ms.ctx.Done():
 						return // expected during shutdown

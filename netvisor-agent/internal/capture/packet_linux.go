@@ -24,6 +24,12 @@ const (
 	packetAddMembership  = 1
 	packetDropMembership = 2
 	packetMrPromisc      = 1
+
+	// SOL_SOCKET / SO_RCVTIMEO for the capture read timeout (values from
+	// linux/socket.h; not exported by every Go stdlib version).
+	solSocket   = 1
+	soRcvTimeo  = 20
+	rcvTimeoutUsec = 500000 // 500 ms — the read-tick cadence
 )
 
 // Source reads packets from one interface via AF_PACKET.
@@ -96,6 +102,16 @@ func OpenInterface(name string, opts OpenOptions) (*Source, error) {
 		}
 	}
 
+	// Read timeout (SO_RCVTIMEO, 500 ms): a blocking read would otherwise
+	// wait for the NEXT packet before the mission loop can notice a stop
+	// request - on a quiet filtered interface that meant STOP taking up to
+	// a minute (live finding). The timeout tick surfaces as ErrReadTimeout.
+	tv := &syscall.Timeval{Sec: 0, Usec: rcvTimeoutUsec}
+	if err := syscall.SetsockoptTimeval(fd, solSocket, soRcvTimeo, tv); err != nil {
+		syscall.Close(fd)
+		return nil, fmt.Errorf("rcvtimeo %s: %w", name, err)
+	}
+
 	buf := make([]byte, opts.Snaplen+64)
 	return &Source{name: name, fd: fd, buf: buf}, attachErr
 }
@@ -109,6 +125,14 @@ func (s *Source) Name() string { return s.name }
 func (s *Source) ReadPacket() ([]byte, time.Time, error) {
 	n, err := syscall.Read(s.fd, s.buf)
 	if err != nil {
+		// SO_RCVTIMEO: a read timeout is NOT a failure — the caller's
+		// loop checks its own context and retries (this is what makes
+		// STOP responsive: without a timeout the blocking read would
+		// wait for the NEXT packet before noticing a stop request,
+		// which on a quiet filtered interface can take minutes).
+		if err == syscall.EAGAIN || err == syscall.EWOULDBLOCK || err == syscall.EINTR {
+			return nil, time.Time{}, ErrReadTimeout
+		}
 		return nil, time.Time{}, err
 	}
 	return s.buf[:n], time.Now(), nil

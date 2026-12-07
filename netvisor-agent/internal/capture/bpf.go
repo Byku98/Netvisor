@@ -23,6 +23,12 @@ import (
 // compile elsewhere.
 var ErrNoBPFAttach = errors.New("BPF attach failed, userspace filtering only")
 
+// ErrReadTimeout signals a read-timeout tick (SO_RCVTIMEO) — not a failure:
+// the mission reader loop checks its context and retries. Defined here
+// (cross-platform) because the mission runner on any platform must be able
+// to recognize it.
+var ErrReadTimeout = errors.New("read timeout (SO_RCVTIMEO tick)")
+
 // Insn is one classic BPF instruction (field-compatible with Linux
 // syscall.BpfInstruction; declared here so this file compiles everywhere).
 type Insn struct {

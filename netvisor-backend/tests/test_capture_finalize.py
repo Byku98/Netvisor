@@ -165,14 +165,29 @@ def _store_chunk(mission_id: str, agent_cn: str, seq: int, gz: bytes) -> None:
     assert result.outcome == "stored", result.outcome
 
 
-def _make_mission(owner_id: str, agent_cn: str, *, task_state: str = "completed") -> str:
+def _make_mission(
+    owner_id: str,
+    agent_cn: str,
+    *,
+    task_state: str = "completed",
+    started_at: datetime | None = None,
+    requested_duration_sec: int | None = None,
+    stop_requested_at: datetime | None = None,
+) -> str:
     """A mission + one task in the given state, committed (direct-DB path
-    for the deterministic finalize/sweep/retention tests)."""
+    for the deterministic finalize/sweep/retention tests).
+
+    started_at/requested_duration_sec feed the sweep's
+    capture_window_expired criterion; stop_requested_at backdates the
+    mission_stop_requested audit row (the sweep's stop_unconfirmed
+    timestamp source)."""
     with SessionLocal() as session:
         mission = CaptureMission(
             owner_user_id=owner_id,
             reason="finalize test",
             state=task_state,
+            started_at=started_at,
+            requested_duration_sec=requested_duration_sec,
         )
         session.add(mission)
         session.flush()
@@ -184,6 +199,15 @@ def _make_mission(owner_id: str, agent_cn: str, *, task_state: str = "completed"
                 state=task_state,
             )
         )
+        if stop_requested_at is not None:
+            session.add(
+                CaptureAudit(
+                    ts=stop_requested_at,
+                    action="mission_stop_requested",
+                    mission_id=mission.id,
+                    agent_cn=agent_cn,
+                )
+            )
         session.commit()
         return mission.id
 
@@ -705,6 +729,166 @@ class TestOrphanSweep:
             if t["mission_id"] == mission_id
         ]
         assert len(_audit_rows(mission_id, "mission_orphaned")) == 1
+
+    def test_capture_window_expired_online_agent_orphaned(
+        self, finalize_env, user
+    ):
+        """Sweep criterion (ii), the live-bug regression: an ONLINE agent
+        whose mission's capture window ended long ago without a
+        completion report (the agent restarted and no longer knows the
+        mission) must be orphaned by the sweep — not just silently
+        tolerated because the connection looks healthy."""
+        u, _ = user
+        cn = _unique_cn()
+        now = datetime.now(UTC)
+        threshold = settings.capture_orphan_threshold_sec
+        started = now - timedelta(seconds=2 * threshold + 300)
+        mission_id = _make_mission(
+            u.id,
+            cn,
+            task_state="running",
+            started_at=started,
+            requested_duration_sec=300,
+        )
+        _ensure_agent(cn, status="online")
+        with SessionLocal() as session:
+            agent = session.get(CaptureAgent, cn)
+            agent.last_seen_at = now  # fresh hello: looks perfectly healthy
+            session.commit()
+
+        mine = [
+            t
+            for t in capture_lifecycle.run_orphan_sweep()
+            if t["mission_id"] == mission_id
+        ]
+        assert mine == [{"mission_id": mission_id, "agent_cn": cn}]
+        task = _latest_task(cn)
+        assert task.state == "orphaned"
+        mission = _db_read(lambda s: s.get(CaptureMission, mission_id))
+        assert mission.state == "orphaned"
+        assert mission.ended_at is not None
+        orphaned = _audit_rows(mission_id, "mission_orphaned")
+        assert len(orphaned) == 1
+        assert orphaned[0].detail["reason"] == "capture_window_expired"
+
+    def test_unconfirmed_stop_online_agent_orphaned(self, finalize_env, user):
+        """Sweep criterion (iii): a task stuck in "stopping" past the
+        threshold while its agent stays ONLINE (the agent lost/never had
+        the mission — e.g. the pre-FIX-A agent answering an unknown stop
+        with an audit event only) must be orphaned regardless of
+        connectivity."""
+        u, _ = user
+        cn = _unique_cn()
+        now = datetime.now(UTC)
+        threshold = settings.capture_orphan_threshold_sec
+        mission_id = _make_mission(
+            u.id,
+            cn,
+            task_state="stopping",
+            stop_requested_at=now - timedelta(seconds=threshold + 60),
+        )
+        _ensure_agent(cn, status="online")
+        with SessionLocal() as session:
+            agent = session.get(CaptureAgent, cn)
+            agent.last_seen_at = now
+            session.commit()
+
+        mine = [
+            t
+            for t in capture_lifecycle.run_orphan_sweep()
+            if t["mission_id"] == mission_id
+        ]
+        assert mine == [{"mission_id": mission_id, "agent_cn": cn}]
+        task = _latest_task(cn)
+        assert task.state == "orphaned"
+        orphaned = _audit_rows(mission_id, "mission_orphaned")
+        assert len(orphaned) == 1
+        assert orphaned[0].detail["reason"] == "stop_unconfirmed"
+
+    def test_sweep_spares_online_agent_missions_within_window(
+        self, finalize_env, user
+    ):
+        """Connectivity-independent criteria must be conservative: a
+        running task whose capture window is still open, and a stopping
+        task younger than the threshold, stay untouched while the agent
+        is online."""
+        u, _ = user
+        now = datetime.now(UTC)
+        cn_running = _unique_cn()
+        running_id = _make_mission(
+            u.id,
+            cn_running,
+            task_state="running",
+            started_at=now - timedelta(seconds=60),
+            requested_duration_sec=300,
+        )
+        cn_stopping = _unique_cn()
+        stopping_id = _make_mission(
+            u.id,
+            cn_stopping,
+            task_state="stopping",
+            stop_requested_at=now - timedelta(seconds=5),
+        )
+        for cn in (cn_running, cn_stopping):
+            _ensure_agent(cn, status="online")
+            with SessionLocal() as session:
+                agent = session.get(CaptureAgent, cn)
+                agent.last_seen_at = now
+                session.commit()
+
+        mine = [
+            t
+            for t in capture_lifecycle.run_orphan_sweep()
+            if t["mission_id"] in (running_id, stopping_id)
+        ]
+        assert mine == []
+        assert _latest_task(cn_running).state == "running"
+        assert _latest_task(cn_stopping).state == "stopping"
+        assert len(_audit_rows(running_id, "mission_orphaned")) == 0
+        assert len(_audit_rows(stopping_id, "mission_orphaned")) == 0
+
+    def test_sweep_never_touches_terminal_tasks(self, finalize_env, user):
+        """Completed/stopped tasks are terminal: even with a long-expired
+        capture window and a reachable agent they are never candidates
+        for the sweep."""
+        u, _ = user
+        now = datetime.now(UTC)
+        started = now - timedelta(seconds=2 * settings.capture_orphan_threshold_sec + 300)
+        cn_completed = _unique_cn()
+        completed_id = _make_mission(
+            u.id,
+            cn_completed,
+            task_state="completed",
+            started_at=started,
+            requested_duration_sec=300,
+        )
+        cn_stopped = _unique_cn()
+        stopped_id = _make_mission(
+            u.id,
+            cn_stopped,
+            task_state="stopped",
+            started_at=started,
+            requested_duration_sec=300,
+            stop_requested_at=now
+            - timedelta(seconds=settings.capture_orphan_threshold_sec + 60),
+        )
+        for cn in (cn_completed, cn_stopped):
+            _ensure_agent(cn, status="online")
+            with SessionLocal() as session:
+                agent = session.get(CaptureAgent, cn)
+                agent.last_seen_at = now
+                session.commit()
+
+        mine = [
+            t
+            for t in capture_lifecycle.run_orphan_sweep()
+            if t["mission_id"] in (completed_id, stopped_id)
+        ]
+        assert mine == []
+        assert _latest_task(cn_completed).state == "completed"
+        assert _latest_task(cn_stopped).state == "stopped"
+        assert len(_audit_rows(completed_id, "mission_orphaned")) == 0
+        assert len(_audit_rows(stopped_id, "mission_orphaned")) == 0
 
     def test_sweep_retries_unfinalized_terminal_missions(
         self, finalize_env, user, monkeypatch
