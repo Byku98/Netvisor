@@ -39,7 +39,10 @@ Manual steps, if you prefer:
 1. `docker build -t tbyczek/netvisor:latest .` (dev box, repo root)
 2. `docker save tbyczek/netvisor:latest | gzip > /tmp/netvisor-latest.tar.gz`
 3. `scp /tmp/netvisor-latest.tar.gz <user>@192.168.1.125:/tmp/`
-4. On the minipc: `sudo mv /tmp/netvisor-latest.tar.gz /var/lib/rancher/k3s/agent/images/`
+4. On the minipc: `sudo mkdir -p /var/lib/rancher/k3s/agent/images && sudo mv /tmp/netvisor-latest.tar.gz /var/lib/rancher/k3s/agent/images/`
+   - `mkdir -p` is NOT optional: on a fresh k3s install the dir does not
+     exist and `mv` onto it fails with ENOTDIR. Verified live: the agent's
+     watcher picks up a newly created dir — no k3s restart needed.
 5. Verify the import — it is asynchronous, so retry for up to ~30 s
    (`sleep 2` between tries) before concluding failure:
    `sudo k3s ctr images ls | grep netvisor:latest`
@@ -53,6 +56,13 @@ Manual steps, if you prefer:
    - Mandatory. The tag is unchanged (`latest`) and
      `imagePullPolicy: IfNotPresent` means a RUNNING pod keeps its old
      container image — only a new pod picks up the freshly imported one.
+   - ⚠️ A restart only re-creates pods of the LIVE deployment spec. If the
+     cluster still runs a manifest that pins an old version tag (pre-
+     latest-only install), restart alone redeploys the OLD image — apply
+     the repo manifest first:
+     `kubectl apply -f deploy/kubernetes/30-deployment.yaml`.
+     This is a ONE-TIME migration step; afterwards restart alone suffices.
+     Verified live: a restart without the apply kept serving 1.14.6.
 8. Verify: pod is Running with no pull errors
    (`kubectl -n netvisor get pods`, `kubectl -n netvisor describe pod`),
    and the `version` field in `/api/config` matches the code you just built.
@@ -69,7 +79,8 @@ Old images are dead weight. Once the new version is verified running:
 - Minipc: `sudo k3s crictl rmi --prune` — removes UNREFERENCED images, which
   is exactly what a re-point leaves behind: after the import `latest` maps
   to the new digest, so there is usually no old tag left to `images rm`;
-  containerd GC covers the rest.
+  containerd GC covers the rest. On a slow disk the prune can hit
+  `DeadlineExceeded` on individual images — just re-run it until quiet.
 
 ## Release path
 

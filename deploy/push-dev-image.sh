@@ -45,7 +45,12 @@ baseline="$(minipc_digest)"
 echo "      baseline: ${baseline:-<none yet - first import>}"
 
 echo "[5/6] Moving the tarball into ${IMPORT_DIR} and waiting for the import ..."
-ssh "${MINIPC_USER}@${MINIPC_HOST}" "sudo mv /tmp/${TARBALL_NAME} ${IMPORT_DIR}/"
+# The import dir may not exist on a fresh k3s install (mv with a trailing
+# slash onto a missing dir fails with ENOTDIR) — create it first. Verified
+# live: the k3s agent's watcher picks up a newly created dir, no restart
+# of k3s needed.
+ssh "${MINIPC_USER}@${MINIPC_HOST}" \
+  "sudo mkdir -p ${IMPORT_DIR} && sudo mv /tmp/${TARBALL_NAME} ${IMPORT_DIR}/"
 
 # k3s auto-import is asynchronous - the digest may lag a few seconds.
 imported=0
