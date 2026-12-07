@@ -2,6 +2,22 @@
 
 All notable changes to NetVisor. Format: keep-a-changelog; semver tags.
 
+## v1.14.4 — 2026-12-07
+
+> ⚠️ **DATABASE MIGRATIONS**: none beyond v1.14.0.
+
+### Changed
+
+- **Live Capture flow polish** (user feedback round):
+  - the Live Capture entry is ALWAYS present in the profile menu (also
+    while already on the Capture page)
+  - a finished mission shows a prominent "Browse captured traffic"
+    button — the resulting session opens in one click
+  - a "New mission" button in the mission detail + the composer stays
+    visible alongside finished missions
+  - stop buttons unified (the grey placeholder box on finished missions
+    is gone)
+
 ## v1.14.3 — 2026-12-07
 
 > ⚠️ **DATABASE MIGRATIONS**: none beyond v1.14.0.
