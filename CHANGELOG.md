@@ -2,6 +2,23 @@
 
 All notable changes to NetVisor. Format: keep-a-changelog; semver tags.
 
+## v1.14.5 — 2026-12-07
+
+> ⚠️ **DATABASE MIGRATIONS**: none beyond v1.14.0.
+
+### Changed
+
+- **Live capture, round 2** (user feedback):
+  - "My Sessions" reachable from the Live Capture header
+  - the mandatory text field is now the **capture name** (was "reason");
+    same-name captures get the date appended to the session name —
+    "Name (07.12.2026)", full timestamp on a second collision (per
+    owner; other owners unaffected)
+  - **one capture at a time** — starting a new capture is blocked while
+    any of the user's missions is non-terminal (amber hint above the
+    composer; fields stay editable)
+  - stop buttons are text-only (icons removed)
+
 ## v1.14.4 — 2026-12-07
 
 > ⚠️ **DATABASE MIGRATIONS**: none beyond v1.14.0.
