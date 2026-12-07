@@ -77,6 +77,60 @@ tree clean, = origin, NOT merged. `main` untouched.
   `feat/capture-live-ui` - the FE branch stays blocked until it
   lands).
 
+## 2026-12-05/07 — LIVE CAPTURE UI SHIPPED (Branch 3) + 3 UX rounds z live-testingu na k3s klastrze
+
+**Shipped:**
+
+- **Branch 3 `feat/capture-live-ui`** — merged to main (46de066, squash
+  z 4 commitów: milestone A Capture page + missions list + stops,
+  backend GET /api/capture/agents, milestone B live view SSE + merged
+  growing graph). Review gate: Standards+Spec PASS-WITH-NOTES; fixy w
+  27f0456 (mock DEV-hard-gate, inline duplikaty, status union narrowing,
+  kanoniczny zbiór stanów terminalnych). Release v1.14.0→v1.14.2.
+- **v1.14.4 flow polish (user feedback round 1):** Live Capture z
+  każdego widoku (persistent top-bar button — **user korekta: wpis w
+  menu ZAWSZE widoczny** zamiast przycisku, także na stronie Capture);
+  CTA „Przeglądaj przechwycony ruch" (duży, w banerze terminalnym +
+  karcie + wierszach misji, realna nawigacja przez onLoadSession);
+  „Nowa misja" w detalach misji + composer obok terminalnych; stop-
+  buttons unified (szary ghost-box na zakończonych misjach zniknął).
+- **v1.14.5 round 2 (user feedback):** „Moje sesje" dostępne z nagłówka
+  Live Capture; pole „Powód" → **„Nazwa przechwytywania"** (placeholder
+  „oznaczy powstałą sesję"); **one-capture-at-a-time** (composer start
+  gated przy nieterminalnej misji usera — bursztynowy hint, pola
+  edytowalne); stop-buttons **TEXT-ONLY** (ikony usunięte per user).
+- **v1.14.6 backend pod spodem:** misja z user-stop kończy się
+  „completed" (nie „stopped"); `MissionOut.session_filename` — finalna
+  nazwa sesji (z datowym dedupem) na liście i w szczegółach misji.
+- **v1.14.3 semantics (user decision):** checkbox „capture everything"
+  ZNIKONITY — **pusty wybór = przechwytywanie WSZYSTKIEGO** (porty
+  puste = bez filtra portów [backend derive capture_all]; interfejsy
+  puste = wszystkie zatwierdzone [agent rezoluuje z allowlisty]);
+  niezatwierdzone porty/interfejsy widoczne-wyłączone z dopiskiem
+  „(niezatwierdzony)".
+
+**Live cluster verification (Chrome, zero console errors):** login
+modal bez crasha na deploymentie bez Google OAuth (fix w v1.14.2),
+Live Capture page z dropdownami (cni0 wybieralny po rozszerzeniu
+allowlisty, down/niezatwierdzone disabled), menu profilu z zawsze-
+obecnym wpisem.
+
+**Nauki procesowe:**
+- Przy modyfikacji plików z em-dash: EDIT TOOL, nie PowerShell
+  Get/Set-Content roundtrip (mojibake â€" + BOM psuje Go JSON).
+- `netvisor-agent/bin/` w głównym .gitignore (binarki wchodziły do
+  commitów 2× przez `git add katalog` przy build-artefaktach w tree).
+- Branch hygiene: nie wycinać nowej gałęzi będąc na innej feature-
+  gałęzi (mieszane commity — reviewer wyłapał).
+
+**Pozostałe otwarte (FE):** a11y dropdownów (Esc globalny zamyka
+wszystkie, brak strzałek); `text-blue-300` w SelectedRow — słabszy
+kontrast na light (pre-existing wzorzec).
+
+---
+
+---
+
 ---
 
 ## 2026-12-02 — LIVE CAPTURE AGENTS specced (entry 2 of 2 for the date, after the INFRA session): FE branch PLANNED (`feat/capture-live-ui`, P3) — nothing to implement yet
