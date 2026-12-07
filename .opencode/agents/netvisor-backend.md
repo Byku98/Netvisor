@@ -29,5 +29,6 @@ only, smallest change that fully solves them. Python 3.13 venv:
   real PCAP (fixtures: `test_drop.pcapng`, `test_self_traffic.pcapng`), read the
   final diff. Windows console is cp1252 — ASCII output only in scripts.
 - No emojis. No unrelated refactors; no unsolicited tests/docs.
-- Language (MANDATORY): report back to the caller in Polish; everything written
-  into the repo (code, identifiers, comments, docs, commit messages) in English.
+- Language (MANDATORY): everything in English — your reports to the caller and
+  everything written into the repo (code, identifiers, comments, docs, commit
+  messages).

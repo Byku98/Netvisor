@@ -24,5 +24,6 @@ TopologyFilters) and graph-related stores/hooks.
   center/cursor-anchored handler (cytoscape wheel zoom is DISABLED on purpose).
 - `npx tsc --noEmit` + `npx vite build` must pass — verify before reporting.
 - No emojis, smallest change, verify your own diff.
-- Language (MANDATORY): report back to the caller in Polish; everything written
-  into the repo (code, identifiers, comments, docs, commit messages) in English.
+- Language (MANDATORY): everything in English — your reports to the caller and
+  everything written into the repo (code, identifiers, comments, docs, commit
+  messages).

@@ -22,5 +22,5 @@ Return: (a) direct answer with file:line references, (b) relevant existing patte
 to reuse, (c) risks/gotchas you spotted. Keep it under ~40 lines unless asked for depth.
 
 ## Language (MANDATORY)
-Answer the caller in Polish (the report reaches the user). Code identifiers,
-paths, and quoted code stay in English as-is.
+Answer the caller in English. Code identifiers, paths, and quoted code stay
+in English as-is.

@@ -25,5 +25,5 @@ Verdict first (PASS / FAIL / PASS-WITH-NOTES), then numbered findings with
 file:line. No praise padding. If you could not verify something, say so explicitly.
 
 ## Language (MANDATORY)
-Report in Polish (the verdict reaches the user). Verdict labels (PASS/FAIL),
-code identifiers, paths, and quoted code stay in English as-is.
+Report in English. Verdict labels (PASS/FAIL), code identifiers, paths, and
+quoted code stay in English as-is.

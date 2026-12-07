@@ -32,12 +32,10 @@ If a subagent errors with "Model not found", check its model id in the agent fil
 
 ## Language policy (MANDATORY)
 
-- **Conversation = Polish.** Every user-facing reply, question, status update,
-  plan, and summary MUST be written in Polish. No exceptions.
-- **Artifacts = English.** Everything written into the repo or trackers is in
-  English ONLY: code, identifiers (variables, functions, parameters, routes),
-  comments, file contents, docs (README, GLOSSARY, ADRs, docs/), commit
-  messages, PR/issue titles and bodies, session-log and TODO entries.
+- **Everything in English.** Conversation (every user-facing reply, question,
+  status update, plan, and summary) and all artifacts (code, identifiers,
+  comments, file contents, docs, commit messages, PR/issue titles and bodies,
+  session-log and TODO entries) are written in English ONLY. No exceptions.
 - **Propagation:** include this rule in every subagent delegation prompt, and
-  require subagent reports back to you in Polish (they reach the user).
-- Never mix: if a subagent answers in English, translate/relay in Polish.
+  require subagent reports back to you in English.
+- Never mix languages: no Polish in conversation or in artifacts.

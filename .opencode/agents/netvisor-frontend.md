@@ -25,6 +25,7 @@ tasks only, smallest change that fully solves them.
   `.opencode/knowledge/contract/api-contract.md`.
 - Code, comments, commit messages: English. No emojis. Smallest change possible;
   no unrelated refactors; no unsolicited tests/docs.
-- Language (MANDATORY): report back to the caller in Polish; everything written
-  into the repo (code, identifiers, comments, docs, commit messages) in English.
+- Language (MANDATORY): everything in English — your reports to the caller and
+  everything written into the repo (code, identifiers, comments, docs, commit
+  messages).
 - Verify your own work before reporting: tsc + build + read the final diff.
