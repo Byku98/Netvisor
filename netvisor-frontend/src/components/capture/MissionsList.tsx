@@ -9,6 +9,7 @@ import {
   isMissionStopRequested,
   isMissionStoppable,
   StateChip,
+  StopButton,
   TaskRow,
 } from "@/components/capture/capture-status";
 import {
@@ -16,10 +17,8 @@ import {
   ChevronDown,
   ChevronRight,
   ExternalLink,
-  Loader2,
   Radio,
   RefreshCw,
-  Square,
 } from "lucide-react";
 
 interface MissionsListProps {
@@ -142,34 +141,24 @@ export function MissionsList({
                     <Activity className="h-3.5 w-3.5" />
                   </button>
                 )}
+                {/* Finished missions link straight to their session — a
+                    labeled button, not a subtle icon. */}
                 {mission.session_id && (
                   <button
                     type="button"
                     onClick={() => onOpenSession(mission.session_id as string)}
                     title={t("openSession")}
-                    className="p-1.5 text-zinc-500 hover:text-blue-300 transition-colors"
+                    className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs rounded-lg bg-blue-600 hover:bg-blue-500 text-white transition-colors"
                   >
-                    <ExternalLink className="h-3.5 w-3.5" />
+                    <ExternalLink className="h-3 w-3" />
+                    {t("openSession")}
                   </button>
                 )}
-                <button
-                  type="button"
+                <StopButton
+                  stoppable={stoppable}
+                  inFlight={stopInFlight}
                   onClick={() => onStop(mission.id)}
-                  disabled={!stoppable || stopInFlight}
-                  title={stoppable ? t("captureStop") : t("captureStopTerminal")}
-                  className={
-                    stoppable
-                      ? "flex items-center gap-1.5 px-2.5 py-1.5 text-xs rounded-lg bg-rose-950/70 text-rose-300 hover:bg-rose-900/40 transition-colors"
-                      : "flex items-center gap-1.5 px-2.5 py-1.5 text-xs rounded-lg bg-zinc-800/60 text-zinc-600 cursor-not-allowed"
-                  }
-                >
-                  {stopInFlight ? (
-                    <Loader2 className="h-3 w-3 animate-spin" />
-                  ) : (
-                    <Square className="h-3 w-3" />
-                  )}
-                  {stopInFlight ? t("captureStopping") : t("captureStop")}
-                </button>
+                />
               </div>
             </div>
 

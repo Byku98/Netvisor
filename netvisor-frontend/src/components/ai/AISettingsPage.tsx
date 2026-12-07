@@ -105,6 +105,8 @@ interface AISettingsPageProps {
   onMySessions: () => void;
   /** Go back to the upload screen (header "New Session"). */
   onNewSession: () => void;
+  /** Navigate to the Live Capture page (header top-bar button). */
+  onCapture?: () => void;
   /** Reopen the AI chat panel — offered after saving a key (needs a loaded capture). */
   onBackToChat?: () => void;
 }
@@ -115,6 +117,7 @@ export function AISettingsPage({
   onHome,
   onMySessions,
   onNewSession,
+  onCapture,
   onBackToChat,
 }: AISettingsPageProps) {
   const { t } = useI18n();
@@ -409,6 +412,7 @@ export function AISettingsPage({
         onMySessions={onMySessions}
         onNewSession={onNewSession}
         onAISettings={() => {}}
+        onCapture={onCapture}
       />
 
       <main className="flex-1 p-6">

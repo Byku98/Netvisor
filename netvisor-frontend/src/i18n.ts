@@ -355,6 +355,7 @@ const dict = {
     captureLiveTerminalSummary:
       "This mission has ended. Its full capture is available as a standard session.",
     captureViewLive: "View live graph",
+    browseCapturedTraffic: "Browse captured traffic",
     counterPackets: "Packets",
     counterBytes: "Bytes",
     counterChunksSent: "Chunks sent",
@@ -713,6 +714,7 @@ const dict = {
     captureLiveTerminalSummary:
       "Ta misja się zakończyła. Pełne przechwytywanie jest dostępne jako zwykła sesja.",
     captureViewLive: "Zobacz graf na żywo",
+    browseCapturedTraffic: "Przeglądaj przechwycony ruch",
     counterPackets: "Pakiety",
     counterBytes: "Bajty",
     counterChunksSent: "Wysłane fragmenty",

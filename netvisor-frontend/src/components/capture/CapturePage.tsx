@@ -26,10 +26,15 @@ import {
 } from "@/components/capture/AgentCard";
 import { MissionsList } from "@/components/capture/MissionsList";
 import { MissionDetail } from "@/components/capture/MissionDetail";
-import { isMissionStoppable, parseHostsInput } from "@/components/capture/capture-status";
+import {
+  isMissionStoppable,
+  parseHostsInput,
+  StopButton,
+} from "@/components/capture/capture-status";
+import { isTerminalMissionState } from "@/lib/mission-topology";
 import { useAuthStore } from "@/stores/auth.store";
 import { useI18n } from "@/i18n";
-import { Loader2, Radio, Square, X } from "lucide-react";
+import { Loader2, Radio, X } from "lucide-react";
 
 /**
  * Mission duration cap. The deployment's capture_max_mission_duration_sec
@@ -193,6 +198,14 @@ export function CapturePage({
     [],
   );
 
+  /** "New mission": drop the detail view and return to the composer,
+   *  scrolled into view so the next capture starts right away. */
+  const newMission = useCallback(() => {
+    setDetailMission(null);
+    setDetailError(null);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }, []);
+
   const stopOne = async (missionId: string) => {
     if (!confirm(t("captureStopConfirm"))) return;
     setStopError(null);
@@ -239,6 +252,144 @@ export function CapturePage({
 
   const stoppableCount = missions.filter((m) => isMissionStoppable(m.state)).length;
 
+  /** The mission composer, extracted so it can render both on its own
+   *  (default view) and below a finished mission's detail view. */
+  const composer = (
+    <section className="bg-zinc-900 border border-zinc-800 rounded-lg p-5 space-y-5">
+      <div>
+        <h3 className="text-lg font-semibold text-zinc-100">
+          {t("captureNewMission")}
+        </h3>
+        <p className="text-xs text-zinc-500 mt-0.5">{t("captureAgentsHint")}</p>
+      </div>
+
+      {/* Agents */}
+      {agentsLoading ? (
+        <div className="text-center py-8">
+          <div className="h-6 w-6 animate-spin rounded-full border-2 border-zinc-400 border-t-transparent mx-auto" />
+          <p className="text-zinc-500 mt-3">{t("captureLoadingAgents")}</p>
+        </div>
+      ) : agentsError ? (
+        <div className="text-center py-8 space-y-2">
+          <p className="text-red-400">{agentsError}</p>
+          <p className="text-xs text-zinc-600">{t("captureAgentsErrorHint")}</p>
+          <button
+            onClick={loadAgents}
+            className="px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs rounded-lg transition-colors"
+          >
+            {t("retry")}
+          </button>
+        </div>
+      ) : agents.length === 0 ? (
+        <div className="text-center py-8">
+          <Radio className="h-10 w-10 text-zinc-700 mx-auto mb-3" />
+          <p className="text-zinc-500">{t("captureNoAgents")}</p>
+          <p className="text-sm text-zinc-600 mt-1">{t("captureNoAgentsHint")}</p>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {agents.map((agent) => (
+            <AgentCard
+              key={agent.cn}
+              agent={agent}
+              selection={selections[agent.cn] ?? EMPTY_HOST_SELECTION}
+              onChange={(next) => setSelection(agent.cn, next)}
+            />
+          ))}
+        </div>
+      )}
+
+      {/* Optional IP constraints (either side — the filter's
+          `hosts` matches src OR dst, one address family) */}
+      <div>
+        <label className="block text-xs font-medium text-zinc-400 mb-1">
+          {t("captureHostsLabel")}
+        </label>
+        <input
+          type="text"
+          value={hostsInput}
+          onChange={(e) => onHostsInputChange(e.target.value)}
+          placeholder={t("captureHostsPlaceholder")}
+          className="w-full rounded-lg bg-zinc-800 border border-zinc-700 px-3 py-2 text-sm text-zinc-200 placeholder-zinc-600 outline-none focus:border-blue-500"
+        />
+        {hostsError ? (
+          <p className="text-[11px] text-rose-400 mt-1">
+            {hostsError === "invalid"
+              ? t("captureIpInvalid")
+              : t("captureIpMixedFamily")}
+          </p>
+        ) : (
+          <p className="text-[11px] text-zinc-600 mt-1">{t("captureIpHint")}</p>
+        )}
+      </div>
+
+      {/* Mandatory reason + duration */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="md:col-span-2">
+          <label className="block text-xs font-medium text-zinc-400 mb-1">
+            {t("captureReasonLabel")}
+          </label>
+          <textarea
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            placeholder={t("captureReasonPlaceholder")}
+            rows={2}
+            className="w-full rounded-lg bg-zinc-800 border border-zinc-700 px-3 py-2 text-sm text-zinc-200 placeholder-zinc-600 outline-none focus:border-blue-500 resize-none"
+          />
+        </div>
+        <div>
+          <label className="block text-xs font-medium text-zinc-400 mb-1">
+            {t("captureDurationLabel")}
+          </label>
+          <select
+            value={durationSec}
+            onChange={(e) => setDurationSec(Number(e.target.value))}
+            className="w-full rounded-lg bg-zinc-800 border border-zinc-700 px-3 py-2 text-sm text-zinc-200 outline-none focus:border-blue-500"
+          >
+            {DURATION_MINUTES.map((m) => (
+              <option key={m} value={m * 60}>
+                {t("captureDurationMinutes").replace("{n}", String(m))}
+              </option>
+            ))}
+          </select>
+          <p className="text-[11px] text-zinc-600 mt-1">
+            {t("captureDurationMax").replace(
+              "{n}",
+              String(MAX_DURATION_SEC / 60),
+            )}
+          </p>
+        </div>
+      </div>
+
+      {/* Submit */}
+      <div className="space-y-2">
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={handleSubmit}
+            disabled={!canSubmit}
+            title={
+              canSubmit ? t("captureStart") : t("captureSelectAgent")
+            }
+            className={
+              canSubmit
+                ? "flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-sm rounded-lg transition-colors"
+                : "flex items-center gap-2 px-4 py-2 bg-blue-600/40 text-white/60 text-sm rounded-lg cursor-not-allowed"
+            }
+          >
+            {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
+            {submitting ? t("captureStarting") : t("captureStart")}
+          </button>
+        </div>
+        {submitError && (
+          <div className="bg-rose-950/90 border border-rose-800 text-rose-300 rounded-lg px-4 py-2 text-sm">
+            {t("captureErrorCreate")}: {submitError}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+
   return (
     <div className="min-h-screen flex flex-col">
       <AppHeader
@@ -258,26 +409,15 @@ export function CapturePage({
                 {t("captureOperator")}: <span className="text-zinc-300">{user.username}</span>
               </span>
             </div>
-            <button
-              type="button"
+            <StopButton
+              size="lg"
+              stoppable={stoppableCount > 0}
+              inFlight={stopAllRunning}
+              showWhenDisabled
+              label={stopAllRunning ? t("captureStopping") : t("captureStopAll")}
+              disabledTitle={stoppableCount === 0 ? t("captureStopAllNone") : undefined}
               onClick={stopAll}
-              disabled={stoppableCount === 0 || stopAllRunning}
-              title={
-                stoppableCount === 0 ? t("captureStopAllNone") : t("captureStopAllConfirm")
-              }
-              className={
-                stoppableCount > 0 && !stopAllRunning
-                  ? "flex items-center gap-2 px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white text-sm rounded-lg transition-colors"
-                  : "flex items-center gap-2 px-4 py-2 bg-zinc-800/60 text-zinc-600 text-sm rounded-lg cursor-not-allowed"
-              }
-            >
-              {stopAllRunning ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Square className="h-4 w-4" />
-              )}
-              {stopAllRunning ? t("captureStopping") : t("captureStopAll")}
-            </button>
+            />
           </div>
           <p className="text-sm text-zinc-500 mb-6">{t("captureSubtitle")}</p>
 
@@ -320,6 +460,7 @@ export function CapturePage({
                 stopping={stoppingId === detailMission.id}
                 onStop={stopOne}
                 onOpenSession={onLoadSession}
+                onNewMission={newMission}
                 // The live stream saw the mission go terminal: refresh so
                 // the detail + list pick up the final state, session id and
                 // per-host counters.
@@ -329,143 +470,13 @@ export function CapturePage({
                   setDetailError(null);
                 }}
               />
+              {/* A finished mission keeps the composer right below it — the
+                  next capture starts without hunting for the entry point. */}
+              {isTerminalMissionState(detailMission.state) && composer}
             </div>
           ) : (
             <>
-              {/* Mission composer */}
-              <section className="bg-zinc-900 border border-zinc-800 rounded-lg p-5 space-y-5">
-                <div>
-                  <h3 className="text-lg font-semibold text-zinc-100">
-                    {t("captureNewMission")}
-                  </h3>
-                  <p className="text-xs text-zinc-500 mt-0.5">{t("captureAgentsHint")}</p>
-                </div>
-
-                {/* Agents */}
-                {agentsLoading ? (
-                  <div className="text-center py-8">
-                    <div className="h-6 w-6 animate-spin rounded-full border-2 border-zinc-400 border-t-transparent mx-auto" />
-                    <p className="text-zinc-500 mt-3">{t("captureLoadingAgents")}</p>
-                  </div>
-                ) : agentsError ? (
-                  <div className="text-center py-8 space-y-2">
-                    <p className="text-red-400">{agentsError}</p>
-                    <p className="text-xs text-zinc-600">{t("captureAgentsErrorHint")}</p>
-                    <button
-                      onClick={loadAgents}
-                      className="px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs rounded-lg transition-colors"
-                    >
-                      {t("retry")}
-                    </button>
-                  </div>
-                ) : agents.length === 0 ? (
-                  <div className="text-center py-8">
-                    <Radio className="h-10 w-10 text-zinc-700 mx-auto mb-3" />
-                    <p className="text-zinc-500">{t("captureNoAgents")}</p>
-                    <p className="text-sm text-zinc-600 mt-1">{t("captureNoAgentsHint")}</p>
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    {agents.map((agent) => (
-                      <AgentCard
-                        key={agent.cn}
-                        agent={agent}
-                        selection={selections[agent.cn] ?? EMPTY_HOST_SELECTION}
-                        onChange={(next) => setSelection(agent.cn, next)}
-                      />
-                    ))}
-                  </div>
-                )}
-
-                {/* Optional IP constraints (either side — the filter's
-                    `hosts` matches src OR dst, one address family) */}
-                <div>
-                  <label className="block text-xs font-medium text-zinc-400 mb-1">
-                    {t("captureHostsLabel")}
-                  </label>
-                  <input
-                    type="text"
-                    value={hostsInput}
-                    onChange={(e) => onHostsInputChange(e.target.value)}
-                    placeholder={t("captureHostsPlaceholder")}
-                    className="w-full rounded-lg bg-zinc-800 border border-zinc-700 px-3 py-2 text-sm text-zinc-200 placeholder-zinc-600 outline-none focus:border-blue-500"
-                  />
-                  {hostsError ? (
-                    <p className="text-[11px] text-rose-400 mt-1">
-                      {hostsError === "invalid"
-                        ? t("captureIpInvalid")
-                        : t("captureIpMixedFamily")}
-                    </p>
-                  ) : (
-                    <p className="text-[11px] text-zinc-600 mt-1">{t("captureIpHint")}</p>
-                  )}
-                </div>
-
-                {/* Mandatory reason + duration */}
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                  <div className="md:col-span-2">
-                    <label className="block text-xs font-medium text-zinc-400 mb-1">
-                      {t("captureReasonLabel")}
-                    </label>
-                    <textarea
-                      value={reason}
-                      onChange={(e) => setReason(e.target.value)}
-                      placeholder={t("captureReasonPlaceholder")}
-                      rows={2}
-                      className="w-full rounded-lg bg-zinc-800 border border-zinc-700 px-3 py-2 text-sm text-zinc-200 placeholder-zinc-600 outline-none focus:border-blue-500 resize-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-zinc-400 mb-1">
-                      {t("captureDurationLabel")}
-                    </label>
-                    <select
-                      value={durationSec}
-                      onChange={(e) => setDurationSec(Number(e.target.value))}
-                      className="w-full rounded-lg bg-zinc-800 border border-zinc-700 px-3 py-2 text-sm text-zinc-200 outline-none focus:border-blue-500"
-                    >
-                      {DURATION_MINUTES.map((m) => (
-                        <option key={m} value={m * 60}>
-                          {t("captureDurationMinutes").replace("{n}", String(m))}
-                        </option>
-                      ))}
-                    </select>
-                    <p className="text-[11px] text-zinc-600 mt-1">
-                      {t("captureDurationMax").replace(
-                        "{n}",
-                        String(MAX_DURATION_SEC / 60),
-                      )}
-                    </p>
-                  </div>
-                </div>
-
-                {/* Submit */}
-                <div className="space-y-2">
-                  <div className="flex items-center gap-3">
-                    <button
-                      type="button"
-                      onClick={handleSubmit}
-                      disabled={!canSubmit}
-                      title={
-                        canSubmit ? t("captureStart") : t("captureSelectAgent")
-                      }
-                      className={
-                        canSubmit
-                          ? "flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-sm rounded-lg transition-colors"
-                          : "flex items-center gap-2 px-4 py-2 bg-blue-600/40 text-white/60 text-sm rounded-lg cursor-not-allowed"
-                      }
-                    >
-                      {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
-                      {submitting ? t("captureStarting") : t("captureStart")}
-                    </button>
-                  </div>
-                  {submitError && (
-                    <div className="bg-rose-950/90 border border-rose-800 text-rose-300 rounded-lg px-4 py-2 text-sm">
-                      {t("captureErrorCreate")}: {submitError}
-                    </div>
-                  )}
-                </div>
-              </section>
+              {composer}
 
               {/* Missions list */}
               <section className="mt-8">

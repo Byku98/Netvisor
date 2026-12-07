@@ -1,4 +1,5 @@
-/** Shared live-capture status rendering + small formatting helpers. */
+/** Shared live-capture status rendering, formatting helpers, and the shared
+ *  mission action buttons (StopButton, SessionCta). */
 
 import type {
   MissionFilter,
@@ -13,8 +14,10 @@ import { TERMINAL_MISSION_STATES as TERMINAL_TASK_STATES } from "@/lib/mission-t
 import {
   Activity,
   AlertTriangle,
+  ArrowRight,
   CheckCircle2,
   Clock,
+  FolderOpen,
   Loader2,
   Square,
   XCircle,
@@ -127,6 +130,97 @@ export function StateChip({
       )}
       {t(style.labelKey)}
     </span>
+  );
+}
+
+/**
+ * Shared mission Stop control — one clean solid-rose danger button used by
+ * the page-level STOP ALL, the missions list rows and the detail view
+ * (only size differs). Replaces the earlier translucent/disabled variants
+ * that read as a stray "box" in the UI. Non-stoppable missions render
+ * nothing by default — a permanently-disabled ghost button is noise;
+ * the page-level STOP ALL opts out of that with showWhenDisabled.
+ */
+export function StopButton({
+  stoppable,
+  inFlight,
+  onClick,
+  size = "sm",
+  showWhenDisabled = false,
+  label,
+  disabledTitle,
+}: {
+  /** Whether the mission can still be stopped (pending/running). */
+  stoppable: boolean;
+  /** Stop request in flight — spinner + "Stopping...", button disabled. */
+  inFlight: boolean;
+  onClick: () => void;
+  /** sm = list rows / detail view, lg = page-level STOP ALL. */
+  size?: "sm" | "lg";
+  /** Keep the button visible (disabled) when there is nothing to stop. */
+  showWhenDisabled?: boolean;
+  /** Label override (e.g. STOP ALL); defaults to Stop / Stopping... */
+  label?: string;
+  /** Tooltip for the disabled state (e.g. "No active missions to stop"). */
+  disabledTitle?: string;
+}) {
+  const { t } = useI18n();
+  if (!showWhenDisabled && !stoppable && !inFlight) return null;
+  const disabled = !stoppable || inFlight;
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      title={
+        !stoppable
+          ? disabledTitle ?? t("captureStopTerminal")
+          : inFlight
+            ? t("captureStopping")
+            : t("captureStopConfirm")
+      }
+      className={cn(
+        "flex items-center gap-1.5 rounded-lg font-medium bg-rose-600 text-white",
+        "transition-colors enabled:hover:bg-rose-500",
+        "disabled:opacity-40 disabled:cursor-not-allowed",
+        size === "lg" ? "px-4 py-2 text-sm" : "px-2.5 py-1.5 text-xs",
+      )}
+    >
+      {inFlight ? (
+        <Loader2 className={cn("animate-spin", size === "lg" ? "h-4 w-4" : "h-3 w-3")} />
+      ) : (
+        <Square className={size === "lg" ? "h-4 w-4" : "h-3 w-3"} />
+      )}
+      {label ?? (inFlight ? t("captureStopping") : t("captureStop"))}
+    </button>
+  );
+}
+
+/** Prominent "browse the captured traffic" CTA for a finalized mission —
+ *  the finished session is one obvious click away. */
+export function SessionCta({
+  sessionId,
+  onOpen,
+  className,
+}: {
+  sessionId: string;
+  onOpen: (sessionId: string) => void;
+  className?: string;
+}) {
+  const { t } = useI18n();
+  return (
+    <button
+      type="button"
+      onClick={() => onOpen(sessionId)}
+      className={cn(
+        "flex items-center justify-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium rounded-lg transition-colors",
+        className,
+      )}
+    >
+      <FolderOpen className="h-4 w-4 shrink-0" />
+      {t("browseCapturedTraffic")}
+      <ArrowRight className="h-4 w-4 shrink-0" />
+    </button>
   );
 }
 

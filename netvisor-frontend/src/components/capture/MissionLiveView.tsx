@@ -12,7 +12,7 @@
  */
 import { useEffect, useRef } from "react";
 import { NetworkGraph } from "@/components/graph/NetworkGraph";
-import { StateChip, formatBytes } from "@/components/capture/capture-status";
+import { SessionCta, StateChip, formatBytes } from "@/components/capture/capture-status";
 import { useMissionLive } from "@/hooks/use-mission-live";
 import { isTerminalMissionState } from "@/lib/mission-topology";
 import { useI18n } from "@/i18n";
@@ -22,7 +22,6 @@ import {
   Activity,
   AlertTriangle,
   Clock,
-  ExternalLink,
   Loader2,
   RefreshCw,
 } from "lucide-react";
@@ -83,14 +82,7 @@ export function MissionLiveView({
         </div>
         <p className="text-xs text-zinc-500">{t("captureLiveTerminalSummary")}</p>
         {mission.session_id && (
-          <button
-            type="button"
-            onClick={() => onOpenSession(mission.session_id as string)}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg transition-colors"
-          >
-            <ExternalLink className="h-3.5 w-3.5" />
-            {t("openSession")}
-          </button>
+          <SessionCta sessionId={mission.session_id} onOpen={onOpenSession} className="w-full" />
         )}
       </div>
     );
@@ -197,14 +189,11 @@ export function MissionLiveView({
             </span>
           )}
           {live.mission?.session_id && (
-            <button
-              type="button"
-              onClick={() => onOpenSession(live.mission!.session_id as string)}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg transition-colors ml-auto"
-            >
-              <ExternalLink className="h-3.5 w-3.5" />
-              {t("openSession")}
-            </button>
+            <SessionCta
+              sessionId={live.mission.session_id}
+              onOpen={onOpenSession}
+              className="ml-auto shrink-0"
+            />
           )}
         </div>
       )}

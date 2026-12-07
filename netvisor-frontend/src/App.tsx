@@ -626,6 +626,7 @@ export function App() {
         onBackToChat={activeTopology ? handleBackToChat : undefined}
         onMySessions={handleMySessions}
         onNewSession={handleHome}
+        onCapture={user ? handleCapture : undefined}
       />
     );
   } else if (activeTopology) {
