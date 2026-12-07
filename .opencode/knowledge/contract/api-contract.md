@@ -180,7 +180,12 @@ per-host tasks, never flipped directly):
   `session_id` + `finalized_at` — the idempotency anchor: a duplicate
   mission_complete, a sweep re-run or a finalize retry can never create
   a second session. Finalized session filename = `<reason> [mission
-  <id8>]`. Partial data finalizes too (orphans/drops): fewer chunks than
+  <id8>]`; when the owner already has a session whose BASE name (the
+  reason before the suffixes) matches, the mission's start date is
+  inserted — `<reason> (DD.MM.YYYY) [mission <id8>]`, or the full
+  `DD.MM.YYYY HH:MM` timestamp when even that exact name exists (the
+  dedup scope is the mission owner's sessions, uploads included).
+  Partial data finalizes too (orphans/drops): fewer chunks than
   the agent reported sent still produces a session from what NV has, with
   the shortfall audited — never blocked. A mission with NO usable data
   finalizes WITHOUT a session (stamped + audited).

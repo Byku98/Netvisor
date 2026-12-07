@@ -15,6 +15,7 @@ NETVISOR_PACKET_SOURCE is forced to "scapy" like the other parser tests
 """
 
 import gzip
+import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -41,6 +42,7 @@ from src.db.models import (
     CaptureChunk,
     CaptureMission,
     CaptureMissionTask,
+    User,
 )
 from src.db.models import (
     Session as SessionModel,
@@ -170,6 +172,7 @@ def _make_mission(
     agent_cn: str,
     *,
     task_state: str = "completed",
+    reason: str = "finalize test",
     started_at: datetime | None = None,
     requested_duration_sec: int | None = None,
     stop_requested_at: datetime | None = None,
@@ -184,7 +187,7 @@ def _make_mission(
     with SessionLocal() as session:
         mission = CaptureMission(
             owner_user_id=owner_id,
-            reason="finalize test",
+            reason=reason,
             state=task_state,
             started_at=started_at,
             requested_duration_sec=requested_duration_sec,
@@ -460,6 +463,87 @@ class TestFinalizeIdempotency:
         again = capture_lifecycle.finalize_mission(mission_id)
         assert again["status"] == "already"
         assert len(_audit_rows(mission_id, "mission_finalized")) == 1
+
+
+# ── Session filename same-name dedup ────────────────────────────────────
+
+
+class TestSessionFilenameDedup:
+    def test_same_owner_same_reason_gets_start_date(self, finalize_env, user):
+        """Two missions of ONE owner with the same reason: the second
+        session's name carries the mission's start date ("X (07.12.2026)
+        [mission id8]", the date of the SECOND mission's started_at); when
+        even that exact dated name exists, the full start timestamp is
+        used instead (no further looping — the mission tag stays the
+        unique anchor)."""
+        u, _ = user
+        started = datetime(2026, 12, 7, 10, 30, tzinfo=UTC)
+        cn_first = _unique_cn()
+        first_id = _make_mission(
+            u.id, cn_first, reason="dup name check", started_at=started
+        )
+        _store_chunk(first_id, cn_first, 0, _chunk_gz([F_A_B]))
+        assert capture_lifecycle.finalize_mission(first_id)["status"] == "finalized"
+        first_row = _sessions_for_mission(first_id)[0]
+        assert first_row.filename == f"dup name check [mission {first_id[:8]}]"
+
+        cn_second = _unique_cn()
+        second_id = _make_mission(
+            u.id, cn_second, reason="dup name check", started_at=started
+        )
+        _store_chunk(second_id, cn_second, 0, _chunk_gz([F_A_B]))
+        assert capture_lifecycle.finalize_mission(second_id)["status"] == "finalized"
+        second_row = _sessions_for_mission(second_id)[0]
+        assert second_row.filename == (
+            f"dup name check ({started:%d.%m.%Y}) [mission {second_id[:8]}]"
+        )
+
+        # The dated name is taken too -> full start timestamp instead.
+        cn_third = _unique_cn()
+        third_id = _make_mission(
+            u.id, cn_third, reason="dup name check", started_at=started
+        )
+        _store_chunk(third_id, cn_third, 0, _chunk_gz([F_A_B]))
+        assert capture_lifecycle.finalize_mission(third_id)["status"] == "finalized"
+        third_row = _sessions_for_mission(third_id)[0]
+        assert third_row.filename == (
+            f"dup name check ({started:%d.%m.%Y %H:%M}) [mission {third_id[:8]}]"
+        )
+
+    def test_different_owner_same_reason_gets_no_date(self, finalize_env, user):
+        """The dedup is owner-scoped: another user's session with the same
+        base name must NOT trigger the date suffix."""
+        u, _ = user
+        with SessionLocal() as session:
+            other = User(
+                username=f"tester-{uuid.uuid4().hex[:8]}",
+                email=f"tester-{uuid.uuid4().hex[:8]}@example.com",
+            )
+            session.add(other)
+            session.commit()
+            other_id = other.id
+
+        started = datetime(2026, 12, 7, 9, 0, tzinfo=UTC)
+        cn_mine = _unique_cn()
+        mine_id = _make_mission(
+            u.id, cn_mine, reason="shared reason", started_at=started
+        )
+        _store_chunk(mine_id, cn_mine, 0, _chunk_gz([F_A_B]))
+        capture_lifecycle.finalize_mission(mine_id)
+        assert _sessions_for_mission(mine_id)[0].filename == (
+            f"shared reason [mission {mine_id[:8]}]"
+        )
+
+        cn_other = _unique_cn()
+        other_mission_id = _make_mission(
+            other_id, cn_other, reason="shared reason", started_at=started
+        )
+        _store_chunk(other_mission_id, cn_other, 0, _chunk_gz([F_A_B]))
+        capture_lifecycle.finalize_mission(other_mission_id)
+        other_row = _sessions_for_mission(other_mission_id)[0]
+        assert other_row.filename == (
+            f"shared reason [mission {other_mission_id[:8]}]"
+        )
 
 
 # ── Counter reconciliation ──────────────────────────────────────────────
