@@ -189,12 +189,16 @@ per-host tasks, never flipped directly):
   (the FE branch decides what to surface). The mission row stores
   `session_id` + `finalized_at` — the idempotency anchor: a duplicate
   mission_complete, a sweep re-run or a finalize retry can never create
-  a second session. Finalized session filename = `<reason> [mission
-  <id8>]`; when the owner already has a session whose BASE name (the
-  reason before the suffixes) matches, the mission's start date is
-  inserted — `<reason> (DD.MM.YYYY) [mission <id8>]`, or the full
-  `DD.MM.YYYY HH:MM` timestamp when even that exact name exists (the
-  dedup scope is the mission owner's sessions, uploads included).
+  a second session. Finalized session filename = `<reason>` (the
+  operator's typed name — no mission tag; the tag was dropped 2026-12-07,
+  historical `[mission <id8>]` rows still peel correctly in dedup); when
+  the owner already has a session whose BASE name (the reason before the
+  suffixes, historical tags included) matches, the mission's start date
+  is inserted — `<reason> (DD.MM.YYYY)`, or the full
+  `DD.MM.YYYY HH:MM` timestamp when even that exact name exists; if the
+  timestamped name collides too (same-reason missions within the same
+  minute), the duplicate is allowed (the dedup scope is the mission
+  owner's sessions, uploads included).
   Partial data finalizes too (orphans/drops): fewer chunks than
   the agent reported sent still produces a session from what NV has, with
   the shortfall audited — never blocked. A mission with NO usable data

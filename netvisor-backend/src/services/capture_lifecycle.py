@@ -244,10 +244,12 @@ def _build_merged_capture(mission_id: str) -> MergedCapture:
     )
 
 
-# The suffixes _session_filename appends: a stored finalized-session name
-# ends with an optional "(DD.MM.YYYY[ HH:MM])" dedup date tag followed by
-# the "[mission xxxxxxxx]" mission tag (the unique anchor). Matched
-# best-effort on renamed sessions too — the dedup compares BASE names.
+# The suffixes a stored finalized-session filename may end with: the
+# "[mission xxxxxxxx]" mission tag (appended only by sessions finalized
+# before the tag was dropped from new names — kept so the dedup can peel
+# it off stored rows) and/or the "(DD.MM.YYYY[ HH:MM])" dedup date tag.
+# Matched best-effort on renamed sessions too — the dedup compares BASE
+# names.
 _MISSION_TAG_RE = re.compile(r" \[mission [0-9a-f]{8}\]$")
 _DATE_TAG_RE = re.compile(r" \(\d{2}\.\d{2}\.\d{4}(?: \d{2}:\d{2})?\)$")
 
@@ -289,38 +291,43 @@ def _owner_session_filenames(
 
 def _session_filename(
     reason: str,
-    mission_id: str,
     *,
     db: DbSession,
     owner_user_id: str,
     started_at: datetime | None,
 ) -> str:
     """Display name for the finalized session: the operator's mandatory
-    reason (the human-meaningful label, decision #14) + a short mission
-    tag so same-reason missions stay distinguishable in the session list.
+    reason alone (the human-meaningful label shown in the session list —
+    decision #14). No generated suffix unless the name would collide.
 
-    Same-name dedup: when the owner already has a session whose BASE name
-    (the reason before the date/mission suffixes) equals this one, the
-    mission's start DATE is inserted — "Nazwa (07.12.2026) [mission id8]";
-    if that exact name exists too, the full start timestamp replaces the
-    bare date — "Nazwa (07.12.2026 14:30) [mission id8]" (no further
-    looping; the mission tag remains the unique anchor). Whitespace-
-    collapsed, capped at the rename endpoint's 200-char limit."""
+    Same-name dedup against the owner's existing session names (uploads
+    included), three escalating steps: bare reason -> reason + the
+    mission's start DATE -> reason + the full start timestamp. Step 1
+    compares BASE names (_session_base_name peels the historical mission
+    and date tags off the stored names), so sessions finalized while the
+    "[mission id8]" tag was still appended collide with a same-reason new
+    mission; steps 2 and 3 compare the candidate against stored names
+    with their historical mission tag peeled. If even the timestamped
+    name is taken (two same-reason missions started within the same
+    minute — the stamp's granularity; accepted edge) the duplicate is
+    allowed rather than looping further. Whitespace-collapsed, capped at
+    the rename endpoint's 200-char limit."""
     cleaned = " ".join(reason.split())
-    tag = f"[mission {mission_id[:8]}]"
-    name = f"{cleaned} {tag}"
     existing = _owner_session_filenames(db, owner_user_id, cleaned)
+    name = cleaned
     if any(_session_base_name(stored) == cleaned for stored in existing):
         stamp = started_at if started_at is not None else datetime.now(UTC)
         dated = f"{cleaned} ({stamp:%d.%m.%Y})"
-        name = f"{dated} {tag}"
-        # "That exact combined name exists" is mission-tag-insensitive:
-        # the tag is unique per mission, so the comparison key is the
-        # stored name without it (uploaded sessions carry no tag).
-        if any(
-            _MISSION_TAG_RE.sub("", stored, count=1) == dated for stored in existing
-        ):
-            name = f"{cleaned} ({stamp:%d.%m.%Y %H:%M}) {tag}"
+        stamped = f"{cleaned} ({stamp:%d.%m.%Y %H:%M})"
+        # Historical mission tags are peeled off the STORED names before
+        # the comparison: old-format "... (date) [mission id8]" rows must
+        # still collide with a same-reason tagless candidate.
+        taken = [_MISSION_TAG_RE.sub("", stored, count=1) for stored in existing]
+        if dated not in taken:
+            name = dated
+        elif stamped not in taken:
+            name = stamped
+        # else: even the timestamped name exists — allow the duplicate.
     return name[:200]
 
 
@@ -443,7 +450,6 @@ def _claim_and_create_session(mission_id: str, build: MergedCapture) -> dict:
             blob_path = pcap_store.write_blob(checksum, build.merged_bytes, ext=build.ext)
             filename = _session_filename(
                 mission.reason,
-                mission_id,
                 db=db,
                 owner_user_id=mission.owner_user_id,
                 # Date shown on a same-name dedup: the capture's own start

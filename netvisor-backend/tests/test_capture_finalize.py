@@ -471,11 +471,10 @@ class TestFinalizeIdempotency:
 class TestSessionFilenameDedup:
     def test_same_owner_same_reason_gets_start_date(self, finalize_env, user, client):
         """Two missions of ONE owner with the same reason: the second
-        session's name carries the mission's start date ("X (07.12.2026)
-        [mission id8]", the date of the SECOND mission's started_at); when
-        even that exact dated name exists, the full start timestamp is
-        used instead (no further looping — the mission tag stays the
-        unique anchor)."""
+        session's name carries the mission's start date ("X (07.12.2026)",
+        the date of the SECOND mission's started_at); when even that exact
+        dated name exists, the full start timestamp is used instead. The
+        names carry NO mission tag — the reason is the whole label."""
         u, token = user
         started = datetime(2026, 12, 7, 10, 30, tzinfo=UTC)
         cn_first = _unique_cn()
@@ -485,7 +484,7 @@ class TestSessionFilenameDedup:
         _store_chunk(first_id, cn_first, 0, _chunk_gz([F_A_B]))
         assert capture_lifecycle.finalize_mission(first_id)["status"] == "finalized"
         first_row = _sessions_for_mission(first_id)[0]
-        assert first_row.filename == f"dup name check [mission {first_id[:8]}]"
+        assert first_row.filename == "dup name check"
 
         cn_second = _unique_cn()
         second_id = _make_mission(
@@ -494,9 +493,7 @@ class TestSessionFilenameDedup:
         _store_chunk(second_id, cn_second, 0, _chunk_gz([F_A_B]))
         assert capture_lifecycle.finalize_mission(second_id)["status"] == "finalized"
         second_row = _sessions_for_mission(second_id)[0]
-        assert second_row.filename == (
-            f"dup name check ({started:%d.%m.%Y}) [mission {second_id[:8]}]"
-        )
+        assert second_row.filename == f"dup name check ({started:%d.%m.%Y})"
         # MissionOut.session_filename serves the ACTUAL (dedupe-suffixed)
         # name — the UI shows the final name without an extra API call.
         detail = client.get(
@@ -512,9 +509,7 @@ class TestSessionFilenameDedup:
         _store_chunk(third_id, cn_third, 0, _chunk_gz([F_A_B]))
         assert capture_lifecycle.finalize_mission(third_id)["status"] == "finalized"
         third_row = _sessions_for_mission(third_id)[0]
-        assert third_row.filename == (
-            f"dup name check ({started:%d.%m.%Y %H:%M}) [mission {third_id[:8]}]"
-        )
+        assert third_row.filename == f"dup name check ({started:%d.%m.%Y %H:%M})"
 
     def test_different_owner_same_reason_gets_no_date(self, finalize_env, user):
         """The dedup is owner-scoped: another user's session with the same
@@ -536,9 +531,7 @@ class TestSessionFilenameDedup:
         )
         _store_chunk(mine_id, cn_mine, 0, _chunk_gz([F_A_B]))
         capture_lifecycle.finalize_mission(mine_id)
-        assert _sessions_for_mission(mine_id)[0].filename == (
-            f"shared reason [mission {mine_id[:8]}]"
-        )
+        assert _sessions_for_mission(mine_id)[0].filename == "shared reason"
 
         cn_other = _unique_cn()
         other_mission_id = _make_mission(
@@ -547,8 +540,54 @@ class TestSessionFilenameDedup:
         _store_chunk(other_mission_id, cn_other, 0, _chunk_gz([F_A_B]))
         capture_lifecycle.finalize_mission(other_mission_id)
         other_row = _sessions_for_mission(other_mission_id)[0]
-        assert other_row.filename == (
-            f"shared reason [mission {other_mission_id[:8]}]"
+        assert other_row.filename == "shared reason"
+
+    def test_old_tagged_stored_name_still_triggers_dedup(self, finalize_env, user):
+        """Sessions finalized before the "[mission id8]" tag was dropped
+        from new names keep it in their stored filename: the dedup peels
+        the historical tag off the stored names, so a same-reason new
+        mission still escalates — an old bare-tagged name forces the date
+        suffix, and an old dated+tagged name whose date matches forces the
+        full timestamp suffix."""
+        u, _ = user
+        started = datetime(2026, 12, 7, 10, 30, tzinfo=UTC)
+        with SessionLocal() as session:
+            session.add(
+                SessionModel(
+                    id=str(uuid.uuid4()),
+                    user_id=u.id,
+                    filename="legacy reason [mission deadbeef]",
+                    pcap_path="pcapstore/unused",
+                )
+            )
+            session.add(
+                SessionModel(
+                    id=str(uuid.uuid4()),
+                    user_id=u.id,
+                    filename="dated reason (07.12.2026) [mission deadbeef]",
+                    pcap_path="pcapstore/unused",
+                )
+            )
+            session.commit()
+
+        cn_bare = _unique_cn()
+        bare_id = _make_mission(
+            u.id, cn_bare, reason="legacy reason", started_at=started
+        )
+        _store_chunk(bare_id, cn_bare, 0, _chunk_gz([F_A_B]))
+        assert capture_lifecycle.finalize_mission(bare_id)["status"] == "finalized"
+        assert _sessions_for_mission(bare_id)[0].filename == (
+            f"legacy reason ({started:%d.%m.%Y})"
+        )
+
+        cn_dated = _unique_cn()
+        dated_id = _make_mission(
+            u.id, cn_dated, reason="dated reason", started_at=started
+        )
+        _store_chunk(dated_id, cn_dated, 0, _chunk_gz([F_A_B]))
+        assert capture_lifecycle.finalize_mission(dated_id)["status"] == "finalized"
+        assert _sessions_for_mission(dated_id)[0].filename == (
+            f"dated reason ({started:%d.%m.%Y %H:%M})"
         )
 
 
