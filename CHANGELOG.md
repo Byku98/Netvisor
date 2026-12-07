@@ -2,6 +2,28 @@
 
 All notable changes to NetVisor. Format: keep-a-changelog; semver tags.
 
+## v1.14.3 — 2026-12-07
+
+> ⚠️ **DATABASE MIGRATIONS**: none beyond v1.14.0.
+> **AGENT UPDATE REQUIRED**: this backend sends `interfaces: null` for
+> missions without an explicit interface selection — agents older than
+> v1.14.3 refuse such missions. Update agents to the v1.14.3 binary
+> (first, before this backend).
+
+### Changed
+
+- **Capture selection semantics: empty selection = capture everything**
+  (user decision, approved deviation from the frozen design) — the
+  "capture everything" checkbox is gone:
+  - leaving both dropdowns empty captures EVERYTHING on all approved
+    interfaces
+  - selecting only ports filters to those ports on all approved
+    interfaces; selecting only interfaces captures all traffic on them
+  - the agent resolves empty interface selections from its allowlist
+    manifest (`approved_interfaces`) instead of refusing
+  - deployments whose manifest sets `allow_unfiltered_capture: false`
+    keep the refusal for empty port filters
+
 ## v1.14.2 — 2026-12-07
 
 > ⚠️ **DATABASE MIGRATIONS**: none beyond v1.14.0.
