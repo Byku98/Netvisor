@@ -137,9 +137,11 @@ export function StateChip({
  * Shared mission Stop control — one clean solid-rose danger button used by
  * the page-level STOP ALL, the missions list rows and the detail view
  * (only size differs). Replaces the earlier translucent/disabled variants
- * that read as a stray "box" in the UI. Non-stoppable missions render
- * nothing by default — a permanently-disabled ghost button is noise;
- * the page-level STOP ALL opts out of that with showWhenDisabled.
+ * that read as a stray "box" in the UI. TEXT-ONLY by design (user request):
+ * no icon, no spinner — the "Stopping..." label alone signals the in-flight
+ * state. Non-stoppable missions render nothing by default — a
+ * permanently-disabled ghost button is noise; the page-level STOP ALL opts
+ * out of that with showWhenDisabled.
  */
 export function StopButton({
   stoppable,
@@ -152,7 +154,7 @@ export function StopButton({
 }: {
   /** Whether the mission can still be stopped (pending/running). */
   stoppable: boolean;
-  /** Stop request in flight — spinner + "Stopping...", button disabled. */
+  /** Stop request in flight — label switches to "Stopping...", button disabled. */
   inFlight: boolean;
   onClick: () => void;
   /** sm = list rows / detail view, lg = page-level STOP ALL. */
@@ -186,11 +188,6 @@ export function StopButton({
         size === "lg" ? "px-4 py-2 text-sm" : "px-2.5 py-1.5 text-xs",
       )}
     >
-      {inFlight ? (
-        <Loader2 className={cn("animate-spin", size === "lg" ? "h-4 w-4" : "h-3 w-3")} />
-      ) : (
-        <Square className={size === "lg" ? "h-4 w-4" : "h-3 w-3"} />
-      )}
       {label ?? (inFlight ? t("captureStopping") : t("captureStop"))}
     </button>
   );

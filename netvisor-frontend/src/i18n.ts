@@ -271,7 +271,7 @@ const dict = {
     captureOperator: "Operator",
     captureNewMission: "New mission",
     captureAgentsHint:
-      "Pick interfaces and listening ports from the dropdowns per host — nothing typed except the reason.",
+      "Pick interfaces and listening ports from the dropdowns per host — nothing typed except the capture name.",
     captureLoadingAgents: "Loading agents...",
     captureNoAgents: "No capture agents registered",
     captureNoAgentsHint:
@@ -310,15 +310,16 @@ const dict = {
     captureIpInvalid: "Enter bare IP addresses (no CIDR, no hostnames), comma separated.",
     captureIpMixedFamily:
       "Mixing IPv4 and IPv6 is not supported — use a single address family.",
-    captureReasonLabel: "Reason (required)",
-    captureReasonPlaceholder: "Why are you capturing? The reason is recorded for audit.",
+    captureReasonLabel: "Capture name (required)",
+    captureReasonPlaceholder: "A name for this capture — it labels the resulting session.",
     captureDurationLabel: "Max duration",
     captureDurationMinutes: "{n} min",
     captureDurationMax: "Deployment cap: {n} min",
     captureStart: "Start mission",
     captureStarting: "Starting...",
+    captureBusyHint: "Finish the current capture before starting a new one",
     captureSelectAgent:
-      "Add a mission reason (and optional host IPs) to start the mission.",
+      "Add a capture name (and optional host IPs) to start the mission.",
     captureErrorCreate: "Could not start the mission",
     capturePleaseSignIn: "Sign in to start and manage capture missions.",
     captureMissionsTitle: "Your missions",
@@ -628,7 +629,7 @@ const dict = {
     captureOperator: "Operator",
     captureNewMission: "Nowa misja",
     captureAgentsHint:
-      "Wybieraj interfejsy i porty nasłuchujące z list rozwijanych na każdym hoście — nic nie wpisujesz poza powodem.",
+      "Wybieraj interfejsy i porty nasłuchujące z list rozwijanych na każdym hoście — nic nie wpisujesz poza nazwą przechwytywania.",
     captureLoadingAgents: "Wczytywanie agentów...",
     captureNoAgents: "Brak zarejestrowanych agentów przechwytywania",
     captureNoAgentsHint:
@@ -667,16 +668,17 @@ const dict = {
     captureIpInvalid: "Podaj gołe adresy IP (bez CIDR i nazw hostów), po przecinku.",
     captureIpMixedFamily:
       "Mieszanie IPv4 i IPv6 nie jest obsługiwane — użyj jednej rodziny adresów.",
-    captureReasonLabel: "Powód (wymagany)",
+    captureReasonLabel: "Nazwa przechwytywania (wymagana)",
     captureReasonPlaceholder:
-      "Dlaczego przechwytujesz? Powód jest rejestrowany do audytu.",
+      "Nazwa tego przechwytywania — oznaczy powstałą sesję.",
     captureDurationLabel: "Maks. czas trwania",
     captureDurationMinutes: "{n} min",
     captureDurationMax: "Limit wdrożenia: {n} min",
     captureStart: "Rozpocznij misję",
     captureStarting: "Rozpoczynanie...",
+    captureBusyHint: "Zakończ bieżące przechwytywanie, aby rozpocząć nowe",
     captureSelectAgent:
-      "Podaj powód misji (i opcjonalne adresy IP hostów), aby ją rozpocząć.",
+      "Podaj nazwę przechwytywania (i opcjonalne adresy IP hostów), aby ją rozpocząć.",
     captureErrorCreate: "Nie udało się rozpocząć misji",
     capturePleaseSignIn:
       "Zaloguj się, aby rozpoczynać misje przechwytywania i zarządzać nimi.",

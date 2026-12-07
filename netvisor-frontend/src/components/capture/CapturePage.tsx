@@ -48,6 +48,8 @@ const DURATION_MINUTES = [1, 2, 5, 10, 15, 30].filter((m) => m * 60 <= MAX_DURAT
 interface CapturePageProps {
   onHome: () => void;
   onNewSession: () => void;
+  /** Show "My Sessions" in the header menu (like every other page). */
+  onMySessions?: () => void;
   onAISettings?: () => void;
   /** Open a finalized mission's session in the normal session UI. */
   onLoadSession: (sessionId: string) => void;
@@ -58,6 +60,7 @@ interface CapturePageProps {
 export function CapturePage({
   onHome,
   onNewSession,
+  onMySessions,
   onAISettings,
   onLoadSession,
   onCapture,
@@ -161,8 +164,21 @@ export function CapturePage({
     };
   });
 
+  /** Only ONE capture at a time: any own mission still in a non-terminal
+   *  aggregate state (pending/running — isMissionStoppable covers exactly
+   *  that set) blocks starting a new one. Task-level "starting"/"stopping"
+   *  states always ride on a pending/running aggregate, so the aggregate
+   *  check covers them too. Derived from `missions`, so every loadMissions
+   *  refresh (mount, after create/stop, manual refresh, live terminal)
+   *  re-evaluates the gate automatically. */
+  const hasActiveMission = missions.some((m) => isMissionStoppable(m.state));
+
   const canSubmit =
-    !submitting && reason.trim().length > 0 && hostsError == null && composedTasks.length > 0;
+    !submitting &&
+    !hasActiveMission &&
+    reason.trim().length > 0 &&
+    hostsError == null &&
+    composedTasks.length > 0;
 
   const handleSubmit = async () => {
     if (!canSubmit) return;
@@ -372,7 +388,11 @@ export function CapturePage({
             onClick={handleSubmit}
             disabled={!canSubmit}
             title={
-              canSubmit ? t("captureStart") : t("captureSelectAgent")
+              hasActiveMission
+                ? t("captureBusyHint")
+                : canSubmit
+                  ? t("captureStart")
+                  : t("captureSelectAgent")
             }
             className={
               canSubmit
@@ -393,10 +413,25 @@ export function CapturePage({
     </section>
   );
 
+  /** Composer with the one-capture-at-a-time gate: while any own mission is
+   *  still active, an amber hint sits above the composer and the start
+   *  button is disabled (the fields stay editable — only the START gates). */
+  const composerBlock = (
+    <>
+      {hasActiveMission && (
+        <div className="mb-4 bg-amber-950/90 border border-amber-800 text-amber-300 rounded-lg px-4 py-2 text-sm">
+          {t("captureBusyHint")}
+        </div>
+      )}
+      {composer}
+    </>
+  );
+
   return (
     <div className="min-h-screen flex flex-col">
       <AppHeader
         onHome={onHome}
+        onMySessions={onMySessions}
         onNewSession={onNewSession}
         onAISettings={onAISettings}
         onCapture={onCapture}
@@ -476,11 +511,11 @@ export function CapturePage({
               />
               {/* A finished mission keeps the composer right below it — the
                   next capture starts without hunting for the entry point. */}
-              {isTerminalMissionState(detailMission.state) && composer}
+              {isTerminalMissionState(detailMission.state) && composerBlock}
             </div>
           ) : (
             <>
-              {composer}
+              {composerBlock}
 
               {/* Missions list */}
               <section className="mt-8">

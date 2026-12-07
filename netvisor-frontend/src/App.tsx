@@ -660,6 +660,7 @@ export function App() {
       <CapturePage
         onHome={handleHome}
         onNewSession={handleHome}
+        onMySessions={handleMySessions}
         onAISettings={handleAISettings}
         onLoadSession={handleLoadSession}
         onCapture={handleCapture}

@@ -60,6 +60,7 @@ across threads, and commits where it writes.
 
 import gzip
 import hashlib
+import re
 import tempfile
 import threading
 import time
@@ -243,13 +244,83 @@ def _build_merged_capture(mission_id: str) -> MergedCapture:
     )
 
 
-def _session_filename(reason: str, mission_id: str) -> str:
+# The suffixes _session_filename appends: a stored finalized-session name
+# ends with an optional "(DD.MM.YYYY[ HH:MM])" dedup date tag followed by
+# the "[mission xxxxxxxx]" mission tag (the unique anchor). Matched
+# best-effort on renamed sessions too — the dedup compares BASE names.
+_MISSION_TAG_RE = re.compile(r" \[mission [0-9a-f]{8}\]$")
+_DATE_TAG_RE = re.compile(r" \(\d{2}\.\d{2}\.\d{4}(?: \d{2}:\d{2})?\)$")
+
+
+def _session_base_name(filename: str) -> str:
+    """A session filename without the generated suffixes (the mission tag
+    and/or the dedup date tag, peeled off the end repeatedly) — the
+    comparison key for the same-name dedup."""
+    base = filename
+    while True:
+        stripped = _MISSION_TAG_RE.sub("", base, count=1)
+        if stripped != base:
+            base = stripped
+            continue
+        stripped = _DATE_TAG_RE.sub("", base, count=1)
+        if stripped != base:
+            base = stripped
+            continue
+        return base
+
+
+def _owner_session_filenames(
+    db: DbSession, owner_user_id: str, prefix: str
+) -> list[str]:
+    """Filenames of the owner's EXISTING sessions (uploads included —
+    they share the session list with captures) whose name starts with
+    ``prefix``: the candidate set for the same-name dedup. The LIKE
+    pre-filter autoescapes so reasons containing % or _ behave."""
+    rows = (
+        db.query(SessionModel.filename)
+        .filter(
+            SessionModel.user_id == owner_user_id,
+            SessionModel.filename.startswith(prefix, autoescape=True),
+        )
+        .all()
+    )
+    return [row[0] for row in rows]
+
+
+def _session_filename(
+    reason: str,
+    mission_id: str,
+    *,
+    db: DbSession,
+    owner_user_id: str,
+    started_at: datetime | None,
+) -> str:
     """Display name for the finalized session: the operator's mandatory
     reason (the human-meaningful label, decision #14) + a short mission
     tag so same-reason missions stay distinguishable in the session list.
-    Whitespace-collapsed, capped at the rename endpoint's 200-char limit."""
+
+    Same-name dedup: when the owner already has a session whose BASE name
+    (the reason before the date/mission suffixes) equals this one, the
+    mission's start DATE is inserted — "Nazwa (07.12.2026) [mission id8]";
+    if that exact name exists too, the full start timestamp replaces the
+    bare date — "Nazwa (07.12.2026 14:30) [mission id8]" (no further
+    looping; the mission tag remains the unique anchor). Whitespace-
+    collapsed, capped at the rename endpoint's 200-char limit."""
     cleaned = " ".join(reason.split())
-    name = f"{cleaned} [mission {mission_id[:8]}]"
+    tag = f"[mission {mission_id[:8]}]"
+    name = f"{cleaned} {tag}"
+    existing = _owner_session_filenames(db, owner_user_id, cleaned)
+    if any(_session_base_name(stored) == cleaned for stored in existing):
+        stamp = started_at if started_at is not None else datetime.now(UTC)
+        dated = f"{cleaned} ({stamp:%d.%m.%Y})"
+        name = f"{dated} {tag}"
+        # "That exact combined name exists" is mission-tag-insensitive:
+        # the tag is unique per mission, so the comparison key is the
+        # stored name without it (uploaded sessions carry no tag).
+        if any(
+            _MISSION_TAG_RE.sub("", stored, count=1) == dated for stored in existing
+        ):
+            name = f"{cleaned} ({stamp:%d.%m.%Y %H:%M}) {tag}"
     return name[:200]
 
 
@@ -370,7 +441,15 @@ def _claim_and_create_session(mission_id: str, build: MergedCapture) -> dict:
             # mission provenance in capture_meta).
             checksum = hashlib.sha256(build.merged_bytes).hexdigest()
             blob_path = pcap_store.write_blob(checksum, build.merged_bytes, ext=build.ext)
-            filename = _session_filename(mission.reason, mission_id)
+            filename = _session_filename(
+                mission.reason,
+                mission_id,
+                db=db,
+                owner_user_id=mission.owner_user_id,
+                # Date shown on a same-name dedup: the capture's own start
+                # (the mission always has created_at as the floor).
+                started_at=mission.started_at or mission.created_at,
+            )
             topology = build_topology(build.packets or [], session_id, filename=filename)
             topology_json_path = str(settings.topology_dir / f"{session_id}.json")
             totals = {
