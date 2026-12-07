@@ -51,6 +51,8 @@ interface CapturePageProps {
   onAISettings?: () => void;
   /** Open a finalized mission's session in the normal session UI. */
   onLoadSession: (sessionId: string) => void;
+  /** Always-present Live Capture menu entry (also on this page). */
+  onCapture: () => void;
 }
 
 export function CapturePage({
@@ -58,6 +60,7 @@ export function CapturePage({
   onNewSession,
   onAISettings,
   onLoadSession,
+  onCapture,
 }: CapturePageProps) {
   const user = useAuthStore((s) => s.user);
   const { t } = useI18n();
@@ -396,6 +399,7 @@ export function CapturePage({
         onHome={onHome}
         onNewSession={onNewSession}
         onAISettings={onAISettings}
+        onCapture={onCapture}
       />
 
       <main className="flex-1 p-6">

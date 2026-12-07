@@ -55,20 +55,6 @@ export function AppHeader({ onHome, onMySessions, onNewSession, hasSession, onAI
           <div className="flex items-center gap-3">
             {children}
 
-            {/* Live Capture — persistent top-bar entry (the page itself does
-                not pass onCapture, so the button is hidden while on it). */}
-            {onCapture && (
-              <button
-                type="button"
-                onClick={onCapture}
-                title={t("captureNav")}
-                className="flex items-center gap-2 shrink-0 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-sm text-zinc-200 transition-colors"
-              >
-                <Radio className="h-4 w-4 text-blue-500" />
-                <span className="hidden md:inline">{t("captureNav")}</span>
-              </button>
-            )}
-
             {/* Language switch EN | PL */}
             <div className="flex rounded-lg bg-zinc-800 p-0.5" title="Language / Język">
               {(["en", "pl"] as Lang[]).map((l) => (
@@ -178,6 +164,9 @@ export function AppHeader({ onHome, onMySessions, onNewSession, hasSession, onAI
                           {t("mySessions")}
                         </button>
                       )}
+                      {/* Always present, like My Sessions - clicking while
+                          already on the Capture page returns to the
+                          composer (App.handleCapture re-sets the view). */}
                       {onCapture && (
                         <button
                           onClick={() => {

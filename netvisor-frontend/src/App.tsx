@@ -662,6 +662,7 @@ export function App() {
         onNewSession={handleHome}
         onAISettings={handleAISettings}
         onLoadSession={handleLoadSession}
+        onCapture={handleCapture}
       />
     );
   } else {
