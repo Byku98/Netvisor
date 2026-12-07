@@ -121,6 +121,12 @@ class MissionOut(BaseModel):
     # (null until then — finalization creates it through the regular
     # session pipeline once every task is terminal).
     session_id: str | None = None
+    # The finalized session's ACTUAL display filename (including the
+    # date-dedupe suffix the finalizer may have appended), resolved from
+    # the session row whenever session_id is set — the UI shows the final
+    # name without an extra API call. null until finalized (and after a
+    # session deletion/retention, which the mission linkage survives).
+    session_filename: str | None = None
     tasks: list[MissionTaskOut] = []
 
 

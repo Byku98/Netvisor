@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy import (
     JSON,
+    Boolean,
     DateTime,
     Float,
     ForeignKey,
@@ -305,6 +306,19 @@ class CaptureMissionTask(Base):
     # something; merged per event (complete counters overwrite the refuse
     # stub of the same task).
     agent_stats: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # True when the agent's terminal "stopped" confirmation answered a
+    # USER-initiated stop: the task was in the NV-internal "stopping"
+    # state (mission_service.stop_mission -> the dialer's mission_stop
+    # delivery) when the agent's stopped frame arrived, and the dialer's
+    # stop-confirmation handlers set this at that flip. compute_mission_state
+    # aggregates such a task as "completed" (the operator ended the capture
+    # on purpose — a finished capture, not an abnormal end); the aggregate
+    # stays "stopped" for abnormal ends only (an agent reporting stopped
+    # OUTSIDE a user stop, e.g. SIGTERM/panic). The task's own state stays
+    # the protocol-faithful "stopped" either way.
+    stopped_by_user: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("0")
+    )
 
     mission: Mapped["CaptureMission"] = relationship(back_populates="tasks")
 

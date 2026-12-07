@@ -224,7 +224,15 @@ def compute_mission_state(tasks) -> str:
     mission is still live until the agent confirms) keeps the mission
     active: "pending" only while no task has moved past pending, else
     "running". All-terminal missions take the worst outcome:
-    failed > orphaned > stopped > completed.
+    failed > orphaned > stopped > completed — with ONE deliberate
+    exception: a terminal "stopped" that merely CONFIRMED a user-initiated
+    stop (task.stopped_by_user, set by the dialer's stop-confirmation
+    handlers) aggregates as "completed", so a capture the operator ended
+    on purpose reads as a finished capture. "stopped" remains the
+    aggregate for abnormal ends only (an agent reporting stopped OUTSIDE
+    a user stop — SIGTERM/panic), and it still wins over a user-stopped
+    task's "completed" (worst outcome wins, an abnormal stop is never
+    hidden behind a "completed").
     """
     states = [task.state for task in tasks]
     if any(
@@ -238,10 +246,23 @@ def compute_mission_state(tasks) -> str:
             )
             else "pending"
         )
+    effective = [
+        "completed"
+        if task.state == "stopped" and _confirmed_user_stop(task)
+        else task.state
+        for task in tasks
+    ]
     for state in _TERMINAL_PRIORITY:
-        if state in states:
+        if state in effective:
             return state
     return "completed"
+
+
+def _confirmed_user_stop(task) -> bool:
+    """True when the task's terminal "stopped" state answered a
+    user-initiated stop (getattr keeps duck-typed state-only task stubs
+    working — tests aggregate plain state holders)."""
+    return bool(getattr(task, "stopped_by_user", False))
 
 
 def settle_mission(mission: CaptureMission) -> None:

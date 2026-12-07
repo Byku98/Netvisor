@@ -15,7 +15,15 @@ from cryptography.hazmat.primitives.asymmetric import ed25519
 from fastapi import HTTPException
 
 from src.config import settings
-from src.db.models import CaptureAgent, CaptureAudit, CaptureMission, CaptureMissionTask
+from src.db.models import (
+    CaptureAgent,
+    CaptureAudit,
+    CaptureMission,
+    CaptureMissionTask,
+)
+from src.db.models import (
+    Session as SessionModel,
+)
 from src.services import agent_registry, capture_ca, mission_protocol, mission_service
 from src.services import dialer as dialer_module
 from src.services.dialer import notify_mission_created, notify_mission_stop
@@ -595,6 +603,93 @@ class TestMissionStop:
         assert resp.status_code == 404
 
 
+class TestMissionSessionFilename:
+    """MissionOut.session_filename: the finalized session's ACTUAL display
+    filename (with the date-dedupe suffix), resolved from the session row
+    so the UI shows the final name without an extra API call."""
+
+    def test_finalized_mission_carries_the_session_filename(
+        self, client, db, user, monkeypatch
+    ):
+        monkeypatch.setattr(settings, "capture_max_mission_duration_sec", 900)
+        cn = _unique_cn()
+        _make_agent(db, cn)
+        owner, token = user
+        mission_id = client.post(
+            "/api/capture/missions", json=_mission_body(cn), cookies=_auth_cookie(token)
+        ).json()["id"]
+
+        # Finalize bookkeeping, done by capture_lifecycle in production:
+        # the created session row (dedupe-suffixed display name) + the
+        # mission linkage.
+        session_row = SessionModel(
+            id=str(uuid.uuid4()),
+            user_id=owner.id,
+            filename="nightly sweep (07.12.2026) [mission deadbeef]",
+            pcap_path="pcapstore/unused",
+        )
+        db.add(session_row)
+        mission = db.query(CaptureMission).filter_by(id=mission_id).one()
+        mission.session_id = session_row.id
+        mission.finalized_at = datetime.now(UTC)
+        db.commit()
+
+        detail = client.get(
+            f"/api/capture/missions/{mission_id}", cookies=_auth_cookie(token)
+        ).json()
+        assert detail["session_id"] == session_row.id
+        assert detail["session_filename"] == session_row.filename
+        listed = next(
+            m
+            for m in client.get(
+                "/api/capture/missions", cookies=_auth_cookie(token)
+            ).json()
+            if m["id"] == mission_id
+        )
+        assert listed["session_filename"] == session_row.filename
+
+    def test_unfinalized_mission_session_filename_is_null(
+        self, client, db, user, monkeypatch
+    ):
+        monkeypatch.setattr(settings, "capture_max_mission_duration_sec", 900)
+        cn = _unique_cn()
+        _make_agent(db, cn)
+        _, token = user
+        resp = client.post(
+            "/api/capture/missions", json=_mission_body(cn), cookies=_auth_cookie(token)
+        )
+        assert resp.status_code == 201
+        assert resp.json()["session_id"] is None
+        assert resp.json()["session_filename"] is None
+        mission_id = resp.json()["id"]
+        detail = client.get(
+            f"/api/capture/missions/{mission_id}", cookies=_auth_cookie(token)
+        ).json()
+        assert detail["session_filename"] is None
+
+    def test_session_filename_null_when_session_row_is_gone(
+        self, client, db, user, monkeypatch
+    ):
+        """The mission linkage (session_id) survives session deletion by
+        design; a vanished row answers filename null, never a 500."""
+        monkeypatch.setattr(settings, "capture_max_mission_duration_sec", 900)
+        cn = _unique_cn()
+        _make_agent(db, cn)
+        owner, token = user
+        mission_id = client.post(
+            "/api/capture/missions", json=_mission_body(cn), cookies=_auth_cookie(token)
+        ).json()["id"]
+        mission = db.query(CaptureMission).filter_by(id=mission_id).one()
+        mission.session_id = str(uuid.uuid4())  # points nowhere
+        mission.finalized_at = datetime.now(UTC)
+        db.commit()
+        detail = client.get(
+            f"/api/capture/missions/{mission_id}", cookies=_auth_cookie(token)
+        ).json()
+        assert detail["session_id"]  # linkage kept
+        assert detail["session_filename"] is None
+
+
 # ── Agent list (GET /api/capture/agents, FE milestone A) ───────────────
 
 
@@ -688,8 +783,9 @@ class TestListCaptureAgents:
 
 
 class _TaskStub:
-    def __init__(self, state: str):
+    def __init__(self, state: str, stopped_by_user: bool = False):
         self.state = state
+        self.stopped_by_user = stopped_by_user
 
 
 class TestMissionServiceHelpers:
@@ -745,6 +841,39 @@ class TestMissionServiceHelpers:
             == "failed"
         )
         assert mission_service.compute_mission_state([_TaskStub("completed")]) == "completed"
+
+    def test_compute_mission_state_user_stopped_maps_to_completed(self):
+        """A terminal "stopped" that confirmed a USER stop aggregates as
+        "completed" (a finished capture); an agent-initiated "stopped"
+        (no flag) keeps "stopped", and the worst outcome still wins."""
+        user_stopped = _TaskStub("stopped", stopped_by_user=True)
+        assert mission_service.compute_mission_state([user_stopped]) == "completed"
+        assert (
+            mission_service.compute_mission_state(
+                [_TaskStub("completed"), user_stopped]
+            )
+            == "completed"
+        )
+        # Abnormal end (no user stop): unchanged.
+        assert mission_service.compute_mission_state([_TaskStub("stopped")]) == "stopped"
+        # Worse outcomes outrank the user-stop mapping.
+        assert (
+            mission_service.compute_mission_state(
+                [user_stopped, _TaskStub("orphaned")]
+            )
+            == "orphaned"
+        )
+        assert (
+            mission_service.compute_mission_state([user_stopped, _TaskStub("failed")])
+            == "failed"
+        )
+        # An abnormal "stopped" is never hidden behind the mapping.
+        assert (
+            mission_service.compute_mission_state(
+                [user_stopped, _TaskStub("stopped")]
+            )
+            == "stopped"
+        )
 
     def test_stop_mission_rejects_terminal(self, db, user):
         cn = _unique_cn()
