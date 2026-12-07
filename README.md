@@ -149,7 +149,7 @@ What's inside (`kubectl apply -f` order):
 | `10-secret.yaml` | JWT secret (+ optional AI encryption key, Google client ID) |
 | `20-pvc.yaml` | `netvisor-db` (1Gi, SQLite) + `netvisor-captures` (5Gi, PCAPs + store + topology) — same split as Docker |
 | `30-deployment.yaml` | the app; env from the Secret; **auto-DB-migrations at startup** (no init container needed) |
-| `40-service.yaml` | ClusterIP, one port serves UI + API (same origin — no CORS) |
+| `40-service.yaml` | NodePort 30081, one port serves UI + API (same origin - no CORS) |
 | `50-ingress.yaml` | nginx class (adjustable), TLS placeholder for cert-manager |
 
 ⚠️ **Kubernetes-specific caveats:**

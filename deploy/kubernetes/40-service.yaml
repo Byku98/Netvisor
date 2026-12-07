@@ -1,16 +1,20 @@
-# NetVisor — internal Service.
-# ClusterIP: nothing is exposed on the node — traffic reaches the app through
-# the Ingress. UI and API are same-origin on this one port.
+# NetVisor — Service.
+# NodePort: one port serves UI + API at http://192.168.1.125:30081 in this
+# deployment (Ingress is optional — 50-ingress.yaml exists but is NOT applied
+# on this cluster; a fresh install without the pinned 30081 free may drop the
+# nodePort line and let the cluster auto-allocate).
+# UI and API are same-origin on this one port.
 apiVersion: v1
 kind: Service
 metadata:
   name: netvisor
   namespace: netvisor
 spec:
-  type: ClusterIP
+  type: NodePort
   selector:
     app: netvisor
   ports:
     - name: http
       port: 80
       targetPort: 8000
+      nodePort: 30081
