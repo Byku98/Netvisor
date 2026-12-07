@@ -202,7 +202,10 @@ syslog (decision #13.7).
 
 Graceful: the agent stops capturing, flushes the partial chunk, delivers
 buffered chunks best-effort, then reports status `stopped`. Stopping an
-unknown mission is answered with an audit event only (no error frame).
+unknown mission (agent restarted since the offer) keeps the audit event
+AND answers with a terminal `mission_status` (`state: "failed"`, detail
+"mission unknown to this agent (agent restarted?)") so NV can free the
+task's slot.
 
 ### Mission status (agent → NV, on every state transition)
 

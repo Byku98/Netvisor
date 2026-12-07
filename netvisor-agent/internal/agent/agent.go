@@ -286,7 +286,18 @@ func (a *Agent) stopMission(id string) {
 	m := a.missions[id]
 	a.mu.Unlock()
 	if m == nil {
-		a.d.Audit.Log("mission_stop_unknown", id, "")
+		// Unknown mission: this agent restarted (or never had it). A bare
+		// audit event would leave NV's task stuck in the slot-holding
+		// "stopping" state forever, so ALSO report a terminal
+		// mission_status(failed) — NV accepts a terminal status for a
+		// stopping task (its downgrade guard) and frees the slot.
+		// PROTOCOL.md §3: mission_status for an unknown mission.
+		a.d.Audit.Log("mission_stop_unknown", id,
+			"no such mission on this agent (restarted?)")
+		_ = a.sink.sendJSON(protocol.FrameMissionStatus, protocol.MissionStatus{
+			Type: "mission_status", MissionID: id, State: string(StateFailed),
+			Detail: "mission unknown to this agent (agent restarted?)",
+		})
 		return
 	}
 	a.d.Audit.Log("mission_stop_requested", id, "")

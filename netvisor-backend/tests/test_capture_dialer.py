@@ -22,7 +22,7 @@ import tempfile
 import threading
 import time
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -37,7 +37,14 @@ from sqlalchemy.orm import joinedload
 from src.config import settings
 from src.db.engine import SessionLocal
 from src.db.models import CaptureAgent, CaptureAudit, CaptureChunk, CaptureMissionTask
-from src.services import agent_registry, capture_ca, chunk_ingest, frame_codec, mission_live
+from src.services import (
+    agent_registry,
+    capture_ca,
+    capture_lifecycle,
+    chunk_ingest,
+    frame_codec,
+    mission_live,
+)
 from src.services import dialer as dialer_module
 from src.services.capture_ca import CaptureCAError
 
@@ -146,6 +153,7 @@ class FakeAgent:
         bogus_starting: bool = False,
         chunk_bodies: dict[int, bytes] | None = None,
         complete_stats: dict | None = None,
+        unknown_stop: bool = False,
     ):
         self.cn = cn
         self.protocol = protocol
@@ -155,6 +163,11 @@ class FakeAgent:
         # Record mission_stop but never confirm it (the NV task stays in
         # the NV-internal "stopping" state — reconnect re-send tests).
         self.silent_stop = silent_stop
+        # Answer mission_stop with a TERMINAL mission_status(failed)
+        # instead of status(stopped) — simulates the agent that restarted
+        # mid-mission and no longer knows the mission (the fixed agent's
+        # PROTOCOL.md section 3 behaviour).
+        self.unknown_stop = unknown_stop
         # Override hello.agent_id (identity spoofing checks).
         self.hello_agent_id = hello_agent_id
         # send_hello=False: stay silent after TLS (NV must hit the hello
@@ -535,6 +548,21 @@ class FakeAgent:
                     complete,
                 )
         elif frame_type == frame_codec.MISSION_STOP:
+            if self.unknown_stop:
+                # Agent restarted: the mission is unknown to it -> a
+                # terminal mission_status(failed) (PROTOCOL.md section 3),
+                # the frame shape NV's stop-across-restart recovery relies on.
+                await self._send(
+                    writer,
+                    frame_codec.MISSION_STATUS,
+                    {
+                        "type": "mission_status",
+                        "mission_id": message.get("mission_id"),
+                        "state": "failed",
+                        "detail": "mission unknown to this agent (agent restarted?)",
+                    },
+                )
+                return
             if self.silent_stop:
                 return  # recorded above; never confirmed
             if self.chunk_after_stop:
@@ -757,6 +785,121 @@ class TestLoopbackHappyPath:
             assert audit.detail["bytes"] == 120
             assert audit.detail["chunks_sent"] == 1
             assert audit.detail["chunks_dropped"] == 0
+
+
+# ── Mission-stop reliability (agent restarted mid-mission) ─────────────
+
+
+class TestMissionStopReliability:
+    def test_unknown_stop_failed_status_frees_task(
+        self, dialer_env, db, user, client
+    ):
+        """FIX A end-to-end over real TLS loopback: the agent restarted
+        mid-mission, NV stops it, the agent does not KNOW the mission and
+        answers mission_stop with a terminal mission_status(failed)
+        (PROTOCOL.md section 3) — NV's stop-in-flight downgrade guard
+        accepts the terminal confirmation, so the task leaves the
+        slot-holding "stopping" state immediately and the mission
+        finalizes."""
+        _, token = user
+        cn = _unique_cn()
+        with FakeAgent(cn, unknown_stop=True) as agent:
+            _make_dial_agent(db, cn, agent.port)
+            resp = client.post(
+                "/api/capture/missions", json=_mission_body(cn), cookies=_auth_cookie(token)
+            )
+            assert resp.status_code == 201
+            mission_id = resp.json()["id"]
+            wait_task_state(cn, "running")
+
+            resp = client.post(
+                f"/api/capture/missions/{mission_id}/stop", cookies=_auth_cookie(token)
+            )
+            assert resp.status_code == 200
+            wait_task_state(cn, "failed")
+            mission = _latest_mission(cn)
+            assert mission.state == "failed"
+            assert mission.ended_at is not None
+            # A failed mission has no capture data: finalized WITHOUT a
+            # session, nothing stuck in "stopping" for the sweep.
+            assert mission.finalized_at is not None
+            assert mission.session_id is None
+
+            # NV's stop-in-flight guard accepted the failed status and
+            # audited the transition with the agent's detail.
+            def status_audit(session):
+                return (
+                    session.query(CaptureAudit)
+                    .filter_by(mission_id=mission_id, action="mission_status")
+                    .all()
+                )
+
+            rows = _db_read(status_audit)
+            assert any(
+                row.detail.get("state") == "failed"
+                and "unknown" in str(row.detail.get("detail", ""))
+                for row in rows
+            ), f"no mission_status(failed) audit row: {[r.detail for r in rows]}"
+
+    def test_sweep_rescues_unconfirmed_stop_despite_online_agent(
+        self, dialer_env, db, user, client, monkeypatch
+    ):
+        """FIX B end-to-end (the fallback while agents pre-FIX-A are
+        deployed): a silent_stop agent stays ONLINE, NV's stop is never
+        confirmed; once the stop request is older than the orphan
+        threshold the sweep must orphan the task and free the slot
+        regardless of the healthy-looking connection."""
+        published: list[tuple] = []
+        monkeypatch.setattr(
+            mission_live, "publish_status", lambda *args, **kw: published.append(args)
+        )
+        _, token = user
+        cn = _unique_cn()
+        with FakeAgent(cn, silent_stop=True) as agent:
+            _make_dial_agent(db, cn, agent.port)
+            resp = client.post(
+                "/api/capture/missions", json=_mission_body(cn), cookies=_auth_cookie(token)
+            )
+            assert resp.status_code == 201
+            mission_id = resp.json()["id"]
+            wait_task_state(cn, "running")
+
+            resp = client.post(
+                f"/api/capture/missions/{mission_id}/stop", cookies=_auth_cookie(token)
+            )
+            assert resp.status_code == 200
+            wait_task_state(cn, "stopping", timeout=10)
+            # The agent is alive and online the whole time.
+            assert _agent_row(cn).status == "online"
+
+            # Age the stop request past the orphan threshold (the
+            # sweep's stop_unconfirmed timestamp source).
+            def backdate(session):
+                row = (
+                    session.query(CaptureAudit)
+                    .filter_by(
+                        mission_id=mission_id, action="mission_stop_requested"
+                    )
+                    .order_by(CaptureAudit.id.desc())
+                    .first()
+                )
+                assert row is not None, "stop request was never audited"
+                row.ts = datetime.now(UTC) - timedelta(
+                    seconds=settings.capture_orphan_threshold_sec + 60
+                )
+                session.commit()
+
+            _db_read(backdate)
+            transitions = [
+                t
+                for t in capture_lifecycle.run_orphan_sweep()
+                if t["mission_id"] == mission_id
+            ]
+            assert transitions == [{"mission_id": mission_id, "agent_cn": cn}]
+            assert _latest_task(cn).state == "orphaned"
+            mission = _latest_mission(cn)
+            assert mission.state == "orphaned"
+            assert mission.finalized_at is not None
 
 
 # ── Heartbeat (PROTOCOL.md section 2) ──────────────────────────────────

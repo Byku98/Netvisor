@@ -2,6 +2,7 @@ package agent
 
 import (
 	"crypto/ed25519"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -293,5 +294,41 @@ func TestOfferRefusesExpiredWindow(t *testing.T) {
 	h.ag.offer(m, "netvisor-mission-service")
 	if !h.audit.contains("window") {
 		t.Fatal("expired window must be refused")
+	}
+}
+
+// TestStopUnknownMissionSendsFailedStatus verifies the restarted-agent
+// recovery: a mission_stop for a mission the agent does not know keeps
+// its audit event AND answers with a terminal mission_status(failed) on
+// the wire, so NV's stopping task frees its concurrency slot instead of
+// hanging forever (PROTOCOL.md §3 — mission_status for an unknown
+// mission).
+func TestStopUnknownMissionSendsFailedStatus(t *testing.T) {
+	h := newHarness(t)
+	fb := &frameBuffer{}
+	h.ag.sink.attach(protocol.NewEncoder(fb))
+
+	const missionID = "99999999-8888-7777-6666-555555555555"
+	h.ag.stopMission(missionID)
+
+	if !h.audit.contains("mission_stop_unknown") {
+		t.Fatal("stopping an unknown mission must keep its audit event")
+	}
+	var status protocol.MissionStatus
+	waitFor(t, 3*time.Second, "mission_status frame on the wire", func() bool {
+		for _, raw := range parseFrames(t, fb.snapshot())[protocol.FrameMissionStatus] {
+			status = protocol.MissionStatus{}
+			if err := json.Unmarshal(raw, &status); err != nil {
+				t.Fatalf("mission_status is not valid JSON: %v", err)
+			}
+			return status.MissionID == missionID
+		}
+		return false
+	})
+	if status.State != "failed" {
+		t.Fatalf("mission_status state = %q, want failed", status.State)
+	}
+	if status.Detail == "" {
+		t.Fatal("mission_status must carry a detail explaining the unknown mission")
 	}
 }
