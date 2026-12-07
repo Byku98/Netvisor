@@ -16,6 +16,7 @@ import {
 } from "@/components/capture/capture-status";
 import { MissionLiveView } from "@/components/capture/MissionLiveView";
 import { SessionCta, StopButton } from "@/components/capture/capture-status";
+import { isTerminalMissionState } from "@/lib/mission-topology";
 import { ArrowLeft, Plus, Radio } from "lucide-react";
 
 interface MissionDetailProps {
@@ -75,15 +76,19 @@ export function MissionDetail({
               inFlight={stopInFlight}
               onClick={() => onStop(mission.id)}
             />
-            <button
-              type="button"
-              onClick={onNewMission}
-              title={t("captureNewMission")}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 transition-colors"
-            >
-              <Plus className="h-3 w-3" />
-              {t("captureNewMission")}
-            </button>
+            {/* Composing the next capture makes sense only once this one
+                has reached a terminal state. */}
+            {isTerminalMissionState(mission.state) && (
+              <button
+                type="button"
+                onClick={onNewMission}
+                title={t("captureNewMission")}
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 transition-colors"
+              >
+                <Plus className="h-3 w-3" />
+                {t("captureNewMission")}
+              </button>
+            )}
           </div>
         </div>
 
@@ -135,7 +140,6 @@ export function MissionDetail({
       <MissionLiveView
         key={mission.id}
         mission={mission}
-        onOpenSession={onOpenSession}
         onTerminal={onTerminal}
       />
 

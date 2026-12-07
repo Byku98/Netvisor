@@ -12,7 +12,7 @@
  */
 import { useEffect, useRef } from "react";
 import { NetworkGraph } from "@/components/graph/NetworkGraph";
-import { SessionCta, StateChip, formatBytes } from "@/components/capture/capture-status";
+import { StateChip, formatBytes } from "@/components/capture/capture-status";
 import { useMissionLive } from "@/hooks/use-mission-live";
 import { isTerminalMissionState } from "@/lib/mission-topology";
 import { useI18n } from "@/i18n";
@@ -28,8 +28,6 @@ import {
 
 interface MissionLiveViewProps {
   mission: MissionOut;
-  /** Open the session the mission finalized into (normal session UI). */
-  onOpenSession: (sessionId: string) => void;
   /**
    * Fired once when the stream observes a terminal state — the parent
    * refreshes so the mission row/detail pick up the final state, session
@@ -40,7 +38,6 @@ interface MissionLiveViewProps {
 
 export function MissionLiveView({
   mission,
-  onOpenSession,
   onTerminal,
 }: MissionLiveViewProps) {
   const { t } = useI18n();
@@ -81,9 +78,6 @@ export function MissionLiveView({
           </span>
         </div>
         <p className="text-xs text-zinc-500">{t("captureLiveTerminalSummary")}</p>
-        {mission.session_id && (
-          <SessionCta sessionId={mission.session_id} onOpen={onOpenSession} className="w-full" />
-        )}
       </div>
     );
   }
@@ -187,13 +181,6 @@ export function MissionLiveView({
             <span className="font-mono text-[11px] text-zinc-600 truncate">
               {live.statusDetail}
             </span>
-          )}
-          {live.mission?.session_id && (
-            <SessionCta
-              sessionId={live.mission.session_id}
-              onOpen={onOpenSession}
-              className="ml-auto shrink-0"
-            />
           )}
         </div>
       )}

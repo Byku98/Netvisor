@@ -60,7 +60,7 @@ const STATE_STYLES: Record<
   completed: {
     labelKey: "missionStateCompleted",
     icon: CheckCircle2,
-    classes: "bg-blue-950/70 text-blue-300",
+    classes: "bg-emerald-950/70 text-emerald-300",
   },
   stopped: {
     labelKey: "missionStateStopped",
