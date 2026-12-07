@@ -268,6 +268,108 @@ func TestOfferRefusesUnknownInterface(t *testing.T) {
 	}
 }
 
+// TestOfferEmptyInterfacesResolveAllApproved verifies the v1.14.3
+// deviation (user decision 2026-12-07): interfaces=null (empty
+// selection) is NOT a refusal — the agent resolves the mission to ALL
+// approved_interfaces from its allowlist manifest and captures on each.
+func TestOfferEmptyInterfacesResolveAllApproved(t *testing.T) {
+	h := newHarness(t)
+	h.ag.d.Allow = &allowlist.Manifest{
+		ApprovedPorts:      []int{443},
+		ApprovedInterfaces: []string{"eth0", "eth1", "eth2"},
+	}
+	h.ag.d.Caps = func() capability.Sheet {
+		return capability.Sheet{
+			Protocol: capability.ProtocolVersion, AgentID: "host-a",
+			Interfaces: []capability.Interface{
+				{Name: "eth0", MTU: 1500, OperState: "up"},
+				{Name: "eth1", MTU: 1500, OperState: "up"},
+				{Name: "eth2", MTU: 1500, OperState: "up"},
+			},
+		}
+	}
+	m := h.signedMission(func(p *protocol.MissionPayload) { p.Interfaces = nil })
+	h.ag.offer(m, "netvisor-mission-service")
+	if h.audit.contains("mission_refuse") {
+		t.Fatalf("empty selection must not be refused: %v", h.audit.buf)
+	}
+	if !h.audit.contains("mission_accept") {
+		t.Fatal("empty selection must be accepted when the manifest approves interfaces")
+	}
+	// The resolved list becomes the mission's capture set: one source per
+	// approved interface must be opened.
+	waitFor(t, 3*time.Second, "capture sources for all approved interfaces", func() bool {
+		h.sourcesMu.Lock()
+		defer h.sourcesMu.Unlock()
+		return len(h.sources) == 3
+	})
+	h.sourcesMu.Lock()
+	opened := map[string]bool{}
+	for _, s := range h.sources {
+		opened[s.name] = true
+	}
+	h.sourcesMu.Unlock()
+	for _, name := range []string{"eth0", "eth1", "eth2"} {
+		if !opened[name] {
+			t.Fatalf("interface %s was not captured (opened: %v)", name, opened)
+		}
+	}
+	h.ag.stopMission("11111111-2222-3333-4444-555555555555")
+}
+
+// TestOfferEmptyInterfacesCaptureEverything verifies the full
+// empty-selection mission shape NV now sends (v1.14.3): interfaces=null
+// AND ports empty with capture_all=true — accepted when the manifest
+// allows unfiltered capture, resolved to all approved interfaces.
+func TestOfferEmptyInterfacesCaptureEverything(t *testing.T) {
+	h := newHarness(t)
+	h.ag.d.Allow = &allowlist.Manifest{
+		ApprovedPorts:          []int{443},
+		ApprovedInterfaces:     []string{"eth0", "eth1"},
+		AllowUnfilteredCapture: true,
+	}
+	h.ag.d.Caps = func() capability.Sheet {
+		return capability.Sheet{
+			Protocol: capability.ProtocolVersion, AgentID: "host-a",
+			Interfaces: []capability.Interface{
+				{Name: "eth0", MTU: 1500, OperState: "up"},
+				{Name: "eth1", MTU: 1500, OperState: "up"},
+			},
+		}
+	}
+	m := h.signedMission(func(p *protocol.MissionPayload) {
+		p.Interfaces = nil
+		p.Filter = protocol.Filter{Proto: "any", CaptureAll: true}
+	})
+	h.ag.offer(m, "netvisor-mission-service")
+	if h.audit.contains("mission_refuse") {
+		t.Fatalf("empty selection + capture_all must be accepted: %v", h.audit.buf)
+	}
+	if !h.audit.contains("mission_accept") {
+		t.Fatal("empty-selection capture-all mission must be accepted")
+	}
+	waitFor(t, 3*time.Second, "capture sources for all approved interfaces", func() bool {
+		h.sourcesMu.Lock()
+		defer h.sourcesMu.Unlock()
+		return len(h.sources) == 2
+	})
+	h.ag.stopMission("11111111-2222-3333-4444-555555555555")
+}
+
+// TestOfferEmptyInterfacesWithoutApprovedRefused: the deviation resolves
+// the empty selection from the manifest — when the manifest approves NO
+// interfaces there is nothing to capture and the mission is refused as
+// before (unchanged refusal code).
+func TestOfferEmptyInterfacesWithoutApprovedRefused(t *testing.T) {
+	h := newHarness(t)
+	h.ag.d.Allow = &allowlist.Manifest{ApprovedPorts: []int{443}}
+	m := h.signedMission(func(p *protocol.MissionPayload) { p.Interfaces = nil })
+	h.ag.offer(m, "netvisor-mission-service")
+	if !h.audit.contains("mission_refuse") || !h.audit.contains("unknown_interface") {
+		t.Fatal("empty selection with no approved interfaces must be refused")
+	}
+}
+
 func TestOfferRefusesExcessiveLimits(t *testing.T) {
 	h := newHarness(t)
 	m := h.signedMission(func(p *protocol.MissionPayload) {

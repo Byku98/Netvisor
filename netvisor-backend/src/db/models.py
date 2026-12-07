@@ -273,7 +273,9 @@ class CaptureMissionTask(Base):
 
     filter_json has the exact shape the agent accepts (PROTOCOL.md §8):
     {"proto": "tcp"|"udp"|"any", "ports": [...], "hosts": [...],
-    "capture_all": bool}. Empty filter matches NOTHING (protocol rule).
+    "capture_all": bool}. v1.14.3 deviation: capture_all is DERIVED from
+    an empty ports list (empty ports = all traffic, manifest-gated), so
+    the stored filter is always self-describing.
     """
 
     __tablename__ = "capture_mission_tasks"

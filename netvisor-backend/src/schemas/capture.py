@@ -39,10 +39,11 @@ class MissionFilter(BaseModel):
     """Structured capture filter, exact agent shape (PROTOCOL.md §8).
 
     Semantics: match = proto AND (ports empty OR sport/dport in ports)
-    AND (hosts empty OR src/dst in hosts). An empty filter (no ports, no
-    hosts, no capture_all) matches NOTHING; agents refuse any-port
-    filters, so missions must either list approved ports or set
-    capture_all (gated by the agent's allowlist manifest, PROTOCOL.md §9).
+    AND (hosts empty OR src/dst in hosts). v1.14.3 deviation (user
+    decision 2026-12-07): the UI no longer sends a capture-all checkbox —
+    capture_all is DERIVED NV-side from an empty ports list (empty ports
+    = no port filter = all traffic, gated by the agent's
+    allow_unfiltered_capture manifest flag, PROTOCOL.md §9).
     """
 
     proto: Literal["tcp", "udp", "any"] = "any"
@@ -52,7 +53,12 @@ class MissionFilter(BaseModel):
 
 
 class MissionTaskIn(BaseModel):
-    """One per-host task of a create-mission request (one agent host)."""
+    """One per-host task of a create-mission request (one agent host).
+
+    interfaces=null (empty selection) means ALL approved interfaces —
+    the agent resolves them from its allowlist manifest (v1.14.3
+    deviation, user decision 2026-12-07); it is not a refusal.
+    """
 
     agent_cn: str
     interfaces: list[str] | None = None

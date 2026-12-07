@@ -6,17 +6,21 @@ import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { Check, ChevronDown, Cpu, MonitorSmartphone, Trash2 } from "lucide-react";
 
-/** Per-host filter selection state (all dropdown-driven — nothing typed). */
+/**
+ * Per-host filter selection state (all dropdown-driven — nothing typed).
+ * SEMANTICS: empty arrays = capture everything. `interfaces: []` resolves
+ * to all approved interfaces and `ports: []` to no port filter
+ * (capture_all) — the backend derives capture_all from the empty port
+ * list; the FE no longer tracks a checkbox state.
+ */
 export interface HostSelection {
   interfaces: string[];
   ports: number[];
-  captureAll: boolean;
 }
 
 export const EMPTY_HOST_SELECTION: HostSelection = {
   interfaces: [],
   ports: [],
-  captureAll: false,
 };
 
 /** One option row of the multi-select dropdown. */
@@ -35,8 +39,6 @@ interface MultiSelectDropdownProps<T> {
   options: Array<DropdownOption<T>>;
   selected: T[];
   onToggle: (value: T) => void;
-  /** Whole control off — capture-everything ignores both pickers. */
-  disabled?: boolean;
 }
 
 /**
@@ -59,19 +61,13 @@ function MultiSelectDropdown<T extends string | number>({
   options,
   selected,
   onToggle,
-  disabled = false,
 }: MultiSelectDropdownProps<T>) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
-  // Close on outside click / Escape; force-close when the control gets
-  // disabled (capture-everything turned on while the panel was open).
+  // Close on outside click / Escape.
   useEffect(() => {
-    if (disabled) {
-      setOpen(false);
-      return;
-    }
     if (!open) return;
     const onDocMouseDown = (e: MouseEvent) => {
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
@@ -87,7 +83,7 @@ function MultiSelectDropdown<T extends string | number>({
       document.removeEventListener("mousedown", onDocMouseDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [open, disabled]);
+  }, [open]);
 
   // Trigger label: placeholder while empty, otherwise the picked count.
   // Multi-select convention — individual labels live in the panel and in
@@ -103,7 +99,6 @@ function MultiSelectDropdown<T extends string | number>({
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        disabled={disabled}
         aria-haspopup="listbox"
         aria-expanded={open}
         className={cn(
@@ -249,15 +244,16 @@ export function AgentCard({ agent, selection, onChange }: AgentCardProps) {
   // Same policy for interfaces: a null/absent approved_interfaces list means
   // every reported interface is allowed; a present list gates the options.
   const approvedInterfaces = agent.approved_manifest?.approved_interfaces;
-  // Backend semantics: capture_all is accepted only when the manifest
-  // sets allow_unfiltered_capture truthy (no manifest = unknown — the
-  // attempt is allowed and the backend validation decides).
-  const captureAllAllowed =
+  // Whether the agent permits unfiltered capture (empty port list =
+  // capture_all, derived by the backend). A manifest that does not set
+  // allow_unfiltered_capture truthy means the attempt will be refused —
+  // surface an inline hint when the user leaves ports empty (no manifest =
+  // unknown — the attempt is allowed and the backend validation decides).
+  const unfilteredAllowed =
     agent.approved_manifest == null ||
     agent.approved_manifest.allow_unfiltered_capture === true;
 
   const toggleInterface = (name: string) => {
-    if (selection.captureAll) return;
     onChange(
       selection.interfaces.includes(name)
         ? { ...selection, interfaces: selection.interfaces.filter((i) => i !== name) }
@@ -266,7 +262,6 @@ export function AgentCard({ agent, selection, onChange }: AgentCardProps) {
   };
 
   const togglePort = (port: number) => {
-    if (selection.captureAll) return;
     onChange(
       selection.ports.includes(port)
         ? { ...selection, ports: selection.ports.filter((p) => p !== port) }
@@ -274,8 +269,7 @@ export function AgentCard({ agent, selection, onChange }: AgentCardProps) {
     );
   };
 
-  // Removal from the selected list — works even while capture-everything is
-  // on (pruning ignored picks is safe cleanup).
+  // Removal from the selected list.
   const removeInterface = (name: string) => {
     onChange({ ...selection, interfaces: selection.interfaces.filter((i) => i !== name) });
   };
@@ -285,20 +279,12 @@ export function AgentCard({ agent, selection, onChange }: AgentCardProps) {
   };
 
   // Per-host clear-all (the analogue of TopologyFilters' per-section
-  // trashcans): wipes interface and port picks in one click. captureAll is
-  // intentionally left alone — it has its own toggle, and turning capture
-  // off is a semantic decision, not a cleanup.
+  // trashcans): wipes interface and port picks in one click. An empty
+  // selection is a valid state (= capture everything), so clearing is
+  // always safe.
   const clearHostSelection = () => {
     onChange({ ...selection, interfaces: [], ports: [] });
   };
-
-  const toggleCaptureAll = () => {
-    // capture-everything = empty filter: the port/interface picks stop
-    // applying (they stay in state but are disabled and ignored).
-    onChange({ ...selection, captureAll: !selection.captureAll });
-  };
-
-  const usable = selection.captureAll || selection.ports.length > 0;
 
   // Anything picked for this host — drives the selected list and the
   // clear-all trashcan (same conditional-visibility rule as TopologyFilters'
@@ -362,32 +348,8 @@ export function AgentCard({ agent, selection, onChange }: AgentCardProps) {
         <AgentStatus status={agent.status} />
       </div>
 
-      {/* Capture-everything toggle (= capture_all, empty filter) */}
-      <label
-        className={cn(
-          "flex items-start gap-2 rounded-lg border p-2.5 cursor-pointer select-none transition-colors",
-          selection.captureAll
-            ? "border-blue-600/60 bg-blue-950/40"
-            : "border-zinc-700/60 hover:border-zinc-600",
-        )}
-      >
-        <input
-          type="checkbox"
-          checked={selection.captureAll}
-          onChange={toggleCaptureAll}
-          disabled={!captureAllAllowed}
-          className="mt-0.5 w-3.5 h-3.5 accent-blue-600 cursor-pointer disabled:cursor-not-allowed"
-        />
-        <span className="min-w-0">
-          <span className="block text-sm text-zinc-200">{t("captureAll")}</span>
-          <span className="block text-[11px] text-zinc-500">
-            {!captureAllAllowed ? t("captureAllNotAllowed") : t("captureAllHint")}
-          </span>
-        </span>
-      </label>
-
-      {/* Interfaces multi-select dropdown (disabled while capture-everything is on) */}
-      <div className={cn("space-y-1.5", selection.captureAll && "opacity-40")}>
+      {/* Interfaces multi-select dropdown */}
+      <div className="space-y-1.5">
         <p className="text-[11px] font-medium uppercase tracking-wide text-zinc-500">
           {t("captureInterfacesTitle")}
         </p>
@@ -399,13 +361,12 @@ export function AgentCard({ agent, selection, onChange }: AgentCardProps) {
             options={interfaceOptions}
             selected={selection.interfaces}
             onToggle={toggleInterface}
-            disabled={selection.captureAll}
           />
         )}
       </div>
 
-      {/* Listening ports multi-select dropdown (disabled while capture-everything is on) */}
-      <div className={cn("space-y-1.5", selection.captureAll && "opacity-40")}>
+      {/* Listening ports multi-select dropdown */}
+      <div className="space-y-1.5">
         <p className="text-[11px] font-medium uppercase tracking-wide text-zinc-500">
           {t("capturePortsTitle")}
         </p>
@@ -417,22 +378,15 @@ export function AgentCard({ agent, selection, onChange }: AgentCardProps) {
             options={portOptions}
             selected={selection.ports}
             onToggle={togglePort}
-            disabled={selection.captureAll}
           />
         )}
       </div>
 
       {/* Selected-elements list — one removable row per pick (label + its
           own trashcan), plus the per-host clear-all trashcan in the heading,
-          shown only when there is anything to clear.
-          While capture-everything is on the picks are ignored — choice made:
-          keep the list VISIBLE but dimmed (same opacity-40 rule as the two
-          dropdown sections above) with an explicit hint, instead of hiding
-          it. That mirrors how the dropdown sections behave (dimmed, not
-          removed) and keeps the underlying state discoverable; the remove
-          buttons stay enabled because pruning ignored picks is safe cleanup. */}
+          shown only when there is anything to clear. */}
       {hasPicks && (
-        <div className={cn("space-y-1.5", selection.captureAll && "opacity-40")}>
+        <div className="space-y-1.5">
           <div className="flex items-center gap-1.5">
             <p className="flex-1 text-[11px] font-medium uppercase tracking-wide text-zinc-500">
               {t("captureSelectionTitle")}
@@ -470,28 +424,35 @@ export function AgentCard({ agent, selection, onChange }: AgentCardProps) {
               );
             })}
           </div>
-          {selection.captureAll && (
-            <p className="text-[10px] text-zinc-600">{t("captureSelectionIgnoredHint")}</p>
-          )}
         </div>
       )}
 
+      {/* Inline hints. Empty selection = capture everything (the checkbox
+          is gone — this explicit hint replaces it). A manifest without
+          allow_unfiltered_capture refuses empty port lists, so leaving the
+          ports dropdown empty on such a host gets a heads-up. */}
+      {selection.interfaces.length === 0 && selection.ports.length === 0 && (
+        <p className="text-[11px] text-zinc-500">{t("captureEmptySelectionHint")}</p>
+      )}
+      {!unfilteredAllowed && selection.ports.length === 0 && (
+        <p className="text-[11px] text-amber-400">
+          {t("captureUnfilteredNotAllowedHint")}
+        </p>
+      )}
+
       {/* Per-host outcome summary */}
-      <div
-        className={cn(
-          "flex items-center gap-1.5 text-[11px]",
-          usable ? "text-zinc-500" : "text-amber-400",
-        )}
-      >
+      <div className="flex items-center gap-1.5 text-[11px] text-zinc-500">
         <Cpu className="h-3 w-3 shrink-0" />
         <span>
-          {selection.captureAll
+          {selection.interfaces.length === 0 && selection.ports.length === 0
             ? t("captureSummaryAll")
-            : usable
-              ? t("captureSummarySelected")
-                  .replace("{ports}", String(selection.ports.length))
-                  .replace("{ifaces}", String(selection.interfaces.length))
-              : t("captureSummaryNothing")}
+            : selection.interfaces.length === 0
+              ? t("captureSummaryPortsOnly")
+              : selection.ports.length === 0
+                ? t("captureSummaryInterfacesOnly")
+                : t("captureSummarySelected")
+                    .replace("{ports}", String(selection.ports.length))
+                    .replace("{ifaces}", String(selection.interfaces.length))}
         </span>
       </div>
     </div>

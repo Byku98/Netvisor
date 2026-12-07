@@ -292,17 +292,17 @@ const dict = {
     captureDropdownCount: "{n} selected",
     captureNotApprovedSuffix: "(not approved)",
     captureAll: "Capture everything",
-    captureAllHint:
-      "Captures all traffic on this host (empty filter). Port and interface picks are ignored.",
-    captureAllNotAllowed: "This agent does not allow unfiltered capture",
     captureSelectionTitle: "Selected",
     captureClearHostFilters: "Clear this host's filters",
     captureRemoveElement: "Remove {element} from the selection",
-    captureSelectionIgnoredHint:
-      "Picks are ignored while capture-everything is on.",
-    captureSummaryAll: "Will capture: everything",
+    captureEmptySelectionHint:
+      "No selection = capturing ALL traffic on all approved interfaces.",
+    captureUnfilteredNotAllowedHint:
+      "This host does not allow capture without a port filter — pick at least one port.",
+    captureSummaryAll: "Will capture: everything (no filters)",
+    captureSummaryInterfacesOnly: "Will capture: all traffic on the selected interfaces",
+    captureSummaryPortsOnly: "Will capture: the selected ports on all interfaces",
     captureSummarySelected: "Will capture: {ports} port(s) on {ifaces} interface(s)",
-    captureSummaryNothing: "Pick ports in the dropdown or enable capture-everything",
     captureHostsLabel: "Host IPs (src or dst) — optional",
     captureHostsPlaceholder: "e.g. 10.0.0.5, 10.0.0.6",
     captureIpHint:
@@ -317,7 +317,8 @@ const dict = {
     captureDurationMax: "Deployment cap: {n} min",
     captureStart: "Start mission",
     captureStarting: "Starting...",
-    captureSelectAgent: "Select at least one host with ports or capture-everything.",
+    captureSelectAgent:
+      "Add a mission reason (and optional host IPs) to start the mission.",
     captureErrorCreate: "Could not start the mission",
     capturePleaseSignIn: "Sign in to start and manage capture missions.",
     captureMissionsTitle: "Your missions",
@@ -647,17 +648,17 @@ const dict = {
     captureDropdownCount: "Wybrano: {n}",
     captureNotApprovedSuffix: "(niezatwierdzony)",
     captureAll: "Przechwytuj wszystko",
-    captureAllHint:
-      "Przechwytuje cały ruch na tym hoście (pusty filtr). Wybór portów i interfejsów jest ignorowany.",
-    captureAllNotAllowed: "Ten agent nie zezwala na przechwytywanie bez filtrów",
     captureSelectionTitle: "Wybrane",
     captureClearHostFilters: "Wyczyść filtry tego hosta",
     captureRemoveElement: "Usuń {element} z wyboru",
-    captureSelectionIgnoredHint:
-      "Wybór jest ignorowany, gdy włączone jest przechwytywanie wszystkiego.",
-    captureSummaryAll: "Zostanie przechwycone: wszystko",
+    captureEmptySelectionHint:
+      "Brak wyboru = przechwytywanie WSZYSTKIEGO ruchu na wszystkich zatwierdzonych interfejsach.",
+    captureUnfilteredNotAllowedHint:
+      "Ten host nie pozwala na przechwytywanie bez filtra portów — wybierz co najmniej jeden port.",
+    captureSummaryAll: "Zostanie przechwycone: wszystko (bez filtrów)",
+    captureSummaryInterfacesOnly: "Zostanie przechwycone: cały ruch na wybranych interfejsach",
+    captureSummaryPortsOnly: "Zostanie przechwycone: wybrane porty na wszystkich interfejsach",
     captureSummarySelected: "Zostanie przechwycone: {ports} port(y) na {ifaces} interfejs(y)",
-    captureSummaryNothing: "Wybierz porty z listy rozwijanej lub włącz przechwytywanie wszystkiego",
     captureHostsLabel: "Adresy IP hostów (źródł. lub cel) — opcjonalnie",
     captureHostsPlaceholder: "np. 10.0.0.5, 10.0.0.6",
     captureIpHint:
@@ -674,7 +675,7 @@ const dict = {
     captureStart: "Rozpocznij misję",
     captureStarting: "Rozpoczynanie...",
     captureSelectAgent:
-      "Wybierz co najmniej jeden host z portami lub z przechwytywaniem wszystkiego.",
+      "Podaj powód misji (i opcjonalne adresy IP hostów), aby ją rozpocząć.",
     captureErrorCreate: "Nie udało się rozpocząć misji",
     capturePleaseSignIn:
       "Zaloguj się, aby rozpoczynać misje przechwytywania i zarządzać nimi.",

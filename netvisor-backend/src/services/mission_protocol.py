@@ -52,7 +52,13 @@ def build_mission_payload(
       dropped per Go omitempty semantics (canonical_mission_payload
       treats missing keys as zero values, so omitting is equivalent and
       keeps the payload identical to what a Go verifier re-serializes).
-    - interfaces None -> Go nil slice -> canonical "null" (intended).
+    - capture_all is DERIVED from an empty ports list (v1.14.3 deviation,
+      user decision 2026-12-07): empty ports = no port filter = all
+      traffic, so the wire filter always carries capture_all=true in that
+      case (the agent's manifest gate then applies, PROTOCOL.md §9).
+    - interfaces None -> Go nil slice -> canonical "null" (intended); the
+      key is ALWAYS emitted (no omitempty on the Go struct) and null
+      means "all approved interfaces" (agent resolves from its manifest).
     """
     now = datetime.now(UTC)
     flt: dict = {"proto": task_filter_json.get("proto", "any")}
@@ -62,7 +68,8 @@ def build_mission_payload(
     hosts = task_filter_json.get("hosts")
     if hosts:
         flt["hosts"] = sorted(str(host) for host in hosts)
-    if task_filter_json.get("capture_all"):
+    if task_filter_json.get("capture_all") or not ports:
+        # Derived capture_all: empty ports = all traffic (v1.14.3).
         flt["capture_all"] = True
     return {
         "mission_id": mission_id,

@@ -174,6 +174,25 @@ func (a *Agent) offer(m protocol.Mission, nvCN string) {
 		return
 	}
 	// 6. Allowlist: interfaces AND filter (decision #13.5).
+	//
+	// v1.14.3 deviation (user decision 2026-12-07): an EMPTY interface
+	// selection is NOT a refusal — it means ALL approved interfaces,
+	// resolved from the allowlist manifest (they are pre-approved by
+	// definition). NV omits the checkbox entirely, so interfaces=null is
+	// the "capture on every approved interface" mission shape.
+	if len(p.Interfaces) == 0 {
+		if len(a.d.Allow.ApprovedInterfaces) == 0 {
+			// Same refusal path as before the deviation: with no
+			// approved interfaces there is nothing to capture.
+			refuse("unknown_interface", "no approved interfaces in the allowlist manifest")
+			return
+		}
+		p.Interfaces = append([]string(nil), a.d.Allow.ApprovedInterfaces...)
+		// The resolved list becomes THE mission's interface list: the
+		// signature was verified above over the original payload, and the
+		// runner opens one source per entry below.
+		m.Payload.Interfaces = p.Interfaces
+	}
 	if err := a.d.Allow.CheckInterfaces(p.Interfaces); err != nil {
 		refuse("unknown_interface", err.Error())
 		return

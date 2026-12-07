@@ -290,7 +290,12 @@ class TestCreateMissionValidation:
         assert resp.status_code == 400
         assert resp.json()["detail"] == f"agent {cn} has no approved manifest"
 
-    def test_400_ports_empty_without_capture_all(self, client, db, user):
+    def test_400_empty_ports_derived_capture_all_without_permission(
+        self, client, db, user
+    ):
+        # v1.14.3: empty ports DERIVES capture_all (the UI no longer sends
+        # a checkbox) — with the manifest refusing unfiltered capture the
+        # mission is rejected exactly like an explicit capture_all=true.
         cn = _unique_cn()
         _make_agent(db, cn)
         _, token = user
@@ -300,7 +305,49 @@ class TestCreateMissionValidation:
             cookies=_auth_cookie(token),
         )
         assert resp.status_code == 400
-        assert resp.json()["detail"] == "filter must constrain ports or set capture_all"
+        assert resp.json()["detail"] == f"unfiltered capture not allowed for agent {cn}"
+
+    def test_201_empty_selection_captures_everything(self, client, db, user):
+        # v1.14.3: EMPTY selection = capture everything — no interfaces,
+        # no ports (capture_all derived), manifest allows unfiltered.
+        cn = _unique_cn()
+        _make_agent(
+            db, cn, manifest={**DEFAULT_MANIFEST, "allow_unfiltered_capture": True}
+        )
+        _, token = user
+        resp = client.post(
+            "/api/capture/missions",
+            json=_mission_body(cn, ports=None, interfaces=None),
+            cookies=_auth_cookie(token),
+        )
+        assert resp.status_code == 201
+        task = resp.json()["tasks"][0]
+        # interfaces null is accepted (all approved, agent-resolved) and
+        # the stored filter records the DERIVED capture_all.
+        assert task["interfaces"] is None
+        assert task["filter_json"] == {
+            "proto": "tcp",
+            "ports": None,
+            "hosts": None,
+            "capture_all": True,
+        }
+
+    def test_201_null_interfaces_accepted_with_port_filter(self, client, db, user):
+        # interfaces=null + explicit ports = that port on ALL approved
+        # interfaces (agent resolves); NV must not refuse the null set.
+        cn = _unique_cn()
+        _make_agent(db, cn)
+        _, token = user
+        resp = client.post(
+            "/api/capture/missions",
+            json=_mission_body(cn, interfaces=None),
+            cookies=_auth_cookie(token),
+        )
+        assert resp.status_code == 201
+        task = resp.json()["tasks"][0]
+        assert task["interfaces"] is None
+        assert task["filter_json"]["ports"] == [443]
+        assert task["filter_json"]["capture_all"] is False
 
     def test_400_unapproved_port(self, client, db, user):
         cn = _unique_cn()
@@ -829,8 +876,30 @@ class TestMissionProtocol:
         )
         assert payload["interfaces"] is None  # Go nil slice -> canonical null
         canonical = capture_ca.canonical_mission_payload(payload)
+        assert b'"interfaces":null' in canonical  # key always present
+        # v1.14.3: capture_all is DERIVED from empty ports — the wire
+        # filter always carries it so the agent's manifest gate applies.
+        assert payload["filter"] == {"proto": "any", "capture_all": True}
+        assert b'"filter":{"proto":"any","capture_all":true}' in canonical
+
+    def test_build_payload_null_interfaces_with_ports(self, capture_env, monkeypatch):
+        """interfaces null + explicit ports: interfaces stays null (all
+        approved, agent-resolved) and NO capture_all is derived."""
+        monkeypatch.setattr(mission_protocol, "datetime", _FrozenDatetime)
+        payload = mission_protocol.build_mission_payload(
+            {"proto": "tcp", "ports": [443], "hosts": None, "capture_all": False},
+            mission_id="m",
+            host="host-a",
+            owner="alice",
+            reason="r",
+            interfaces=None,
+            duration_sec=60,
+        )
+        assert payload["interfaces"] is None
+        assert payload["filter"] == {"proto": "tcp", "ports": [443]}
+        canonical = capture_ca.canonical_mission_payload(payload)
         assert b'"interfaces":null' in canonical
-        assert b'"filter":{"proto":"any"}' in canonical  # omitempty dropped all
+        assert b"capture_all" not in canonical
 
     def test_rfc3339_utc(self):
         assert (

@@ -376,6 +376,15 @@ src/dst IP). Multiple approved ports can be expressed as `ports: [a, b]`
 (the ports list is an OR across ports, ANDed with everything else); the
 `ports`-list form replaces BPF `or`-disjunctions.
 
+**APPROVED DEVIATION v1.14.3 (user decision 2026-12-07):** the
+"capture everything" checkbox is removed from the UI — NV derives
+`capture_all` from an EMPTY ports list. `ports: null` (or empty) = NO
+port filter = all traffic, so NV always sends `capture_all: true` when
+ports are empty and the manifest's `allow_unfiltered_capture` gates it
+exactly like an explicit `capture_all=true` (refusal unchanged:
+`filter_not_allowed`). Explicit selections still filter: ports set = port
+constraint as before; ports empty (with or without hosts) = all traffic.
+
 ## 9. Allowlist manifest (agent-local, decision #13.5)
 
 ```json
@@ -390,6 +399,16 @@ The agent refuses (explicit `mission_refuse` + audit) any mission whose
 filter references non-approved ports, requests non-approved or
 non-existent interfaces, contains no port constraint ("any-port"), or sets
 `capture_all` while `allow_unfiltered_capture` is false.
+
+**APPROVED DEVIATION v1.14.3 (user decision 2026-12-07):** `interfaces:
+null` (empty selection — the key is always present, the Go struct has no
+`omitempty`) is NOT a refusal: it means capture on ALL
+`approved_interfaces`, which the agent resolves from its own manifest
+(they are pre-approved by definition) and captures on each. The resolved
+list becomes the mission's capture set. A manifest with NO approved
+interfaces is still refused (`unknown_interface`) — there is nothing to
+capture. Explicitly listed interfaces must each be approved and exist, as
+before.
 
 ## 10. Versioning
 

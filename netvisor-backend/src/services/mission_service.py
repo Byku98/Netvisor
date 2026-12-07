@@ -8,7 +8,7 @@ missing — no existence leak).
 
 All validations raise HTTPException here so the routes stay thin. Filter
 checks mirror what the agent will refuse at offer time (PROTOCOL.md §8/§9
-— empty filter matches nothing, any-port filters refused, unfiltered
+— empty ports derive capture_all, any-port filters refused, unfiltered
 capture gated by the allowlist manifest): rejecting them up front gives
 the operator a 400 instead of a post-dispatch refusal.
 
@@ -66,12 +66,18 @@ def canonical_filter_json(flt: MissionFilter) -> dict:
 
     Sorting is for canonical reproducibility — the signed mission payload
     built later (mission_protocol) must byte-match whatever we stored.
+
+    v1.14.3 deviation (user decision 2026-12-07): capture_all is DERIVED
+    from an empty ports list — the UI no longer sends a checkbox. Empty
+    ports = no port filter = all traffic, so the stored record reflects
+    the effective mission (capture_all=true), which is what the signed
+    payload carries and what the agent's manifest gate decides on.
     """
     return {
         "proto": flt.proto,
         "ports": sorted(flt.ports) if flt.ports is not None else None,
         "hosts": sorted(flt.hosts) if flt.hosts is not None else None,
-        "capture_all": flt.capture_all,
+        "capture_all": flt.capture_all or not flt.ports,
     }
 
 
@@ -273,13 +279,21 @@ def _validate_task(db: DbSession, task) -> None:
 
 
 def _validate_filter(flt: MissionFilter, manifest: dict, agent_cn: str) -> None:
-    """Filter checks mirroring the agent's allowlist refusals."""
-    if not flt.ports and not flt.capture_all:
-        # Agents refuse any-port filters (PROTOCOL.md §9) and an empty
-        # filter matches nothing (§8) — neither is a usable mission.
-        raise HTTPException(
-            status_code=400, detail="filter must constrain ports or set capture_all"
-        )
+    """Filter checks mirroring the agent's allowlist refusals.
+
+    v1.14.3 deviation (user decision 2026-12-07): capture_all is DERIVED
+    from an empty ports list — the UI no longer sends a checkbox state.
+    Empty ports = no port filter = all traffic, gated by the manifest's
+    allow_unfiltered_capture exactly like an explicit capture_all=true
+    (PROTOCOL.md §9 — the agent refuses with the same code otherwise).
+    """
+    if flt.capture_all or not flt.ports:
+        # Explicit or derived unfiltered capture: one shared manifest gate.
+        if not manifest.get("allow_unfiltered_capture"):
+            raise HTTPException(
+                status_code=400,
+                detail=f"unfiltered capture not allowed for agent {agent_cn}",
+            )
     approved_ports = manifest.get("approved_ports") or []
     for port in flt.ports or []:
         if not 1 <= port <= 65535:
@@ -317,7 +331,13 @@ def _validate_hosts(hosts: list[str] | None) -> None:
 
 def _validate_interfaces(agent: CaptureAgent, task) -> None:
     """Requested interfaces must exist on THIS host's capability sheet —
-    filters are composed only from what the agent itself reported."""
+    filters are composed only from what the agent itself reported.
+
+    v1.14.3 deviation (user decision 2026-12-07): interfaces=null (empty
+    selection) is accepted and means ALL approved interfaces — the agent
+    resolves them from its allowlist manifest at offer time (PROTOCOL.md
+    §9); null is not a refusal.
+    """
     if task.interfaces is None:
         return
     reported: set[str] = set()

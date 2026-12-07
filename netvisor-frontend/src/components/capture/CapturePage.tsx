@@ -133,27 +133,25 @@ export function CapturePage({
   const parsedHosts = parseHostsInput(hostsInput);
   const hostList = "hosts" in parsedHosts ? parsedHosts.hosts : [];
 
-  /** Per-host tasks composed only from hosts with a usable filter. */
-  const composedTasks: MissionTaskIn[] = agents
-    .map((agent) => ({ agent, selection: selections[agent.cn] }))
-    .filter(
-      ({ selection }) =>
-        selection && (selection.captureAll || selection.ports.length > 0),
-    )
-    .map(({ agent, selection }) => ({
+  /**
+   * Per-host tasks — composed for EVERY registered agent. Empty selection
+   * is valid: no interfaces = all approved ones (agent resolves from its
+   * allowlist), no ports = no port filter (the backend derives
+   * capture_all from the empty port list).
+   */
+  const composedTasks: MissionTaskIn[] = agents.map((agent) => {
+    const selection = selections[agent.cn] ?? EMPTY_HOST_SELECTION;
+    return {
       agent_cn: agent.cn,
-      // capture-everything ignores the interface/port picks (empty filter).
-      interfaces:
-        !selection.captureAll && selection.interfaces.length > 0
-          ? selection.interfaces
-          : null,
+      interfaces: selection.interfaces.length > 0 ? selection.interfaces : null,
       filter: {
         proto: "any" as const,
-        ports: selection.captureAll ? null : selection.ports,
+        ports: selection.ports.length > 0 ? selection.ports : null,
         hosts: hostList.length > 0 ? hostList : null,
-        capture_all: selection.captureAll,
+        capture_all: selection.ports.length === 0,
       },
-    }));
+    };
+  });
 
   const canSubmit =
     !submitting && reason.trim().length > 0 && hostsError == null && composedTasks.length > 0;
@@ -460,9 +458,6 @@ export function CapturePage({
                       {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
                       {submitting ? t("captureStarting") : t("captureStart")}
                     </button>
-                    {composedTasks.length === 0 && agents.length > 0 && !agentsLoading && (
-                      <span className="text-xs text-amber-400">{t("captureSelectAgent")}</span>
-                    )}
                   </div>
                   {submitError && (
                     <div className="bg-rose-950/90 border border-rose-800 text-rose-300 rounded-lg px-4 py-2 text-sm">
