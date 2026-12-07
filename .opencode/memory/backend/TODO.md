@@ -139,11 +139,22 @@ Prioritized task list for NetVisor Backend.
   tbyczek/netvisor:latest = v1.13.1 at deploy time, imagePullPolicy
   Always; old netvisor-frontend deployment deleted — user approved).
   Upgrades = upload manifests + one MCP `deploy` call.
+- [x] ~~Pin the NetVisor image tag instead of :latest for
+  reproducible upgrades~~ — SUPERSEDED by the user decision
+  2026-12-07 (evening): LATEST-ONLY model, single tag
+  `tbyczek/netvisor:latest` everywhere; upgrades = local import
+  (digest-verified), rollback = rebuild from the git tag. Runbook:
+  `deploy/kubernetes/DEV-FLOW.md`; helper `deploy/push-dev-image.sh`
+  (commit acb960a).
+- [ ] **First end-to-end run of the latest-only local-import flow**
+  (added 2026-12-07 evening) — pending the dev-box Docker Desktop
+  restart: `MINIPC_USER=<user> ./deploy/push-dev-image.sh` → verify
+  the DIGEST change on import, `rollout restart`, `/api/config`
+  version. NOT yet exercised live.
 - [ ] Cleanup backlog (optional, P3): rotate the MCP bearer token +
   move it to an env var (currently plaintext in the supergateway
-  command); pin the NetVisor image tag instead of :latest for
-  reproducible upgrades; systemd/startup task for the supergateway
-  bridge on the Windows machine.
+  command); systemd/startup task for the supergateway bridge on the
+  Windows machine.
 
 ---
 

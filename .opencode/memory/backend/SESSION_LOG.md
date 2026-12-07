@@ -3,6 +3,80 @@
 Running log of work sessions for the NetVisor backend.
 Read this file at the start of every session for context.
 
+## 2026-12-07 (evening) — DEPLOY FLOW REWORK: latest-only local-import for k3s (build on the dev box) — session closed on the Docker Desktop PC restart
+
+> Entry reconstructed from commit evidence + the user's closing line
+> ("muszę zrestartować pc po instalacji dockera na pc") — the session
+> ended mid-setup, before the new flow's first real run.
+
+**Done (commit `acb960a`, on main, pushed):**
+
+- **LATEST-ONLY LOCAL-IMPORT IMAGE FLOW for the home k3s cluster** —
+  the manual `docker save` → k3s import workaround from the v1.14.6
+  DNS incident (afternoon entry) got productized; a cluster upgrade
+  no longer needs DNS or DockerHub on the minipc:
+  - `deploy/kubernetes/30-deployment.yaml` — image
+    `tbyczek/netvisor:latest` + `imagePullPolicy: IfNotPresent`;
+    delivery to THIS cluster = local import via the k3s auto-import
+    dir, NEVER a pull; rollout restart after every import; identity
+    check = `/api/config` version (the tag is always `latest`).
+  - `deploy/push-dev-image.sh` (new, ~99 lines) — runs ON THE DEV
+    BOX, repo root: build (Docker Desktop) → `docker save | gzip` →
+    scp to the minipc → move into
+    `/var/lib/rancher/k3s/agent/images/`; import verified by DIGEST
+    CHANGE (pre-import baseline vs post-import, async retries up to
+    ~30 s — the tag alone proves nothing), tarball auto-removed after
+    confirmation; prints the rollout/verify/cleanup steps for the
+    operator. `MINIPC_USER` required, `MINIPC_HOST` defaults to
+    192.168.1.125.
+  - `deploy/kubernetes/DEV-FLOW.md` (new) — full runbook: prereqs,
+    upgrade, cleanup (`docker image prune -f` / `k3s crictl rmi
+    --prune`), release path; the repo no longer needs a checkout on
+    the minipc.
+  - `.github/workflows/release.yml` — docker job pushes ONLY
+    `latest` (no version tags on DockerHub); APP_VERSION stays baked
+    at build, CI image smoke unchanged.
+  - `README.md` — version-pinning advice dropped; rollback = rebuild
+    from the git tag.
+  - `.opencode/knowledge/workflows/workflows-gotchas.md` — flow
+    documented as a USER DECISION.
+- **User decisions locked:** single tag `tbyczek/netvisor:latest`
+  everywhere (manifest + DockerHub); NO version tags/pins, no
+  release-commit manifest bumps; rollback = rebuild from the git tag.
+- No app-code changes and NO release cut — cluster stays **v1.14.6**;
+  the flow gets exercised on the next upgrade.
+
+**Gotchas:**
+
+- The build happens on the DEV BOX on purpose (minipc is an SBC, too
+  slow to build) — that is why Docker Desktop was installed on the
+  Windows dev box this session.
+- Digest-change verification is mandatory: after a re-import the old
+  image carries the SAME `latest` tag; a tarball left in the
+  auto-import dir would re-import on every k3s restart (helper
+  removes it post-confirmation).
+- `IfNotPresent` + unchanged tag = a RUNNING pod keeps its old image
+  → `rollout restart` after every import is mandatory, not optional.
+- Deploy-tooling commit went straight to main (no feature branch /
+  review gate) — deploy/CI + docs only, zero app code.
+
+**Session end:** Docker Desktop installed on the dev box; **PC
+restart pending** to finish the install → the first end-to-end run
+of `push-dev-image.sh` has NOT happened yet.
+
+**Branch state:** `main` @ `acb960a` = `origin/main`, tree clean
+(only the old untracked `.scratch/` from Dec 5 left uncommitted); no
+feature branches in flight; latest tag v1.14.6.
+
+**Next:** after the restart — first real run:
+`MINIPC_USER=<user> ./deploy/push-dev-image.sh` → verify the digest
+change, `rollout restart`, `/api/config` version; then the open
+follow-ups from the afternoon entry (sweep residual gap, cBPF-on-WiFi
+wired check, external-CA mode, per-task stop, design-flaw pipeline,
+a11y, test-runtime audit).
+
+---
+
 ## 2026-12-07 (popołudnie) — v1.14.6 RELEASED + LIVE: user stop → „completed", session_filename w MissionOut; ImagePullBackOff (DNS) workaround
 
 **Done:**
