@@ -3,6 +3,53 @@
 Running log of work sessions for the NetVisor backend.
 Read this file at the start of every session for context.
 
+## 2026-12-07 (popołudnie) — v1.14.6 RELEASED + LIVE: user stop → „completed", session_filename w MissionOut; ImagePullBackOff (DNS) workaround
+
+**Done:**
+
+- **USER STOP → MISJA „COMPLETED"** (user feedback: „zatrzymam — niech
+  nie będzie stopped tylko completed"): mechaniczne odkrycie — agent
+  wysyła NAJPIERW `mission_status(stopped)` (to on odwraca task
+  stopping→stopped), `mission_complete` PO nim jest duplikatem.
+  Mapowanie wdrożone w jednym miejscu prawdy: **nowa kolumna
+  `CaptureMissionTask.stopped_by_user`** (migration e6f7a8b9c0d1,
+  server_default 0 — historyczne „stopped" zostaje „stopped"),
+  stemplowana w OBU punktach potwierdzenia (dialer status+complete
+  handlers), audit detail `agent_status/user_stop`;
+  `compute_mission_state`: stopped+flag → **completed**; stopped bez
+  flagi (agent-initiated edge) → „stopped" (worst-outcome dla
+  multi-host zachowany). Review: **PASS** (migration round-trip na
+  kopii dev-DB, multi-host worst-outcome test).
+- **`MissionOut.session_filename`** — finalna nazwa sesji (z datowym
+  dedupem) serwowana na liście i w szczegółach misji (lookup po PK,
+  null-safe; SSE snapshot nietknięty); UI pokazuje finalną nazwę bez
+  dodatkowego zapytania. Contract synced.
+- **v1.14.6 pipeline ALL GREEN (6/6, smoke ✓)** → deploy na klaster.
+- **DEPLOY INCYDENT + workaround:** pod → **ImagePullBackOff** — kernel
+  DNS na mini PC chwilowo martwy („lookup registry-1.docker.io: Try
+  again") chociaż `docker pull` z hosta SIĘ UDAŁ (obraz w cache
+  Dockera). Fix kontenerowy: `docker save` → `k3s ctr images import`
+  → pod delete → 1/1 Running. (WiFi na mini PC dziś dwa razy padał —
+  subnet-hop rano, DNS popołudniu; watch for this pattern.)
+- **LIVE VERIFY (na 1.14.6):** create (port 22, wlp1s0) → 3 ticki SSH →
+  stop → **state=completed** ✓, **session_filename** =
+  „Stop-completed verification [mission ef7d90ff]" ✓, sesja: 67
+  pakietów SSH ✓. (Pierwsza misja o danej nazwie bez daty — dedup
+  dokleja datę od drugiej.)
+
+**Deploy state:** klaster **v1.14.6** (pod 1/1), agent **v1.14.3** build
+(bez zmian agentowych w 1.14.4–1.14.6), **demo 1.14.6** (FTP + smoke ✓).
+Main @ (commit docs). Migration e6f7a8b9c0d1 auto-applied na klastrze
+(weryfikacja: alembic head + kolumna obecna).
+
+**Next:** (bez zmian z porannego wpisu) — user live-testing zbiera
+feedback; sweep residual gap, cB-vs-WiFi wired check, external-CA,
+per-task stop, design-flaw pipeline, a11y, test-runtime audit.
+
+---
+
+---
+
 ---
 
 ## 2026-12-07 — P1 MISSION START/STOP RELIABILITY FIXED + v1.14.2–v1.14.5 releases (klaster aktualizowany na żywo 4×); round-2 UX (dropdowny, nazwa, one-at-a-time); LIVE BUG: BPF JA-in-K
