@@ -87,6 +87,21 @@ Prioritized task list for NetVisor Frontend. Work on `fix/`, `ux/`, `feat/` or
 
 ---
 
+## Post-completion mission flow — NEEDS USER THINKING (NEW 2026-12-08)
+
+> User: "once I click on the finished live tracking we have to work on
+> what happens next. I have to think what needs to happen." Placeholder
+> for the next UX round on the mission detail view AFTER a mission
+> completes: today the finished mission just shows the status card + one
+> browse CTA + the composer below — what SHOULD happen next (open the
+> session inline? show capture summary/stats? suggest next actions?)
+> is an open product question. DO NOT design until the user brings
+> their thinking.
+
+- [ ] Collect the user's ideas for the post-completion flow, then scope
+
+---
+
 ## Docs / tooling — GitHub-native diagram docs — MERGED to main cc189f7, 2026-12-04
 
 > DONE. Squash-merged as `cc189f7` ("docs(viz): GitHub-rendered diagram

@@ -13,6 +13,45 @@ and never interpret a "disappeared feature" as lost work before checking
 `git branch --show-current`.
 ---
 
+## 2026-12-07/08 — CAPTURE COMPLETION UX ROUND (6f18948) + reason-only session filename rides along — cluster now live on main
+
+**Done:**
+
+- **`6f18948` ux(capture) — completion UX round** (user feedback):
+  - ONE "Browse captured traffic" CTA — both instances removed from
+    `MissionLiveView`; the single button lives in the mission-detail
+    status card; the missions-list "Open" is untouched.
+  - "New mission" button only in terminal states.
+  - `completed` chip recolored blue → emerald.
+  - Files: `MissionDetail.tsx`, `MissionLiveView.tsx`,
+    `capture-status.tsx`.
+- **Rides along (backend `aeef309`):** the finalized session filename
+  now carries the REASON ONLY — the `[mission id8]` mission tag is
+  dropped; the dedup ladder (bare → +date → +date+time) is kept and
+  historical tagged names still peel in dedup. api-contract.md
+  synced; backend 523 tests + ruff green. The review-waived dedup
+  edge lives in the backend TODO.
+- **NEW in FE TODO: "Post-completion mission flow — NEEDS USER
+  THINKING (2026-12-08)"** — what should happen in the mission detail
+  view after a mission completes is an open product question; DO NOT
+  design until the user brings their thinking.
+
+**Live verification:** two full cycles of the new latest-only deploy
+flow put main @ `7768f2a`'s code on the cluster (both fixes above
+included); `/api/config` serves 1.14.6 (no version bump on main);
+identity proven via pod `imageID`. Deploy story + gotchas (incl. the
+`crictl rmi --prune` pause incident) in the BE log.
+
+**Branch state:** main @ `7768f2a` (+ this docs commit), pushed to
+origin; no FE branches in flight; parked: `feat/packet-decryption`,
+`ux/isolate-to-quick-fill`.
+
+**Next:** post-completion mission flow once the user brings their
+thinking; a11y of the capture dropdowns (Esc global, arrows) remains
+the standing open FE item.
+
+---
+
 ## 2026-12-04 - REPO-WIDE DOCS/TOOLING: GitHub-native diagram docs on docs/viz-github-svg-pages (pushed, NOT merged) + project-viz skill v4
 
 > **CLOSE-OUT (same day):** squash-merged to main as `cc189f7`; local branch
