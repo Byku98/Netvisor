@@ -25,7 +25,7 @@ spec:
       containers:
         - name: netvisor
           # Pin a release tag (e.g. 1.13.0) for reproducible deployments.
-          image: tbyczek/netvisor:1.14.5
+          image: tbyczek/netvisor:1.14.6
           imagePullPolicy: IfNotPresent
           ports:
             # UI and API are same-origin on this one port.

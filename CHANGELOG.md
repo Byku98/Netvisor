@@ -2,6 +2,24 @@
 
 All notable changes to NetVisor. Format: keep-a-changelog; semver tags.
 
+## v1.14.6 — 2026-12-07
+
+> ⚠️ **DATABASE MIGRATIONS**: ONE new migration
+> (`e6f7a8b9c0d1` — capture mission tasks gain `stopped_by_user`,
+> server-defaulted; auto-runs at startup).
+
+### Fixed
+
+- **A user-initiated capture stop now ends the mission "completed"**
+  (a finished capture), not "stopped" — "stopped" remains only for
+  abnormal agent-side terminations. Historical missions keep their
+  recorded state (the new flag is server-defaulted).
+- **The finalized session's actual name is served on the mission**
+  (`session_filename`, date-dedupe suffix included) — the UI shows the
+  final capture name without an extra lookup.
+- Test-suite race fix (finalize runs on a worker thread — the test now
+  polls).
+
 ## v1.14.5 — 2026-12-07
 
 > ⚠️ **DATABASE MIGRATIONS**: none beyond v1.14.0.
