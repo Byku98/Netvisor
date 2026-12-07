@@ -65,12 +65,12 @@ and `docker compose up -d --build`.
 >    commands (+ `docker volume rm netvisor-data`) as a comment at the bottom
 >    of `docker-compose.yml`.
 
-**Version pinning** — compose ships with `tbyczek/netvisor:latest`; for
-reproducible deployments pin the release tag (e.g. `tbyczek/netvisor:1.11.0`)
-in the compose file or your `docker run` command. Every release tag is
-published to DockerHub. ⚠️ The split-volume layout needs **v1.11.0+** images
-(older images lack the pre-created volume directories and fail on these
-mounts with permission errors).
+**Image tag** — only `tbyczek/netvisor:latest` is published to DockerHub;
+there are NO version tags. For reproducibility, note the version reported by
+`/api/config` and roll back by rebuilding from the corresponding git tag.
+⚠️ The split-volume compose layout landed in v1.11.0 — with no version tags
+to select anymore, check an EXISTING pre-v1.11.0 install manually (its
+running version is visible at `/api/config`) before switching compose files.
 
 **Details worth knowing:**
 

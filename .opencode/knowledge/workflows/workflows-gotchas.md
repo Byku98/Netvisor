@@ -25,6 +25,16 @@
 4. Restart: `touch .../backend/tmp/restart.txt` or DirectAdmin panel Restart
 5. Smoke: `curl https://netvisor.tomaszbyczek.pl/backend/health`
 
+## K8s deploy (minipc k3s @ 192.168.1.125) — latest-only local-import flow
+- Single tag `tbyczek/netvisor:latest` EVERYWHERE; NO version tags/pins, no
+  release-commit manifest bumps; rollback = rebuild from the git tag.
+- Upgrades = LOCAL IMPORT: build on the dev box (`deploy/push-dev-image.sh`
+  → scp → `/var/lib/rancher/k3s/agent/images/` auto-import, digest-checked)
+  → rollout restart. Runbook: `deploy/kubernetes/DEV-FLOW.md`.
+- Minipc DNS outage blocks prod pulls, NOT this flow. release.yml pushes
+  ONLY `latest` (APP_VERSION still verified by the CI smoke); DockerHub is
+  for fresh installs, not a cluster upgrade path.
+
 ## Gotchas (each cost a session — do not rediscover)
 - Windows console is cp1252: NEVER print unicode arrows/emoji from python one-liners
   (UnicodeEncodeError); use ASCII in scripts

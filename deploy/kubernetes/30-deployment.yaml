@@ -24,8 +24,11 @@ spec:
     spec:
       containers:
         - name: netvisor
-          # Pin a release tag (e.g. 1.13.0) for reproducible deployments.
-          image: tbyczek/netvisor:1.14.6
+          # tbyczek/netvisor:latest — LOCAL IMPORT delivery, never pulled:
+          # restart after EVERY import (IfNotPresent keeps a running pod's
+          # image); verify the /api/config version — the tag is always latest.
+          # Full flow: deploy/kubernetes/DEV-FLOW.md
+          image: tbyczek/netvisor:latest
           imagePullPolicy: IfNotPresent
           ports:
             # UI and API are same-origin on this one port.

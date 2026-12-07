@@ -574,15 +574,16 @@ jobs:
 
       # Cache from the build step makes this near-instant (same builder,
       # same context — every layer is already cached).
+      # Latest-only policy: only `latest` is published — no version tags on
+      # DockerHub (rollback = rebuild from the git tag).
       - name: Push image to DockerHub
         uses: docker/build-push-action@v6
         with:
           context: .
           push: true
           tags: |
-            tbyczek/netvisor:${{ env.VERSION }}
             tbyczek/netvisor:latest
 
       - name: Job summary
         run: |
-          echo "Pushed \`tbyczek/netvisor:$VERSION\` and \`tbyczek/netvisor:latest\` to DockerHub (amd64)." >> "$GITHUB_STEP_SUMMARY"
+          echo "Pushed \`tbyczek/netvisor:latest\` to DockerHub (amd64)." >> "$GITHUB_STEP_SUMMARY"
