@@ -34,6 +34,11 @@
 - Minipc DNS outage blocks prod pulls, NOT this flow. release.yml pushes
   ONLY `latest` (APP_VERSION still verified by the CI smoke); DockerHub is
   for fresh installs, not a cluster upgrade path.
+- NEVER run bare `crictl rmi --prune` on the minipc — it deletes k3s's
+  sandbox pause image (`rancher/mirrored-pause:3.6`) and NO new pod can
+  start until it is re-imported (2026-12-07: prune ate it; recovered via
+  `docker pull` + `k3s ctr images import`). Old netvisor tags: explicit
+  `k3s ctr images rm`; the rest is containerd GC's job.
 
 ## Gotchas (each cost a session — do not rediscover)
 - Windows console is cp1252: NEVER print unicode arrows/emoji from python one-liners

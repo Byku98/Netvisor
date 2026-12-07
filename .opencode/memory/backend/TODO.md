@@ -312,6 +312,14 @@ Prioritized task list for NetVisor Backend.
 
 ### Capture follow-ups (2026-12-05, user-agreed)
 
+- [ ] **Session-name dedup edge (review flag 2026-12-07, waived for
+  merge):** a reason ending in a date-tag-like suffix ("Report
+  (07.12.2026)") defeats step-1 dedup in `_session_filename`
+  (capture_lifecycle.py) — `_session_base_name` peels the trailing tag,
+  so bare duplicates are allowed. Pre-existing hole, more exposed since
+  the mission tag was dropped. Also: the "duplicate allowed on same
+  minute" ladder edge is documented but untested (no 4th-mission case).
+
 - [ ] **P1 — MISSION START/STOP RELIABILITY (user verdict 2026-12-05
   evening: "ani nie startuje ani nie stopuje — działa chujowo")**.
   Live symptoms from the minipc session: (a) STOP → task stuck in

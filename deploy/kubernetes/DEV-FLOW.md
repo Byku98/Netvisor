@@ -76,11 +76,14 @@ Old images are dead weight. Once the new version is verified running:
 - Dev box: `docker image prune -f` (the previous `latest` is now dangling)
   and `docker rmi tbyczek/netvisor:<old>` for any old version tags that
   still exist (they predate the latest-only model).
-- Minipc: `sudo k3s crictl rmi --prune` — removes UNREFERENCED images, which
-  is exactly what a re-point leaves behind: after the import `latest` maps
-  to the new digest, so there is usually no old tag left to `images rm`;
-  containerd GC covers the rest. On a slow disk the prune can hit
-  `DeadlineExceeded` on individual images — just re-run it until quiet.
+- Minipc: do NOT run bare `sudo k3s crictl rmi --prune` — it also deletes
+  k3s's sandbox pause image (`rancher/mirrored-pause:3.6`), after which
+  NO new pod can start until it is re-imported (verified the hard way:
+  prune ate it, a `docker pull` + `k3s ctr images import` brought it
+  back). Old netvisor tags are removed explicitly with
+  `sudo k3s ctr images rm` (they are the only netvisor-specific dead
+  weight); leftover unreferenced blobs are reclaimed by containerd GC on
+  its own — a manual prune is unnecessary on this cluster.
 
 ## Release path
 
