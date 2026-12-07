@@ -469,14 +469,14 @@ class TestFinalizeIdempotency:
 
 
 class TestSessionFilenameDedup:
-    def test_same_owner_same_reason_gets_start_date(self, finalize_env, user):
+    def test_same_owner_same_reason_gets_start_date(self, finalize_env, user, client):
         """Two missions of ONE owner with the same reason: the second
         session's name carries the mission's start date ("X (07.12.2026)
         [mission id8]", the date of the SECOND mission's started_at); when
         even that exact dated name exists, the full start timestamp is
         used instead (no further looping — the mission tag stays the
         unique anchor)."""
-        u, _ = user
+        u, token = user
         started = datetime(2026, 12, 7, 10, 30, tzinfo=UTC)
         cn_first = _unique_cn()
         first_id = _make_mission(
@@ -497,6 +497,12 @@ class TestSessionFilenameDedup:
         assert second_row.filename == (
             f"dup name check ({started:%d.%m.%Y}) [mission {second_id[:8]}]"
         )
+        # MissionOut.session_filename serves the ACTUAL (dedupe-suffixed)
+        # name — the UI shows the final name without an extra API call.
+        detail = client.get(
+            f"/api/capture/missions/{second_id}", cookies=_auth_cookie(token)
+        ).json()
+        assert detail["session_filename"] == second_row.filename
 
         # The dated name is taken too -> full start timestamp instead.
         cn_third = _unique_cn()
@@ -677,8 +683,19 @@ class TestGracefulStopFinalization:
                 message="graceful stop never finalized the partial capture",
             )
             mission = _latest_mission(cn)
-            assert mission.state == "stopped"
+            # A USER stop confirmed by the agent is a FINISHED capture:
+            # the final aggregate is "completed", not "stopped".
+            assert mission.state == "completed"
             session_row = _sessions_for_mission(mission_id)[0]
+
+            # The mission API carries the finalized session's ACTUAL
+            # filename (no extra API call needed by the UI).
+            resp = client.get(
+                f"/api/capture/missions/{mission_id}", cookies=_auth_cookie(token)
+            )
+            assert resp.status_code == 200
+            assert resp.json()["session_id"] == session_row.id
+            assert resp.json()["session_filename"] == session_row.filename
 
             # The session holds exactly the flushed partial chunk.
             expected = build_topology(
@@ -689,7 +706,8 @@ class TestGracefulStopFinalization:
 
             # Audit: the post-accept status(running) promotion, the stop
             # request, AND its confirmation (the status(stopped) frame is
-            # a REAL transition: stopping -> stopped), then finalized.
+            # a REAL transition: stopping -> stopped, recorded with the
+            # user-stop provenance), then finalized.
             assert _audit_actions(mission_id) == [
                 "mission_created",
                 "mission_offered",
@@ -699,6 +717,11 @@ class TestGracefulStopFinalization:
                 "mission_status",
                 "mission_finalized",
             ]
+            confirmations = _audit_rows(mission_id, "mission_status")
+            confirmed = confirmations[-1].detail
+            assert confirmed["state"] == "stopped"
+            assert confirmed["agent_status"] == "stopped"
+            assert confirmed["user_stop"] is True
 
     def test_refused_mission_finalizes_without_a_session(self, finalize_env, user):
         """A refusal that makes every task terminal finalizes the (data
@@ -719,6 +742,120 @@ class TestGracefulStopFinalization:
         assert task.state == "failed"
         assert task.agent_stats["refuse_code"] == "filter_not_allowed"
         assert task.agent_stats["refuse_detail"] == "ports [22] not in approved list"
+
+
+# ── User-initiated stop -> the mission ends "completed" ─────────────────
+
+
+class TestUserStopAggregateState:
+    """A USER-initiated stop (the task was in the NV-internal "stopping"
+    state) confirmed by the agent's terminal "stopped" report ends the
+    mission "completed" — a finished capture, not an abnormal end. The
+    task's own state stays the protocol-faithful "stopped"; the
+    provenance lives on task.stopped_by_user (so the finalize recompute
+    and every sweep retry re-derive the SAME aggregate) and in the
+    confirmation audit detail (agent_status/user_stop)."""
+
+    def test_user_stop_confirmed_via_status_frame(
+        self, finalize_env, user
+    ):
+        """The real graceful-stop flow: mission_status(stopped) confirms
+        the user stop (PROTOCOL.md §3 sends it BEFORE mission_complete),
+        the aggregate lands "completed" and the finalize stamp agrees."""
+        u, _ = user
+        cn = _unique_cn()
+        mission_id = _make_mission(u.id, cn, task_state="stopping")
+        dialer_module._handle_mission_status(
+            cn, mission_id, {"state": "stopped", "detail": "stopped"}
+        )
+        mission = _db_read(lambda s: s.get(CaptureMission, mission_id))
+        assert mission.state == "completed"
+        task = _latest_task(cn)
+        assert task.state == "stopped"  # protocol-faithful task state
+        assert task.stopped_by_user is True
+        # The finalize's own recompute stamps the SAME mapped state.
+        finalized = _audit_rows(mission_id, "mission_finalized")
+        assert len(finalized) == 1
+        assert finalized[0].detail["state"] == "completed"
+        confirmation = _audit_rows(mission_id, "mission_status")[-1].detail
+        assert confirmation["state"] == "stopped"
+        assert confirmation["agent_status"] == "stopped"
+        assert confirmation["user_stop"] is True
+
+    def test_user_stop_confirmed_via_complete_frame(
+        self, finalize_env, user
+    ):
+        """mission_complete(state=stopped) as the FIRST terminal report
+        (no prior stopped status reached NV) with the user stop in
+        flight: same mapping, provenance on the mission_complete row."""
+        u, _ = user
+        cn = _unique_cn()
+        mission_id = _make_mission(u.id, cn, task_state="stopping")
+        dialer_module._handle_mission_complete(
+            cn,
+            mission_id,
+            {"state": "stopped", "detail": "stopped", "packets": 7, "bytes": 300},
+        )
+        mission = _db_read(lambda s: s.get(CaptureMission, mission_id))
+        assert mission.state == "completed"
+        task = _latest_task(cn)
+        assert task.state == "stopped"
+        assert task.stopped_by_user is True
+        complete = _audit_rows(mission_id, "mission_complete")
+        assert len(complete) == 1
+        assert complete[0].detail["agent_status"] == "stopped"
+        assert complete[0].detail["user_stop"] is True
+        assert complete[0].detail["packets"] == 7
+
+    def test_agent_initiated_stopped_without_user_stop_stays_stopped(
+        self, finalize_env, user
+    ):
+        """A terminal "stopped" WITHOUT a user stop in flight (the task
+        was "running" — the agent SIGTERM'd/panicked and reported
+        stopped) keeps the aggregate "stopped": the abnormal path."""
+        u, _ = user
+        cn = _unique_cn()
+        mission_id = _make_mission(u.id, cn, task_state="running")
+        dialer_module._handle_mission_status(
+            cn, mission_id, {"state": "stopped", "detail": "agent_shutdown"}
+        )
+        mission = _db_read(lambda s: s.get(CaptureMission, mission_id))
+        assert mission.state == "stopped"
+        task = _latest_task(cn)
+        assert task.state == "stopped"
+        assert task.stopped_by_user is False
+        confirmation = _audit_rows(mission_id, "mission_status")[-1].detail
+        assert confirmation["state"] == "stopped"
+        assert "user_stop" not in confirmation
+        assert "agent_status" not in confirmation
+
+    def test_abnormal_stopped_wins_over_user_stopped_task(
+        self, finalize_env, user
+    ):
+        """Worst outcome wins within one mission: an agent-initiated
+        "stopped" next to a user-stopped task keeps the aggregate
+        "stopped" (the abnormal end is never hidden)."""
+        u, _ = user
+        cn = _unique_cn()
+        mission_id = _make_mission(u.id, cn, task_state="running")
+        with SessionLocal() as session:
+            extra = CaptureMissionTask(
+                mission_id=mission_id,
+                agent_cn=f"{cn}-b",
+                filter_json={"proto": "tcp", "ports": [443], "capture_all": False},
+                # Already confirmed: the USER stop for host B landed
+                # earlier (mission still active on host A).
+                state="stopped",
+                stopped_by_user=True,
+            )
+            session.add(extra)
+            session.commit()
+        # Host A: stopped by the agent itself (no user stop in flight).
+        dialer_module._handle_mission_status(
+            cn, mission_id, {"state": "stopped", "detail": "agent_shutdown"}
+        )
+        mission = _db_read(lambda s: s.get(CaptureMission, mission_id))
+        assert mission.state == "stopped"
 
 
 # ── Orphan sweep (PROTOCOL.md §5) ───────────────────────────────────────

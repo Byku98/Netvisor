@@ -62,6 +62,9 @@ from src.auth.dependencies import require_auth
 from src.config import settings
 from src.db.engine import get_db
 from src.db.models import CaptureAgent, CaptureMission, User
+from src.db.models import (
+    Session as SessionModel,
+)
 from src.logging import get_logger
 from src.schemas.capture import (
     AgentCsrRequest,
@@ -247,7 +250,24 @@ def _task_to_dict(task) -> dict:
     }
 
 
-def mission_to_dict(mission: CaptureMission) -> dict:
+def _session_filename(db: DbSession, session_id: str | None) -> str | None:
+    """The finalized session's ACTUAL display filename (with the
+    date-dedupe suffix the finalizer may have appended), resolved live
+    from the session row by one cheap primary-key lookup — the UI shows
+    the final name without an extra API call. None while unfinalized;
+    also None when the session row is gone (the mission's session_id
+    linkage survives session deletion/retention by design)."""
+    if not session_id:
+        return None
+    row = (
+        db.query(SessionModel.filename)
+        .filter(SessionModel.id == session_id)
+        .first()
+    )
+    return row[0] if row else None
+
+
+def mission_to_dict(mission: CaptureMission, db: DbSession) -> dict:
     """MissionOut-shaped dict built explicitly (task detail is not a DB
     column, so from_attributes would not cover the task rows)."""
     return {
@@ -262,6 +282,9 @@ def mission_to_dict(mission: CaptureMission) -> dict:
         # Slice 4: set once the mission finalized into its standard session
         # (the FE navigates mission -> session through it).
         "session_id": mission.session_id,
+        # The finalized session's actual (dedupe-suffixed) filename —
+        # one cheap PK lookup, only for finalized missions.
+        "session_filename": _session_filename(db, mission.session_id),
         "tasks": [_task_to_dict(task) for task in mission.tasks],
     }
 
@@ -295,7 +318,7 @@ def create_mission(
         current_user.username,
         len(body.tasks),
     )
-    return mission_to_dict(mission)
+    return mission_to_dict(mission, db)
 
 
 @router.get("/capture/missions", response_model=list[MissionOut])
@@ -305,7 +328,7 @@ def list_missions(
 ) -> list[dict]:
     """List the caller's own missions, newest first (decision #21)."""
     return [
-        mission_to_dict(mission)
+        mission_to_dict(mission, db)
         for mission in mission_service.list_missions(db, current_user.id)
     ]
 
@@ -321,7 +344,7 @@ def get_mission(
     mission = mission_service.get_own_mission(db, mission_id, current_user.id)
     if mission is None:
         raise HTTPException(status_code=404, detail="Mission not found")
-    return mission_to_dict(mission)
+    return mission_to_dict(mission, db)
 
 
 @router.post("/capture/missions/{mission_id}/stop", response_model=MissionOut)
@@ -342,7 +365,7 @@ def stop_mission(
     mission_service.stop_mission(db, mission, current_user)
     _notify_dialer(dialer.notify_mission_stop, mission.id)
     log.info("Mission %s stop requested by user %s", mission.id, current_user.username)
-    return mission_to_dict(mission)
+    return mission_to_dict(mission, db)
 
 
 @router.get("/capture/missions/{mission_id}/stream")

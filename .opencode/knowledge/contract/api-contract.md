@@ -122,10 +122,14 @@ ownership — foreign or missing ids answer 404, no existence leak):
   The dialer dispatches signed offers fire-and-forget after commit.
 - MissionOut shape (create/list/detail/stop): `{id, reason, state,
   created_at, started_at, ended_at, requested_duration_sec, bundled_bytes,
-  session_id, tasks: [{id, agent_cn, state, filter_json, interfaces,
-  detail}]}`. `bundled_bytes` = UNCOMPRESSED pcap bytes (the protocol
+  session_id, session_filename, tasks: [{id, agent_cn, state, filter_json,
+  interfaces, detail}]}`. `bundled_bytes` = UNCOMPRESSED pcap bytes (the protocol
   size-cap metric). `session_id` = id of the standard session the mission
-  finalized into (null until then). task `detail` = the agent-reported
+  finalized into (null until then). `session_filename` = the finalized
+  session's ACTUAL display filename (with the date-dedupe suffix), resolved
+  from the session row whenever `session_id` is set (mission detail/list
+  carry it when finalized — the UI shows the final name without an extra
+  API call); null while unfinalized. task `detail` = the agent-reported
   per-host record the dialer persists: mission_complete closing counters
   (`packets, bytes, chunks_sent, chunks_acked, chunks_buffered,
   chunks_dropped, detail` — whichever the frame carried) and/or
@@ -166,7 +170,13 @@ per-host tasks, never flipped directly):
   are ignored. mission_complete is the FINAL frame (closing counters).
 - mission aggregate: any active/stopping task -> `running` (only
   `pending` while nothing has left pending); all-terminal -> the WORST
-  outcome wins: failed > orphaned > stopped > completed.
+  outcome wins: failed > orphaned > stopped > completed — EXCEPT a
+  task whose terminal `stopped` confirmed a USER stop (it was in the
+  NV-internal `stopping` state; audit detail notes
+  `agent_status: "stopped", user_stop: true`): it aggregates as
+  `completed`, so a user-stopped mission ends "completed" and
+  "stopped" remains for abnormal ends only (agent SIGTERM/panic
+  outside a user stop).
 - Finalization: when EVERY task is terminal the mission finalizes —
   chunks assembled in strict seq order per agent, merged across agents
   with the same chronological multi-PCAP merge uploads use (mergecap,

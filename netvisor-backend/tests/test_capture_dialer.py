@@ -748,8 +748,13 @@ class TestLoopbackHappyPath:
             assert resp.status_code == 200
             wait_task_state(cn, "stopped")
             mission = _latest_mission(cn)
-            assert mission.state == "stopped"
+            # A USER stop confirmed by the agent reads as a FINISHED
+            # capture: the mission's final aggregate is "completed"
+            # ("stopped" stays for abnormal ends only).
+            assert mission.state == "completed"
             assert mission.ended_at is not None
+            task = _latest_task(cn)
+            assert task.stopped_by_user is True
             assert "mission_stop_requested" in _audit_actions(mission_id)
             stop_frames = [m for m in agent.received if m.get("type") == "mission_stop"]
             assert len(stop_frames) >= 1
@@ -2291,4 +2296,16 @@ class TestChunkLiveTopology:
         states = [state for mid, state in published if mid == mission_id]
         assert states, "no status events published"
         assert states[0] == "running"
+        # The terminal publish happens AFTER the BLOCKING finalization
+        # inside the complete handler (commit -> finalize -> publish), so
+        # wait_task_state alone races it under load — wait for the event
+        # explicitly (pre-existing flake, reproduced on plain main).
+        wait_until(
+            lambda: (
+                states := [state for mid, state in published if mid == mission_id]
+            )
+            and states[-1] == "completed",
+            message="terminal status event never published",
+        )
+        states = [state for mid, state in published if mid == mission_id]
         assert states[-1] == "completed"

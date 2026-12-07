@@ -580,6 +580,16 @@ def _handle_mission_status(cn: str, mission_id, message: dict) -> None:
         previous = task.state
         _record_agent_counters(task, message)
         task.state = state
+        # A terminal "stopped" for a task with the USER stop in flight
+        # ("stopping") is the stop CONFIRMATION: flag the task so
+        # compute_mission_state aggregates the mission as "completed"
+        # (the operator ended the capture on purpose), and record the
+        # provenance in the audit detail.
+        user_stop_confirmed = (
+            previous == mission_service.STOPPING_TASK_STATE and state == "stopped"
+        )
+        if user_stop_confirmed:
+            task.stopped_by_user = True
         mission = task.mission
         mission_service.settle_mission(mission)
         capture_audit.record_audit(
@@ -587,7 +597,15 @@ def _handle_mission_status(cn: str, mission_id, message: dict) -> None:
             "mission_status",
             mission_id=mission.id,
             agent_cn=cn,
-            detail={"state": state, "detail": detail},
+            detail={
+                "state": state,
+                "detail": detail,
+                **(
+                    {"agent_status": state, "user_stop": True}
+                    if user_stop_confirmed
+                    else {}
+                ),
+            },
         )
         db.commit()
         # Slice 4: a status frame can be the stop CONFIRMATION (§3
@@ -618,8 +636,11 @@ def _handle_mission_complete(cn: str, mission_id, message: dict) -> None:
     on the task (agent_stats, queryable for the UI), reconciliation
     against NV's own chunk state, audit row, and — when this was the
     mission's last terminal task — FINALIZATION into a standard session
-    (slice 4). Idempotent: an already-terminal task ignores a duplicate
-    complete (no second audit row, no second finalize attempt)."""
+    (slice 4). A "stopped" complete that confirms a USER-initiated stop
+    (the task was in the NV-internal "stopping" state) flags the task
+    (stopped_by_user) so the aggregate reads "completed". Idempotent: an
+    already-terminal task ignores a duplicate complete (no second audit
+    row, no second finalize attempt)."""
     state = message.get("state")
     if state not in mission_service.TERMINAL_TASK_STATES:
         log.warning(
@@ -645,11 +666,26 @@ def _handle_mission_complete(cn: str, mission_id, message: dict) -> None:
                 task.state,
             )
             return
+        # The complete frame can be the FIRST terminal report (no prior
+        # terminal mission_status reached NV). When it confirms a stop the
+        # USER requested (the task was in the NV-internal "stopping"
+        # state), flag the task so compute_mission_state aggregates the
+        # mission as "completed" (the operator ended the capture on
+        # purpose), and record the provenance in the audit detail.
+        previous = task.state
         _record_agent_counters(task, message)
         task.state = state
+        user_stop_confirmed = (
+            previous == mission_service.STOPPING_TASK_STATE and state == "stopped"
+        )
+        if user_stop_confirmed:
+            task.stopped_by_user = True
         mission = task.mission
         mission_service.settle_mission(mission)
         detail: dict = {"state": state}
+        if user_stop_confirmed:
+            detail["agent_status"] = state
+            detail["user_stop"] = True
         if message.get("detail"):
             detail["detail"] = str(message["detail"])
         for key in ("packets", "bytes", "chunks_sent", "chunks_dropped"):
