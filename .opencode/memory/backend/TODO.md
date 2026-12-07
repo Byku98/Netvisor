@@ -87,8 +87,12 @@ Prioritized task list for NetVisor Backend.
 >    fixes 7f5b778; gates climbed 353→404→425→451→475→490→488 passed
 >    [−2 dead-seam tests], ruff clean, every number an orchestrator
 >    run; review gate Standards + Spec both PASS-WITH-NOTES, must-fix
->    fixed, one waiver). Branch 3
->    (FE) now, then release/deploy/agent-test on the minipc.** Full
+>    fixed, one waiver). **Branch 3 SHIPPED 2026-12-07: 46de066 + UX
+>    rounds; releases v1.14.2–v1.14.5 — 4 LIVE CLUSTER UPGRADS via MCP;
+>    live deployment verified on the minipc (CSR flow, port-filter
+>    missions → sessions, stop latency 2 s); critical live bugs fixed:
+>    BPF JA-in-K, k8s DB persistence, OAuth-optional, AF_NETLINK,
+>    stop reliability.** Follow-ups in "Capture follow-ups" below.** Full
 >    checklist in the "Priority 1 — LIVE CAPTURE
 >    AGENTS" section below
 > 10. **P3 — Deployment-infra cleanup backlog** (home k3s cluster —

@@ -5,6 +5,118 @@ Read this file at the start of every session for context.
 
 ---
 
+## 2026-12-07 — P1 MISSION START/STOP RELIABILITY FIXED + v1.14.2–v1.14.5 releases (klaster aktualizowany na żywo 4×); round-2 UX (dropdowny, nazwa, one-at-a-time); LIVE BUG: BPF JA-in-K
+
+**Done (kronika dnia):**
+
+- **Subnet-hop incydent (ranek):** minipc odpalił na innym SSID → unreachable
+  (ping/SSH/klaster: 100% loss). User przeniósł z powrotem — wrócił na
+  192.168.1.125 (uptime 6 min, DHCP ten sam adres). Nauka: nie diagnozować
+  „śpi" vs „inny SSID" — najpierw pytać usera.
+- **P1 diagnoza live (user verdict z piątku „ani nie startuje ani nie
+  stopuje"):** pierwsza misja dnia → **409 (cap 2)** — zombie-taski z
+  piątku (running/stopping) trzymały sloty. Łańcuch przyczyn:
+  1. **Agent restart mid-mission → mission_stop_unknown (audit-only,
+     bez ramki)** → task stuck `stopping` wiecznie.
+  2. **Orphan sweep NIE ratuje** — kryteria: `status != "online"` /
+     stale last_seen — a agent po restarcie jest ŻYWY i ONLINE, tylko
+     nie zna misji. Zombie-taski przetrwały cały weekend + reboots.
+  3. **STOP latency do ~70 s** — blokujące `ReadPacket()` budzi się
+     dopiero na NASTĘPNYM pakiecie; z filtrem port-22 na cichym
+     interfejsie = minuty (zmierzone: stop-click 09:45:55 →
+     mission_stopped 09:47:05).
+- **FIXY (3, wszystkie live-verified):**
+  1. **Agent: unknown-stop → ramka `mission_status(failed)`** (+ audit
+     zachowany, detail „no such mission on this agent (restarted?)").
+     NV downgrade-guard w `stopping` akceptuje terminalne failed → slot
+     zwolniony natychmiast. PROTOCOL §3 rozszerzony.
+  2. **Sweep: kryteria niezależne od łączności** — (i) task
+     running/starting poza misijnym oknem (started_at + requested_
+     duration_sec + threshold) → orphan; (ii) task `stopping` > threshold
+     niezależnie od statusu agenta (fallback przed wdrożeniem FIX 1 na
+     agentach). Guarded UPDATE, terminalne nigdy nie kandydatami,
+     audit reason field.
+  3. **SO_RCVTIMEO 500 ms na capture sockecie** → read-tick jako
+     `capture.ErrReadTimeout` → reader-loop sprawdza ctx i czyta dalej.
+     **Stop-latency: 70 s → 2 s (zmierzone na żywo).**
+- **LIVE BUG #4 (największy dnia): klasyczny BPF `JA` encodował skok w
+  jt/jf zamiast w K** — kernel przy JA ignoruje jt/jf → każdy skok
+  bezwarunkowy = skok o 0 → **misje z filtrem portów łapały ZERO
+  pakietów** (v4-SSH wpadało w reject-chain), a v6-mDNS PRZEPUSZCZAŁ
+  (fall-through na accept). Diagnoza krok po kroku: hexdump programu z
+  audytu vs `tcpdump -d`, strace attachu (len=25, success), sampling
+  ramek w readerze (tylko v6-mDNS!), diag poza/pod sandboxem unitu,
+  tcpdump kontrolny. Fix: JA przez K-fixup (resolve which=2).
+  **Regression guard NA ZAWSZE: mini-interpreter classic-BPF w testach**
+  (wykonuje skompilowany program na syntetycznych ramkach v4/v6/TCP/UDP/
+  ARP — ta klasa buga już nie przejdzie; przy okazji naprawiony błąd
+  interpretera ldb-2-bajty). **LIVE PROOF: misja ports=[22] → 65 pakietów
+  SSH → sesja.**
+- **Releases: v1.14.2 (backend sweep fix — pipeline FAIL na znanym flake
+  testu finalize → fix poll na finalized_at → re-tag → GREEN), v1.14.3
+  (semantyka empty-selection), v1.14.4 (UX flow polish), v1.14.5 (round
+  2 UX + dedup nazw).** Klaster aktualizowany na żywo 4× przez MCP
+  (manifest bump skryptami sed przez kubectl exec do poda mcp).
+- **v1.14.3 SEMANTYKA (user decision, approved deviation): EMPTY
+  SELECTION = CAPTURE EVERYTHING** — checkbox „capture everything"
+  ZNIKONITY; porty puste = bez filtra portów (backend DERIVE
+  capture_all=true); interfaces null = WSZYSTKIE approved_interfaces
+  (agent rezoluuje z allowlisty). PROTOCOL §8/§9 odnotowane. **Kolejność
+  wdrożenia: agent PRZED backendem** (starszy agent odmawia interfaces:
+  null). LIVE: puste wybory → 284 KB z 5 interfejsów → sesja; sam port
+  22 bez interfejsów → accept (bundled=0 przy cichym oknie = projektowe
+  zero-data finalize bez sesji).
+- **UX round 1 (v1.14.4):** Live Capture z każdego widoku (persistent
+  top-bar button — **USER KOREKTA: nie przycisk, tylko wpis w menu
+  ZAWSZE widoczny** jak „Moje sesje" — poprawione w 2deb415); CTA
+  „Przeglądaj przechwycony ruch" po misji; „Nowa misja" w detalach +
+  composer obok terminalnych; stop-buttons unified (szary ghost-box
+  zniknął). **UX round 2 (v1.14.5):** „Moje sesje" z Live Capture;
+  **„Powód" → „Nazwa przechwytywania"** + **dedup nazw sesji z datą**
+  („Nazwa (07.12.2026)", pełny timestamp przy drugiej kolizji, per
+  owner, tag-insensitive baza); **one-capture-at-a-time** (composer
+  start gated przy nieterminalnej misji usera, bursztynowy hint, pola
+  edytowalne); stop-buttons TEXT-ONLY (bez ikonek — user).
+- **Sesja-name dedup:** `capture_lifecycle.py` `_session_base_name`/
+  `_owner_session_filenames` (SessionModel per owner, prefix match z
+  autoescape), `[mission id8]` kotwica zostaje; api-contract.md synced.
+- **Process incidents:** (a) SKASOWAŁEM remote branch fix/bpf-ja-offset
+  po merge (łamie konwencję) → naprawione (archive branch pushed back);
+  (b) binarki wchodziły do commitów 2× (git add katalogu + build artifacts
+  w working tree) → `netvisor-agent/bin/` w głównym .gitignore; (c)
+  PowerShell UTF8/BOM/roundtrip mojibake uszkadzał pliki — używać edit
+  tool, nie PS roundtrip na plikach z em-dash; (d) test-only flake
+  (finalize race) naprawiony pullem.
+- **Release notes uwaga:** v1.14.3 CHANGELOG jasno mówi „AGENT UPDATE
+  REQUIRED FIRST" (kolejność agent → backend).
+
+**Deploy state:** klaster **v1.14.5** (4 live upgrady przez MCP dzisiaj),
+agent **v1.14.3** (oficjalny tag build — zawiera wszystkie fixy;
+v1.14.4/5 to UI/backend-only), **demo 1.14.5** (panel odświeża się sam —
+smoke przechodzi). Konto: tomasz/netvisor123 (+smoketest). Allowlista
+agent: interfejsy [wlp1s0, cni0, docker0, flannel.1, enp3s0], porty
+[22, 80, 443, 30081, 6443, 10250, 5353, 8472], unfiltered=true.
+Secrets: CAPTURE_DEPLOY_TOKEN + ENCRYPTION_KEY + GOOGLE_CLIENT_ID
+(w podzie przez secretKeyRef). Main @ (memory/viz close commit).
+
+**Next:**
+1. **User live-testing** — zbierać feedback z realnego użycia
+   (dropdowny, nazwy, dedup, one-at-a-time).
+2. **Sweep residual gap**: mission_stop_unknown audit-only z PERSPEKTYWY
+   NV-history — agent-fix działa, ale sweep kryterium stopping-age jest
+   fallbackiem; rozważyć mission-known trace (np. task.last_agent_frame).
+3. **cBPF-vs-WiFi pełna weryfikacja** na przewodzie (port-filtr działał
+   po JA-fix na WiFi ✓ — potwierdzić na eth0 gdy dostępny).
+4. **Design-flaw pipeline** (tag→FTP na demo sprzężone) — user: „musimy
+   nad tym pomyśleć".
+5. **a11y dropdownów** (Esc globalny, strzałki), **formatBytes** dedup,
+   **test-runtime audit** — w TODO.
+
+---
+
+
+---
+
 ## 2026-12-05 (evening) — v1.14.1 RELEASED end-to-end (klaster + demo) + LIVE BUG HUNT: BPF JA-in-K fix, k8s DB-persistence fix, OAuth-optional fix; USER VERDICT: start/stop JESZCZE NIE DZIAŁA — mission-reliability to P1 na jutro
 
 **Done (chronologicznie):**
