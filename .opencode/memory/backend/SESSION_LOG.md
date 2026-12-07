@@ -3,6 +3,130 @@
 Running log of work sessions for the NetVisor backend.
 Read this file at the start of every session for context.
 
+## 2026-12-07 (evening) → 2026-12-08 — LOCAL DEV DEPLOY FLOW VERIFIED LIVE 2×; NodePort truth into the repo; UX + reason-only filename rounds; crictl-prune PAUSE INCIDENT
+
+> Continues the 2026-12-07 (evening) entry below — that one built the
+> latest-only flow (`acb960a`) and closed before its first real run.
+> This entry covers the first two LIVE runs, the live-run fixes, and
+> the follow-on rounds.
+
+**Done (all commits on main; all reviewed through the code-review
+gate with parallel Standards+Spec reviewer subagents):**
+
+- **THE FLOW RAN END-TO-END — TWICE, both green (2026-12-07/08).**
+  Build on the dev box (Docker Desktop 29.10.1, per-user install at
+  `%LOCALAPPDATA%\Programs\DockerDesktop`, backend docker-vmm — NOT
+  WSL; no WSL distros on this box) → `docker save | gzip` → scp →
+  k3s auto-import (~6 s; digest change verified against the
+  pre-import baseline) → `rollout restart` → identity PROVEN via the
+  pod `imageID` = the build's config digest. `/api/config` serves
+  "1.14.6" — correct, there was no version bump on main.
+  **The cluster now runs main @ `7768f2a`'s code (both UX/naming
+  fixes live).**
+- `eec1c17` **fix(deploy): live-run fixes** from run #1
+  (DEV-FLOW.md + push-dev-image.sh):
+  - `mkdir -p` of the import dir — a fresh k3s lacks
+    `/var/lib/rancher/k3s/agent/images/` (mv → ENOTDIR); verified
+    the agent watcher picks up a NEWLY CREATED dir (no k3s restart
+    needed).
+  - Digest-verified import: the pre-import digest is captured and
+    the wait loop waits for a CHANGE — tag presence alone is a
+    false positive after a re-import.
+  - Tarball auto-removed after confirmation; the 4×-duplicated
+    narrative deduplicated; README's stale v1.11.0 note fixed.
+  - One-time-manifest-apply warning: a `rollout restart` alone did
+    NOT switch the pod while the live manifest still pinned 1.14.6.
+- `e070248` **fix(deploy): `40-service.yaml` ClusterIP → NodePort
+  30081** — the repo contradicted live reality (discovered while
+  syncing the manifests into the MCP server's `/opt/cicd/netvisor/k8s/`
+  PVC copy, PVC `mcp-cicd`); README table updated; the MCP copy of
+  30-deployment + 40-service synced to repo state. **Never overwrite
+  the MCP copy's `10-secret.yaml` with the repo template — it holds
+  the REAL values.**
+- `6f18948` **ux(capture): user feedback round** — single "Browse
+  captured traffic" CTA (both instances removed from MissionLiveView;
+  the one button lives in the mission-detail status card; missions-
+  list Open untouched); "New mission" button only in terminal states;
+  `completed` chip blue → emerald. (FE story in the FE log.)
+- `aeef309` **fix(capture): finalized session filename drops the
+  `[mission id8]` tag — reason only.** Dedup ladder kept (bare →
+  +date → +date+time; duplicate allowed on same-minute collision);
+  historical tagged names still peel in dedup; api-contract.md
+  updated; **523 tests + ruff green.** Review-waived follow-up
+  recorded in the TODO below (a date-like reason suffix defeats
+  step-1 dedup; the same-minute duplicate edge is untested).
+- `7768f2a` **fix(deploy): NEVER run bare `crictl rmi --prune` on
+  the minipc — verified the hard way:** the prune deleted k3s's
+  sandbox pause image (`rancher/mirrored-pause:3.6`) → no new pod
+  could start. Recovered on the minipc via `docker pull` +
+  `docker save` + `k3s ctr images import`. DEV-FLOW cleanup section,
+  the script's echo block, and workflows-gotchas now steer cleanup
+  to explicit `k3s ctr images rm` of old netvisor tags; containerd
+  GC does the rest. Old 1.14.0–1.14.6 tags + digest records + the
+  retired netvisor-frontend image removed — **cluster + dev box hold
+  ONLY the current `latest`.**
+
+**New operator knowledge:**
+
+- **SSH to the minipc: user is `minime`** (NOT minipc — that's the
+  hostname), key auth via the dev-box `~/.ssh/id_ed25519` (installed
+  this session), sudo is NOPASSWD. Past sessions went through the
+  MCP deployment server (supergateway bridge 127.0.0.1:8931 →
+  NodePort 30000 SSE, in-cluster kubectl + RBAC); direct ssh from
+  the dev box is NEW.
+- **Supergateway bridge:** restart command in the 2026-12-02 entry
+  below; runs per-user supergateway via npx; **it dies on EVERY
+  reboot AND on network flaps** (the SSE child drops and must be
+  restarted) → P3 TODO note added.
+- **Minipc network flapped THREE times this session** (morning
+  subnet-hop + afternoon DNS documented earlier; evening: sshd
+  wedge, SSE connect timeouts, TCP hangs — ping OK while TCP dead).
+  Pattern worth a look → P3 TODO note added.
+- **Manifests live in THREE places:** repo `deploy/kubernetes/*.yaml`
+  (canonical), the MCP server PVC copy
+  (`/var/lib/rancher/k3s/storage/pvc-2dba37c0-…_mcp-cicd/netvisor/k8s/`,
+  mounted at `/opt/cicd` inside the mcp-deployment pod — NOT the
+  host `/opt/cicd`, which holds July-era leftovers), and ephemeral
+  /tmp. Rule: edit the repo only, then sync the MCP copy.
+- User switched conversation + agent language policy to ENGLISH-ONLY
+  (their commit `9c8c70e`).
+
+**Gotchas:**
+
+- Bare `crictl rmi --prune` on a k3s node is a footgun: it eats the
+  pause image k3s needs for every sandbox. Cleanup = explicit
+  `k3s ctr images rm` of named old tags.
+- After a re-import the old image keeps the SAME `latest` tag — only
+  a digest change proves the import (the script captures the
+  pre-import baseline for exactly that).
+- The cluster's live manifest is applied once; editing the repo YAML
+  changes nothing until it is (re-)applied — a `rollout restart`
+  alone re-runs the OLD manifest.
+
+**Deploy state:** cluster runs main @ `7768f2a`'s code via
+`tbyczek/netvisor:latest` (local-import model; `/api/config` serves
+1.14.6 — no version bump on main); agent v1.14.3 build unchanged;
+minipc + dev box hold ONLY the current latest image.
+
+**Branch state:** main @ `7768f2a` (+ this docs commit), pushed to
+origin; tree clean except untracked `.scratch/`; no feature branches
+in flight; latest tag v1.14.6.
+
+**Next:**
+
+1. **Post-completion mission flow — NEEDS USER THINKING** (FE TODO,
+   new 2026-12-08): what should happen after a mission completes is
+   an open product question — do not design until the user brings
+   their thinking.
+2. Capture follow-ups (below): session-name dedup edge (review
+   waiver), sweep residual gap, cBPF-on-WiFi wired check,
+   external-CA mode, per-task stop, design-flaw pipeline, a11y,
+   test-runtime audit.
+3. P3: supergateway bridge resilience (dies on reboot + network
+   flap) + minipc network stability investigation.
+
+---
+
 ## 2026-12-07 (evening) — DEPLOY FLOW REWORK: latest-only local-import for k3s (build on the dev box) — session closed on the Docker Desktop PC restart
 
 > Entry reconstructed from commit evidence + the user's closing line

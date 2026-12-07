@@ -146,15 +146,24 @@ Prioritized task list for NetVisor Backend.
   (digest-verified), rollback = rebuild from the git tag. Runbook:
   `deploy/kubernetes/DEV-FLOW.md`; helper `deploy/push-dev-image.sh`
   (commit acb960a).
-- [ ] **First end-to-end run of the latest-only local-import flow**
-  (added 2026-12-07 evening) — pending the dev-box Docker Desktop
-  restart: `MINIPC_USER=<user> ./deploy/push-dev-image.sh` → verify
-  the DIGEST change on import, `rollout restart`, `/api/config`
-  version. NOT yet exercised live.
+- [x] **First end-to-end run of the latest-only local-import flow** —
+  ✅ DONE 2026-12-07/08: TWO successful runs (build on the dev box →
+  `docker save | gzip` → scp → digest-verified auto-import ~6 s →
+  `rollout restart` → identity proven via pod `imageID` = the
+  build's config digest). The cluster now runs main @ `7768f2a`'s
+  code; live-run fixes landed in `eec1c17` (import-dir creation,
+  digest-change wait, tarball cleanup).
 - [ ] Cleanup backlog (optional, P3): rotate the MCP bearer token +
   move it to an env var (currently plaintext in the supergateway
   command); systemd/startup task for the supergateway bridge on the
   Windows machine.
+- [ ] **P3 — Supergateway bridge resilience + minipc network
+  stability (NEW 2026-12-08):** the bridge dies on EVERY reboot AND
+  on network flaps (the SSE child drops and must be restarted by
+  hand); the minipc network flapped 3× in one session (morning
+  subnet-hop, afternoon DNS outage, evening TCP hangs — ping OK
+  while TCP dead: sshd wedge, SSE connect timeouts). Investigate the
+  pattern; consider a watchdog/startup task for the bridge.
 
 ---
 
