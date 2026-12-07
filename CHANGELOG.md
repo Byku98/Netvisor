@@ -2,6 +2,33 @@
 
 All notable changes to NetVisor. Format: keep-a-changelog; semver tags.
 
+## v1.14.2 — 2026-12-07
+
+> ⚠️ **DATABASE MIGRATIONS**: none beyond v1.14.0.
+
+### Fixed
+
+- **Mission stop reliability** — a mission stop could hang for up to
+  ~70 s (blocking capture read woke only on the next packet; on a quiet
+  filtered interface that meant the STOP click appeared ignored) and an
+  agent restarted mid-mission answered `mission_stop` with silence,
+  leaving the task stuck `stopping` and holding a per-agent concurrency
+  slot (further missions rejected with 409). Now: the agent answers
+  unknown-mission stops with a `mission_status(failed)` frame; the
+  capture socket got a 500 ms read tick (stop latency measured 2 s);
+  the orphan sweep no longer depends on agent connectivity — missions
+  past their capture window and unconfirmed stops are swept even while
+  the agent is online.
+- **Deployment hardening** — committed binary artifacts removed from the
+  release history hygiene (`netvisor-agent/bin/` now gitignored).
+
+### Changed
+
+- **Capture page selection** — interfaces and ports are chosen with
+  multi-select dropdowns (checkbox rows, per-element removal, per-host
+  clear-all); unapproved ports/interfaces render disabled with an
+  "(not approved)" suffix.
+
 ## v1.14.1 — 2026-12-05
 
 > ⚠️ **DATABASE MIGRATIONS**: none beyond v1.14.0 — the four capture
