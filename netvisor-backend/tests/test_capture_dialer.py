@@ -821,8 +821,15 @@ class TestMissionStopReliability:
             assert mission.state == "failed"
             assert mission.ended_at is not None
             # A failed mission has no capture data: finalized WITHOUT a
-            # session, nothing stuck in "stopping" for the sweep.
-            assert mission.finalized_at is not None
+            # session, nothing stuck in "stopping" for the sweep. Finalize
+            # runs on the worker thread AFTER the task-state commit — poll
+            # instead of asserting once (race window under xdist load).
+            wait_until(
+                lambda: _latest_mission(cn).finalized_at is not None,
+                timeout=15.0,
+                message="failed mission never finalized",
+            )
+            mission = _latest_mission(cn)
             assert mission.session_id is None
 
             # NV's stop-in-flight guard accepted the failed status and
