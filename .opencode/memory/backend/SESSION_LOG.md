@@ -92,6 +92,36 @@ v1.14.6 (no release cut — the probe rode the dev-image flow).
 3. P3: supergateway bridge resilience (dies on reboot + network
    flap) + minipc network stability investigation.
 
+**SESSION CLOSE (later 2026-12-08 — same session, continuing after
+the probe deploy above):**
+
+- **Full validation battery on main @ `67192f6` — ALL GREEN
+  (orchestrator-run):** backend pytest 534 passed (xdist ~51 s) +
+  ruff clean; frontend `npm run build` green (tsc incl.; the known
+  1.2 MB chunk warning = the tracked Cytoscape code-splitting item);
+  Go agent `go test ./...` all 11 packages ok + `go vet` clean. The
+  cluster runs exactly this code (v1.14.7).
+- **TODO sync (docs, pushed):** `7c1e642` — BE TODO: test-count
+  references updated (534 on main post-`67192f6`, progression
+  preserved); stale "NEXT: Branch 3 FE" item in the Branch 2 section
+  closed (all prerequisites shipped: Branch 3 `46de066`/v1.14.1,
+  migrations flagged, cluster deploy, minipc agent deploy, live UI
+  test). FE TODO: Live Capture UI section annotated — agents-list
+  status is now backend-refreshed every 30 s, NO FE change needed;
+  optional "idle / last-seen Xm ago" badge idea recorded as NOT
+  agreed (do not start). GA4 confirmed: user Realtime verification
+  is the only open step. `5789a07` — work-order item 6 count synced
+  (534) — the second stale reference the first pass missed.
+- **Open-scope review delivered in-conversation (no artifact):**
+  full table of remaining open items across BE+FE TODOs — 28 items +
+  2 parked-on-user (post-completion mission flow; deploy-pipeline
+  design flaw). Recommendation given: next session =
+  capture-reliability branch (mission start/stop reliability + the
+  4 live-deploy findings: cBPF-on-WiFi, manifest API path,
+  first-mission chicken-and-egg, 10-secret.yaml sync).
+- **Next (amends the list above):** the capture-reliability branch
+  is the proposed P1 entry point; **user has not yet confirmed.**
+
 ---
 
 ## 2026-12-07 (evening) → 2026-12-08 — LOCAL DEV DEPLOY FLOW VERIFIED LIVE 2×; NodePort truth into the repo; UX + reason-only filename rounds; crictl-prune PAUSE INCIDENT
