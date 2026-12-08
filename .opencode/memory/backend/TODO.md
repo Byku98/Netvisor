@@ -300,15 +300,12 @@ Prioritized task list for NetVisor Backend.
   timing flake observed once post-merge (ping-cadence test, machine
   had just restarted; green 3× isolated + full suite re-run) — P2:
   harden before the next release (release gate runs pytest).
-- [ ] **NEXT: Branch 3 FE** (`feat/capture-live-ui` cut from 63c62fe —
-  see FE TODO, UNBLOCKED — backend contract landed); then release (⚠️ 4 new migrations:
-  b8c9d0e1f2a3, c9d0e1f2a3b4, d0e1f2a3b4c5, d4e5f6a7b8c9 — CHANGELOG must
-  flag), cluster deploy via MCP (restart supergateway bridge first — dies
-  on reboot; verify PVC covers capture-ca + capture-chunks dirs;
-  NETVISOR_CAPTURE_* env vars), manual agent deploy on the minipc
-  (playground agreed 2026-12-04: build linux binary, scp, on-host key gen +
-  CSR flow by hand; Ansible role stays a commercial deliverable, NOT used
-  for the test), then USER UI TEST end-to-end.
+- [x] **✅ DONE 2026-12-05..08** — Branch 3 FE shipped (merged 46de066,
+  v1.14.1 + UX rounds through v1.14.5; release CHANGELOG flagged the 4
+  new migrations), cluster deploy done (now via the latest-only
+  local-import flow), manual agent deploy on the minipc done
+  (2026-12-05), live UI test done (v1.14.2–v1.14.5 live sessions) —
+  details in the Branch 3 section + session log.
 - **Process rules for this branch (locked 2026-12-04, see SESSION_LOG):**
   work happens in the VISIBLE kanban thread thr_dp3hwb58ua (it works in the
   MAIN checkout — its BB worktree thr_dp3hwb58ua-1 is STALE at eeac448,
@@ -355,6 +352,11 @@ Prioritized task list for NetVisor Backend.
   once by the agent's one-connection rule; the reconnect loop retries
   sub-second later. Note: successful probes log nothing — judge probe
   health via the agents endpoint, not log grep.
+- [x] **Post-merge full validation green (orchestrator, 2026-12-08):**
+  main @ 67192f6 — pytest 534 passed (xdist ~51 s) + ruff clean, FE
+  build green incl. tsc (known chunk-size warning = the already-tracked
+  code-splitting item), Go agent `go test ./...` all 11 packages +
+  `go vet` clean — and the same code deployed to the k3s cluster.
 
 ### Capture follow-ups (2026-12-05, user-agreed)
 
@@ -619,8 +621,11 @@ Scapy mode badge in the UI.
 - [x] **FIXED: `TopologyResponse.elements` typing** — now typed with `CytoscapeElements` (nodes/edges), no more raw dict ✅
 - [x] **FIXED: `/payload` off-by-one** — scapy 0-indexed vs tshark 1-indexed frame numbers; payload endpoint now returns the correct packet's bytes ✅
 - [ ] Add test framework — pytest is INSTALLED as a dev dependency (pyproject.toml
-  ✓). **317 tests on main (post-v1.13.1, 2026-11-29; was 308
-  post-v1.11.0, 258 post-v1.7.0, 182 post-v1.4.0,
+  ✓). **534 tests on main (post-67192f6 / v1.14.7, 2026-12-08;
+  verified by orchestrator run, xdist ~51 s; progression: 488
+  post-capture-mission-service 2026-12-05 → 534
+  post-agent-liveness-probe; earlier 317 post-v1.13.1, 2026-11-29,
+  308 post-v1.11.0, 258 post-v1.7.0, 182 post-v1.4.0,
   102 at v1.2.4, 133 with insights before the merge)** (additions
   since: +425 lines test_pcap_store.py + multi-pcap/rename tests
   [308 on main post-v1.11.0],

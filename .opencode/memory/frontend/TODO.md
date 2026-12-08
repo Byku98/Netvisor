@@ -149,6 +149,15 @@ Prioritized task list for NetVisor Frontend. Work on `fix/`, `ux/`, `feat/` or
   (open it with the normal session UI)
 - [ ] i18n EN/PL throughout (project convention)
 
+**UPDATE 2026-12-08 (backend-side, no FE action):** the backend now
+runs a 30 s agent liveness probe (main @ 67192f6, image v1.14.7 live
+on the k3s cluster) — the agents list status in the UI is refreshed by
+the backend probe even when no mission is running, so idle agents show
+truthful online/offline. FE consumes it unchanged via the existing
+agents endpoint. Optional future UX enhancement (NOT agreed, do not
+start): show "idle / last seen Xm ago" instead of a flat "offline"
+badge for probe-reachable agents.
+
 ---
 
 ## Priority 1 — Packet search (NEW 2026-11-21, user-promoted)
