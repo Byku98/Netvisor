@@ -3,6 +3,97 @@
 Running log of work sessions for the NetVisor backend.
 Read this file at the start of every session for context.
 
+## 2026-12-08 — AGENT LIVENESS PROBE SHIPPED + LIVE: idle agents now show truthful online/offline status (30 s probe sweep; merge `67192f6`)
+
+> Feature session (orchestrator). Trigger: the user reported the agent
+> "offline" in the UI.
+
+**Done (branch `feat/agent-liveness-probe`, 5 commits, squash-merged
+to main as `67192f6`, pushed to origin; local branch renamed
+`archive/feat/agent-liveness-probe`. Review gate: Standards
+PASS-WITH-NOTES + Spec PASS-WITH-NOTES (first pass) + delta re-review
+of the two later commits PASS-WITH-NOTES; the one real finding
+(check-then-act offline-mark race) fixed before merge. Full backend
+suite 534 passed — verified by the orchestrator, not just the
+implementer):**
+
+- **Diagnosis first:** the agent service was HEALTHY on the minipc
+  (systemd active, listening :7600). Root cause was BY DESIGN: NV
+  dials agents lazily (only on mission dispatch); when no active
+  tasks exist the connection loop ends and marks the agent offline →
+  an idle healthy agent displayed "offline" forever.
+- **Periodic liveness probe (30 s)** — new config
+  `capture_agent_probe_interval_sec: int = 30` (<=0 disables; conftest
+  disables via env). The probe sweep runs on the DialerThread's
+  asyncio loop; per registered agent with a listen endpoint: mTLS dial
+  (same `_tls_context`/timeouts), peer-CN check, hello validation via
+  the shared `_hello_violation`; valid hello → mark_online +
+  capability-sheet refresh; failure → offline via
+  `_probe_mark_offline(cn, probe_started_at)` — a SINGLE conditional
+  UPDATE (`last_seen_at IS NULL OR <= probe_started_at`) so a probe
+  can never supersede a fresher connection's online mark.
+- **Exclusions:** agents with a live `_connections` entry (status
+  owned by the connection handler) and status "unknown" (CSR issued,
+  never connected — not-yet-installed must not read as "down").
+- **Eager dialer start:** `ensure_dialer_started()` called from
+  `startup_init()` (covers ASGI lifespan + WSGI import-time) — the
+  dialer thread was created lazily on first mission notify, so without
+  this the probe never ran on a fresh boot (verified live).
+- **Tests + version:** 11 new probe tests; APP_VERSION 1.14.7 +
+  CHANGELOG entry.
+- **Deployed + LIVE-VERIFIED on the k3s minipc** (latest-only
+  local-import flow): two push cycles via
+  `MINIPC_USER=minime ./deploy/push-dev-image.sh` (first push lacked
+  the eager-start fix; second included it), each digest-confirmed,
+  then `kubectl -n netvisor rollout restart deployment/netvisor`.
+  Live verification: pod 1/1 Running; `/api/config` version=1.14.7;
+  agents endpoint (auth: cookie login, field `usernameOrEmail`) shows
+  `minipc` status=online with last_seen advancing across sweeps
+  (10:22:35 → 10:23:36) with NO mission created.
+
+**Known residual (documented, accepted):** if a mission dispatch dials
+while a probe connection is open to the same agent, the agent's
+one-connection rule can reject the mission connection once; the
+reconnect loop retries after the probe closes (sub-second). Also: the
+minipc image push cycle leaves a dangling old image on the dev box —
+`docker image prune -f` recommended (ran it this session).
+
+**Gotchas (knowledge-doc candidates for
+`.opencode/knowledge/workflows/`):**
+
+- PowerShell does NOT accept `ENV=val cmd` prefix syntax and has no
+  `sh` — use Git Bash explicitly (`& "C:\Program Files\Git\bin\bash.exe"
+  -c "..."`); the WindowsApps bash.exe is the WSL stub, not Git Bash.
+- Auth API login field is `usernameOrEmail` (not `username`); auth is
+  cookie-based (no token field in AuthResponse).
+- Successful probes log NOTHING — do not judge probe health by log
+  grep; check the agents endpoint.
+- Minipc Wi-Fi RTT observed ~1100 ms and one SSH timeout this session
+  (known flapping — see the P3 stability TODO).
+
+**Deploy state:** cluster runs main @ `67192f6`'s code via
+`tbyczek/netvisor:latest` (local-import model; `/api/config` serves
+1.14.7); agent v1.14.3 build unchanged; dev-box dangling image pruned.
+
+**Branch state:** main @ `67192f6` = origin/main (+ this docs commit),
+tree clean except untracked `.scratch/`; no feature branches in flight
+(archive/feat/agent-liveness-probe kept locally); latest tag still
+v1.14.6 (no release cut — the probe rode the dev-image flow).
+
+**Next:**
+
+1. **Post-completion mission flow — NEEDS USER THINKING** (FE TODO,
+   new 2026-12-08): do not design until the user brings their
+   thinking.
+2. Capture follow-ups (below): session-name dedup edge (review
+   waiver), sweep residual gap, cBPF-on-WiFi wired check,
+   external-CA mode, per-task stop, design-flaw pipeline, a11y,
+   test-runtime audit.
+3. P3: supergateway bridge resilience (dies on reboot + network
+   flap) + minipc network stability investigation.
+
+---
+
 ## 2026-12-07 (evening) → 2026-12-08 — LOCAL DEV DEPLOY FLOW VERIFIED LIVE 2×; NodePort truth into the repo; UX + reason-only filename rounds; crictl-prune PAUSE INCIDENT
 
 > Continues the 2026-12-07 (evening) entry below — that one built the

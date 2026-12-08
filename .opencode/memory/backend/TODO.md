@@ -92,7 +92,10 @@ Prioritized task list for NetVisor Backend.
 >    live deployment verified on the minipc (CSR flow, port-filter
 >    missions → sessions, stop latency 2 s); critical live bugs fixed:
 >    BPF JA-in-K, k8s DB persistence, OAuth-optional, AF_NETLINK,
->    stop reliability.** Follow-ups in "Capture follow-ups" below.** Full
+>    stop reliability.** **UPDATE 2026-12-08: agent liveness probe
+>    (30 s) SHIPPED — merged 67192f6, deployed + live-verified on the
+>    minipc; idle agents now show truthful online/offline.** Follow-ups
+>    in "Capture follow-ups" below.** Full
 >    checklist in the "Priority 1 — LIVE CAPTURE
 >    AGENTS" section below
 > 10. **P3 — Deployment-infra cleanup backlog** (home k3s cluster —
@@ -318,6 +321,40 @@ Prioritized task list for NetVisor Backend.
 - [x] Capture page, missions list (own only), STOP ALL + per-mission
   stop, live merged growing graph over SSE, orphaned/failed states,
   i18n EN/PL, dev-only SSE mock (DEV-hard-gated)
+
+### Agent liveness probe — ✅ DONE 2026-12-08 (merged to main as 67192f6, squash of 5 commits; branch archived `archive/feat/agent-liveness-probe`; review gate Standards + Spec + delta re-review PASS-WITH-NOTES; deployed to the k3s minipc + live-verified)
+
+- [x] **Periodic agent liveness probe (30 s)** — idle agents now show
+  truthful online/offline in the UI. Previous behavior was BY DESIGN:
+  NV dialed agents lazily (mission dispatch only), so an idle healthy
+  agent read "offline" forever. New config
+  `capture_agent_probe_interval_sec: int = 30` (<=0 disables; conftest
+  disables via env); sweep on the DialerThread's asyncio loop per
+  registered agent with a listen endpoint: mTLS dial (same
+  `_tls_context`/timeouts), peer-CN check, hello validation via shared
+  `_hello_violation`; valid hello → mark_online + capability-sheet
+  refresh; failure → offline via `_probe_mark_offline(cn,
+  probe_started_at)` — a SINGLE conditional UPDATE (`last_seen_at IS
+  NULL OR <= probe_started_at`) so a probe can never supersede a
+  fresher connection's online mark. Exclusions: agents with a live
+  `_connections` entry + status "unknown" (CSR issued, never
+  connected). 11 new probe tests; suite 534 passed (orchestrator-
+  verified); APP_VERSION 1.14.7 + CHANGELOG.
+- [x] **Eager dialer start** — `ensure_dialer_started()` called from
+  `startup_init()` (covers ASGI lifespan + WSGI import-time): the
+  dialer thread was created lazily on first mission notify, so without
+  this the probe never ran on a fresh boot (verified live).
+- [x] **Deployed + live-verified on the minipc** — two digest-confirmed
+  push cycles (`MINIPC_USER=minime ./deploy/push-dev-image.sh`; the
+  first lacked the eager-start fix, the second included it), rollout
+  restart; pod 1/1, `/api/config` version=1.14.7, agent `minipc`
+  status=online with last_seen advancing across sweeps (10:22:35 →
+  10:23:36) with NO mission created.
+- Known residual (documented, accepted): a mission dispatch dialing
+  while a probe connection is open to the same agent can be rejected
+  once by the agent's one-connection rule; the reconnect loop retries
+  sub-second later. Note: successful probes log nothing — judge probe
+  health via the agents endpoint, not log grep.
 
 ### Capture follow-ups (2026-12-05, user-agreed)
 
