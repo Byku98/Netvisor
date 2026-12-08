@@ -66,8 +66,8 @@ Prioritized task list for NetVisor Backend.
 >    #3/#4 (blocked by #2)
 > 5. **P2 — Host classification remainder** — M1 hostname evidence +
 >    M2 vendor/confidence tooltips (S1+S2+ARP-phantom DONE, v1.4.0)
-> 6. **P2 — Tests**: pytest suite (317 on main, post-v1.13.1; parallelized
->    with pytest-xdist — ~36s → ~21–28s) + auth tests
+> 6. **P2 — Tests**: pytest suite (534 on main, post-67192f6/v1.14.7,
+>    2026-12-08; parallelized with pytest-xdist — ~51 s) + auth tests
 > 7. **P2 — Packet engine parity harness** + retransmissions filter
 > 8. **P3 — targets B/C, public demo**
 > 9. **P1 — LIVE CAPTURE AGENTS** (NEW 2026-12-02 — this is the
