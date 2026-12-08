@@ -1,0 +1,359 @@
+"""Agent liveness probe tests (periodic sweep on the dialer thread).
+
+AgentConnection.run() only keeps dialing while the agent holds active
+tasks, so an IDLE agent has no connection at all and would show
+"offline" forever after its last session ended. The probe (dialer
+thread, every capture_agent_probe_interval_sec, <= 0 disables) gives
+idle agents a truthful online/offline status without ever dispatching
+offers, claiming tasks or touching agents that have a live connection.
+
+Reuses the TLS loopback harness from the dialer suite (FakeAgent). The
+probe is disabled suite-wide via env in conftest.py (mirroring the
+orphan sweeper) and enabled per-test by monkeypatching
+settings.capture_agent_probe_interval_sec BEFORE the fresh dialer
+thread is created (the interval is read when the dialer starts).
+"""
+
+import socket
+import time
+from datetime import UTC, datetime, timedelta
+
+# Reuse the TLS loopback harness from the dialer suite (the same harness
+# the real agent traffic runs through; the dialer_env fixture lives in
+# tests/conftest.py).
+from test_capture_dialer import (
+    FakeAgent,
+    _agent_row,
+    _auth_cookie,
+    _latest_task,
+    _make_dial_agent,
+    _mission_body,
+    _unique_cn,
+    wait_task_state,
+    wait_until,
+)
+
+from src.config import settings
+from src.db.engine import SessionLocal
+from src.services import agent_registry
+from src.services import dialer as dialer_module
+
+
+def _closed_port() -> int:
+    """A 127.0.0.1 port that REFUSES connections: bound once to obtain a
+    free number, then released (nothing listens on it afterwards)."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def _register_online(cn: str, port: int) -> None:
+    """Registry row for an endpoint, first marked ONLINE — so a later
+    "offline" status can only come from the probe itself (its own
+    short-lived session; independent of the caller's)."""
+    with SessionLocal() as session:
+        agent_registry.upsert_agent(session, cn, listen_addr="127.0.0.1", listen_port=port)
+        agent_registry.mark_online(session, cn)
+        session.commit()
+
+
+class TestProbeStatus:
+    def test_healthy_idle_agent_marked_online(self, dialer_env, db, monkeypatch):
+        """An idle agent that ALREADY connected once (its last session
+        ended -> the dialer marked it offline and holds no connection for
+        it) is brought back ONLINE by the probe — the bug scenario: such
+        an agent used to stay "offline" until the next mission."""
+        monkeypatch.setattr(settings, "capture_agent_probe_interval_sec", 1)
+        cn = _unique_cn()
+        with FakeAgent(cn) as agent:
+            _make_dial_agent(db, cn, agent.port)
+            with SessionLocal() as session:
+                agent_registry.mark_offline(session, cn)
+                session.commit()
+            assert _agent_row(cn).status == "offline"
+            dialer = dialer_module._get_dialer()
+            assert dialer._probe_task is not None, "probe task never started"
+            wait_until(
+                lambda: _agent_row(cn).status == "online",
+                timeout=15,
+                message="probe never marked the idle agent online",
+            )
+            # The hello also refreshed the capability sheet (idle agents
+            # get a fresh sheet every sweep) and last_seen.
+            sheet = _agent_row(cn).capabilities
+            assert sheet["agent_id"] == cn
+            assert sheet["interfaces"][0]["name"] == "eth0"
+            assert _agent_row(cn).last_seen_at is not None
+            # The probe sent NOTHING (no offer, no ping): a hello-only
+            # connection that immediately closes.
+            assert agent.received == []
+
+    def test_bad_hello_leaves_agent_offline(self, dialer_env, db, monkeypatch):
+        """The probe applies the SAME hello rules as the connection
+        handler (shared _hello_violation): a hello with protocol != 1 is
+        a failed probe -> offline, and the bogus hello is never trusted
+        (no capability sheet)."""
+        monkeypatch.setattr(settings, "capture_agent_probe_interval_sec", 1)
+        cn = _unique_cn()
+        with FakeAgent(cn, protocol=2) as agent:
+            _make_dial_agent(db, cn, agent.port)
+            _register_online(cn, agent.port)
+            assert _agent_row(cn).status == "online"
+            dialer_module._get_dialer()
+            wait_until(
+                lambda: _agent_row(cn).status == "offline",
+                timeout=15,
+                message="probe never marked the bad-hello agent offline",
+            )
+            assert _agent_row(cn).capabilities is None
+            assert agent.received == []
+
+    def test_unreachable_agent_marked_offline(self, dialer_env, monkeypatch):
+        """A previously ONLINE agent whose endpoint refuses connections
+        flips to OFFLINE on the first failed probe (idle agents would
+        otherwise stay online/offline forever with no evidence)."""
+        monkeypatch.setattr(settings, "capture_agent_probe_interval_sec", 1)
+        cn = _unique_cn()
+        _register_online(cn, _closed_port())
+        assert _agent_row(cn).status == "online"
+        dialer_module._get_dialer()
+        wait_until(
+            lambda: _agent_row(cn).status == "offline",
+            timeout=15,
+            message="probe never marked the unreachable agent offline",
+        )
+
+
+class TestProbeOfflineGuard:
+    """Unit-level tests of _probe_mark_offline's DB-level guard (the
+    authoritative race protection; driving the full async interleaving
+    would be timing-flaky)."""
+
+    def test_offline_write_skipped_when_connection_marked_online_fresher(
+        self, db
+    ):
+        """The superseded interleaving: the probe captured its start
+        timestamp, THEN a real connection attached and committed its
+        mark_online (fresher last_seen) — the probe's offline write must
+        be SKIPPED so the dispatch's online mark wins."""
+        cn = _unique_cn()
+        with SessionLocal() as session:
+            agent_registry.upsert_agent(
+                session, cn, listen_addr="127.0.0.1", listen_port=443
+            )
+            session.commit()
+        # The probe started 1 s before the connection attached (a real
+        # probe connection takes ~100 ms; the margin also keeps the test
+        # immune to coarse Windows clock ticks).
+        probe_started_at = datetime.now(UTC) - timedelta(seconds=1)
+        with SessionLocal() as session:
+            agent_registry.mark_online(session, cn)  # last_seen = now
+            session.commit()
+        assert _agent_row(cn).status == "online"
+
+        wrote = dialer_module._probe_mark_offline(cn, probe_started_at)
+
+        assert wrote is False  # offline write skipped
+        row = _agent_row(cn)
+        assert row.status == "online"  # the dispatch's mark_online won
+        assert row.last_seen_at is not None
+
+    def test_offline_write_applies_when_last_seen_stale_or_null(self, db):
+        """Normal failed-probe path (complementary guard cases): an
+        agent whose last contact PREDATES the probe start (last_seen <=
+        probe_started_at) or that has never been seen (NULL) gets the
+        offline mark; last_seen itself is never clobbered."""
+        stale_cn = _unique_cn()
+        _register_online(stale_cn, 443)  # last contact = now
+        # The probe started AFTER the agent's last contact: no live
+        # connection activity since -> the offline mark applies.
+        stale_probe_started = datetime.now(UTC)
+        assert dialer_module._probe_mark_offline(
+            stale_cn, stale_probe_started
+        ) is True
+        stale_row = _agent_row(stale_cn)
+        assert stale_row.status == "offline"
+        assert stale_row.last_seen_at is not None  # kept, not clobbered
+
+        # NULL last_seen (never seen at all): the guard's NULL branch
+        # applies the offline mark.
+        null_cn = _unique_cn()
+        with SessionLocal() as session:
+            agent_registry.upsert_agent(
+                session, null_cn, listen_addr="127.0.0.1", listen_port=443
+            )
+            session.commit()
+        assert _agent_row(null_cn).last_seen_at is None
+        assert dialer_module._probe_mark_offline(
+            null_cn, datetime.now(UTC)
+        ) is True
+        assert _agent_row(null_cn).status == "offline"
+
+    def test_offline_write_missing_row_is_noop(self, db):
+        """A deleted agent row: no-op, False, never raises (mirrors
+        _mark_offline's best-effort contract)."""
+        assert dialer_module._probe_mark_offline(
+            "no-such-agent-cn", datetime.now(UTC)
+        ) is False
+
+
+class TestStartupWiring:
+    def test_startup_init_starts_the_dialer(self, monkeypatch):
+        """startup_init() must start the dialer thread (the liveness
+        probe rides on it): a lazy first creation — the mission notify
+        hooks — would defer the first liveness sweep until the first
+        mission, so a fresh boot with no missions would leave idle
+        agents at their stale status forever."""
+        started: list[bool] = []
+        monkeypatch.setattr(
+            dialer_module, "ensure_dialer_started", lambda: started.append(True)
+        )
+        from src.api import main as main_module
+
+        main_module.startup_init()
+        assert started == [True]
+
+
+class TestProbeBoundaries:
+    def test_probe_skips_agents_with_live_connection(
+        self, dialer_env, db, monkeypatch
+    ):
+        """An agent whose connection task is LIVE is owned by the real
+        connection handler: the sweep skips it entirely — no probe
+        connection is ever dialed to its endpoint."""
+        monkeypatch.setattr(settings, "capture_agent_probe_interval_sec", 1)
+        cn = _unique_cn()
+        with FakeAgent(cn) as agent:
+            _make_dial_agent(db, cn, agent.port)
+            dialer = dialer_module._get_dialer()
+            dialer.ensure_agent_connection(cn)  # the one real connection
+            wait_until(
+                lambda: _agent_row(cn).status == "online",
+                timeout=15,
+                message="agent never marked online by its connection",
+            )
+            # Let several probe sweeps pass (interval 1 s).
+            time.sleep(2.5)
+            # The live connection is still the ONLY connection the agent
+            # ever saw (a probe would have dialed a second one), and the
+            # probe loop is still running.
+            assert len(agent.connection_starts) == 1
+            assert dialer._has_live_connection(cn)
+            assert dialer._probe_task is not None and not dialer._probe_task.done()
+            assert _agent_row(cn).status == "online"
+
+    def test_probe_does_not_dispatch_pending_offers(
+        self, dialer_env, db, user, client, monkeypatch
+    ):
+        """A probe is NOT an AgentConnection: pending offers survive a
+        probe untouched (no task flip, no audit row, no frame) and are
+        dispatched by the NEXT REAL dial."""
+        monkeypatch.setattr(settings, "capture_agent_probe_interval_sec", 1)
+        _, token = user
+        cn = _unique_cn()
+        # Phase 1: the agent endpoint is unreachable -> the mission is
+        # created but its offer stays pending (the dispatch cannot send).
+        _make_dial_agent(db, cn, _closed_port())
+        resp = client.post(
+            "/api/capture/missions", json=_mission_body(cn), cookies=_auth_cookie(token)
+        )
+        assert resp.status_code == 201
+        mission_id = resp.json()["id"]
+        assert resp.json()["tasks"][0]["state"] == "pending"
+        assert _latest_task(cn).state == "pending"
+
+        # Phase 2: a fresh dialer (no connection entries) + a reachable
+        # healthy agent. The probe may mark the agent online, but the
+        # pending offer must still be there untouched afterwards.
+        dialer_module.reset_dialer()
+        with FakeAgent(cn) as agent:
+            with SessionLocal() as session:
+                agent_registry.upsert_agent(
+                    session, cn, listen_addr="127.0.0.1", listen_port=agent.port
+                )
+                session.commit()
+            dialer_module._get_dialer()
+            wait_until(
+                lambda: _agent_row(cn).status == "online",
+                timeout=15,
+                message="probe never marked the reachable agent online",
+            )
+            time.sleep(2.0)  # more sweeps: still no dispatch
+            assert _latest_task(cn).state == "pending"
+            assert agent.received == []  # the probe never sent a single frame
+
+            # The next REAL dial dispatches the pending offer normally.
+            dialer_module._get_dialer().ensure_agent_connection(cn)
+            wait_task_state(cn, "running")
+            offers = [m for m in agent.received if m.get("type") == "mission"]
+            assert [o["payload"]["mission_id"] for o in offers] == [mission_id]
+            assert agent.signature_results == [True]
+
+    def test_unknown_agent_is_never_probed(self, dialer_env, db, monkeypatch):
+        """An agent in status "unknown" (CSR issued, agent NOT yet
+        installed) is never probed: a failed probe would misrepresent
+        "not yet deployed" as "down". Both agents share the same sweep —
+        the online one IS probed, proving the sweep ran and skipped the
+        unknown one deliberately. The unknown agent's endpoint is a
+        REACHABLE FakeAgent listener, so a probe would be observable."""
+        monkeypatch.setattr(settings, "capture_agent_probe_interval_sec", 1)
+        unknown_cn = _unique_cn("agent-unknown")
+        online_cn = _unique_cn("agent-online")
+        with FakeAgent(unknown_cn) as unknown_agent, FakeAgent(online_cn) as online_agent:
+            with SessionLocal() as session:
+                # upsert creates rows with status "unknown" (never
+                # connected); only the second agent ever connected.
+                agent_registry.upsert_agent(
+                    session,
+                    unknown_cn,
+                    listen_addr="127.0.0.1",
+                    listen_port=unknown_agent.port,
+                )
+                agent_registry.upsert_agent(
+                    session,
+                    online_cn,
+                    listen_addr="127.0.0.1",
+                    listen_port=online_agent.port,
+                )
+                agent_registry.mark_online(session, online_cn)
+                session.commit()
+            assert _agent_row(unknown_cn).status == "unknown"
+            dialer_module._get_dialer()
+            # The online agent IS probed (the sweep's probe connection).
+            wait_until(
+                lambda: len(online_agent.connection_starts) >= 1,
+                timeout=15,
+                message="the online agent was never probed (sweep did not run?)",
+            )
+            # Another sweep would hit the unknown agent if it were not
+            # excluded from the candidate set.
+            time.sleep(1.5)
+            # Untouched: status stays "unknown" (no mark_online /
+            # mark_offline ever ran for it), last_seen is still unset,
+            # and its REACHABLE endpoint never saw a probe connection.
+            assert _agent_row(unknown_cn).status == "unknown"
+            assert _agent_row(unknown_cn).last_seen_at is None
+            assert unknown_agent.received == []
+            assert unknown_agent.connection_starts == []
+            # The online agent stayed online through the probe.
+            assert _agent_row(online_cn).status == "online"
+
+    def test_probe_disabled_when_interval_nonpositive(
+        self, dialer_env, monkeypatch
+    ):
+        """capture_agent_probe_interval_sec <= 0 disables the probe
+        entirely: no probe task and no status change, ever. Each interval
+        value gets a FRESH dialer thread (the interval is read when the
+        dialer starts)."""
+        cn = _unique_cn()
+        for interval in (0, -5):
+            monkeypatch.setattr(settings, "capture_agent_probe_interval_sec", interval)
+            dialer_module.reset_dialer()
+            _register_online(cn, _closed_port())
+            assert _agent_row(cn).status == "online"
+            dialer = dialer_module._get_dialer()
+            assert dialer._probe_task is None, "probe task started despite interval <= 0"
+            time.sleep(1.5)
+            assert _agent_row(cn).status == "online", (
+                "agent status changed with the probe disabled"
+            )

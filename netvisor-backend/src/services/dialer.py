@@ -45,6 +45,24 @@ counts as a FAILED session and keeps the backoff growing — otherwise an
 agent that answers every dial with an error frame would be hammered at
 the base rate forever.
 
+Liveness probe: run() reconnects ONLY while the agent holds active
+tasks, so an IDLE agent (no pending/running missions) has no connection
+at all and would stay "offline" forever after its last session ended.
+DialerThread therefore sweeps every registered agent that has no live
+connection and is not still "unknown" (never connected — a not-yet-
+installed agent must not be misrepresented as down) each
+capture_agent_probe_interval_sec (<= 0 disables): one
+mTLS connection per agent, handshake validated exactly like a real dial
+(same CA trust + NV client cert, peer CN check, hello rules — the shared
+_verify_peer_identity/_hello_violation helpers), then closed. A probe
+never dispatches offers, claims tasks or pings; success marks the agent
+online (+ capability sheet refresh), any failure marks it offline — and
+that offline write is CONDITIONAL at the DB level (_probe_mark_offline:
+only when last_seen_at is NULL or <= the probe's start timestamp), so a
+connection that dialed while the probe was in flight can never be
+superseded by a stale offline mark (a mission dispatch's own mark_online
+must win).
+
 Security posture (PROTOCOL.md section 1): TLS 1.3 only, mTLS both ways.
 The agent presents its host cert; NV verifies the chain against OUR
 capture CA and manually compares the peer CN with the expected agent CN
@@ -67,10 +85,12 @@ from datetime import UTC, datetime
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.x509.oid import NameOID
+from sqlalchemy import or_
 
 from src.config import settings
 from src.db.engine import SessionLocal
 from src.db.models import (
+    CaptureAgent,
     CaptureChunk,
     CaptureMission,
     CaptureMissionTask,
@@ -150,6 +170,77 @@ def _cert_common_name(cert: x509.Certificate) -> str:
     return str(value)
 
 
+# ── Shared handshake validation (connection handler + liveness probe) ──
+
+
+def _tls_context() -> ssl.SSLContext:
+    """TLS 1.3 client context: OUR capture CA as the only trust anchor
+    + NV's mission client cert (mTLS both directions).
+
+    check_hostname stays False because agent certs are CN-only
+    certificates issued from our CSR flow (no SAN dNSName to match);
+    the identity check happens explicitly after the handshake by
+    comparing the peer certificate CN with the expected agent CN
+    (_verify_peer_identity). load_cert_chain needs file paths, so we
+    hand it the persisted files — exactly the content
+    ensure_nv_client_cert() returns (it either loaded those files or
+    wrote them).
+    """
+    ca = capture_ca.get_capture_ca()
+    capture_ca.ensure_nv_client_cert()
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_REQUIRED
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    ctx.load_verify_locations(
+        cadata=ca.cert.public_bytes(serialization.Encoding.PEM).decode("ascii")
+    )
+    ctx.load_cert_chain(
+        str(settings.capture_ca_dir / capture_ca.NV_CLIENT_CERT_FILENAME),
+        str(settings.capture_ca_dir / capture_ca.NV_CLIENT_KEY_FILENAME),
+    )
+    return ctx
+
+
+async def _verify_peer_identity(
+    writer: asyncio.StreamWriter, expected_cn: str
+) -> bool:
+    """Post-handshake identity check (shared by the connection handler
+    and the liveness probe): the peer certificate's CN must EQUAL the
+    expected agent CN (the cert chain itself is already verified against
+    our CA during the handshake)."""
+    ssl_object = writer.get_extra_info("ssl_object")
+    peer_der = ssl_object.getpeercert(binary_form=True) if ssl_object else None
+    if not peer_der:
+        log.warning("agent %s presented no peer certificate; closing", expected_cn)
+        return False
+    peer_cn = _cert_common_name(x509.load_der_x509_certificate(peer_der))
+    if peer_cn != expected_cn:
+        log.warning(
+            "agent %s presented peer CN '%s'; closing (CN mismatch)",
+            expected_cn,
+            peer_cn,
+        )
+        return False
+    return True
+
+
+def _hello_violation(message: object, expected_cn: str) -> str | None:
+    """The hello-validation rules (PROTOCOL.md section 2) shared by the
+    connection handler and the liveness probe so the two paths can never
+    drift: the payload must be a JSON object with protocol == 1 and
+    agent_id == expected_cn (identity spoofing guard: the agent cert CN
+    IS the host identity). Returns None when the hello is acceptable,
+    otherwise a short reason ("protocol" | "agent_id") the caller maps
+    to its own error frame / log detail.
+    """
+    if not isinstance(message, dict) or message.get("protocol") != 1:
+        return "protocol"
+    if message.get("agent_id") != expected_cn:
+        return "agent_id"
+    return None
+
+
 # ── to_thread DB helpers (each opens and closes its own session) ───────
 
 
@@ -160,6 +251,33 @@ def _get_agent_endpoint(cn: str) -> tuple[str, int] | None:
         if agent is None or not agent.listen_addr or not agent.listen_port:
             return None
         return agent.listen_addr, agent.listen_port
+
+
+def _agent_probe_targets() -> list[tuple[str, str, int]]:
+    """(cn, listen_addr, listen_port) of every registered agent that has
+    a listen endpoint and is NOT "unknown" — the liveness probe's
+    candidate set (one query per sweep instead of one per agent).
+
+    Agents in status "unknown" (the value agent_registry.upsert_agent
+    creates rows with) are deliberately EXCLUDED: unknown means the CSR
+    was issued but the agent has NEVER connected, so a failed probe
+    would flip a not-yet-installed agent to "offline" and misrepresent
+    "not deployed yet" as "down". The agent becomes a probe target
+    automatically once its first real connection marks it online — from
+    then on the probe keeps its status truthful.
+    """
+    with _db_session() as db:
+        rows = db.query(CaptureAgent).all()
+        return [
+            (agent.cn, agent.listen_addr, agent.listen_port)
+            for agent in rows
+            if agent.listen_addr
+            and agent.listen_port
+            # "unknown" = never connected (agent_registry.upsert_agent's
+            # initial status): probing would erase the not-yet-installed
+            # distinction — see the docstring.
+            and agent.status != "unknown"
+        ]
 
 
 def _hello_online(cn: str, capabilities: dict | None) -> None:
@@ -177,6 +295,75 @@ def _mark_offline(cn: str) -> None:
     with _db_session() as db:
         agent_registry.mark_offline(db, cn)
         db.commit()
+
+
+def _probe_mark_offline(cn: str, probe_started_at: datetime) -> bool:
+    """Conditional offline write for a FAILED liveness probe.
+
+    Why not a plain offline write: check-then-act cannot make "the
+    dispatch's mark_online wins" hold. The loop-thread live-connection
+    check happens first, but THIS write runs later on a worker thread —
+    in between, a mission dispatch can dial a fresh connection, complete
+    its handshake and commit _hello_online; the probe's offline write
+    committing LAST would leave a stale "offline" over a live agent.
+
+    The guard therefore lives in the UPDATE ITSELF — one statement,
+    atomic under SQLite's write serialization: the row is marked offline
+    ONLY when last_seen_at IS NULL or <= probe_started_at (the timestamp
+    _probe_agent captured BEFORE the probe connection was opened). Any
+    real connection attaching after the probe started either
+
+    (a) committed its _hello_online / last_seen refresh BEFORE this
+        write runs -> last_seen_at > probe_started_at -> the UPDATE
+        matches nothing -> the write is SKIPPED (info log; the live
+        connection owns the status), or
+    (b) commits AFTER -> its online write is the final state and wins.
+
+    Chunk frames and the session loop's periodic last_seen flush
+    (LAST_SEEN_FLUSH_SEC) keep a LIVE session's last_seen fresh, so a
+    live session is never flipped by a late probe either.
+
+    Comparison semantics: last_seen_at is stored UTC (every write path
+    uses aware-UTC: agent_registry.mark_online / refresh_last_seen /
+    set_capability_sheet) and SQLite renders DateTime values as UTC
+    wall-clock strings — an aware-UTC bound parameter renders
+    identically, so the <= comparison is like-for-like (naive/aware is
+    never mixed in Python).
+
+    Returns True when the offline mark was written, False when skipped
+    (a fresher last_seen exists) or when the row is gone (agent deleted
+    — no-op, like _mark_offline, whose connection-handler semantics this
+    helper deliberately does NOT touch).
+    """
+    with _db_session() as db:
+        updated = (
+            db.query(CaptureAgent)
+            .filter(
+                CaptureAgent.cn == cn,
+                or_(
+                    CaptureAgent.last_seen_at.is_(None),
+                    CaptureAgent.last_seen_at <= probe_started_at,
+                ),
+            )
+            .update({"status": "offline"})
+        )
+        db.commit()
+    if updated:
+        return True
+    # Rowcount 0: a fresher last_seen superseded the probe, or the agent
+    # row was deleted while the probe ran — distinguish for the log only
+    # (the skip decision itself already happened inside the UPDATE).
+    with _db_session() as db:
+        row = db.query(CaptureAgent.cn).filter_by(cn=cn).first()
+    if row is None:
+        log.info("probe offline mark for agent %s skipped: agent row gone", cn)
+    else:
+        log.info(
+            "probe offline mark for agent %s skipped: superseded by a live "
+            "connection (last_seen newer than the probe start)",
+            cn,
+        )
+    return False
 
 
 def _refresh_last_seen(cn: str) -> None:
@@ -824,14 +1011,14 @@ class AgentConnection:
             asyncio.open_connection(
                 host,
                 port,
-                ssl=self._tls_context(),
+                ssl=_tls_context(),
                 limit=frame_codec.MAX_FRAME_BYTES + 1024,
             ),
             timeout=CONNECT_TIMEOUT_SEC,
         )
         try:
             self._writer = writer
-            if not await self._verify_peer(writer):
+            if not await _verify_peer_identity(writer, self.cn):
                 return False
             if not await self._handle_hello(reader, writer):
                 return False
@@ -878,50 +1065,6 @@ class AgentConnection:
             with contextlib.suppress(Exception):
                 await writer.wait_closed()
 
-    def _tls_context(self) -> ssl.SSLContext:
-        """TLS 1.3 client context: OUR capture CA as the only trust anchor
-        + NV's mission client cert (mTLS both directions).
-
-        check_hostname stays False because agent certs are CN-only
-        certificates issued from our CSR flow (no SAN dNSName to match);
-        the identity check happens explicitly after the handshake by
-        comparing the peer certificate CN with the expected agent CN
-        (_verify_peer). load_cert_chain needs file paths, so we hand it
-        the persisted files — exactly the content ensure_nv_client_cert()
-        returns (it either loaded those files or wrote them).
-        """
-        ca = capture_ca.get_capture_ca()
-        capture_ca.ensure_nv_client_cert()
-        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_REQUIRED
-        ctx.minimum_version = ssl.TLSVersion.TLSv1_3
-        ctx.load_verify_locations(
-            cadata=ca.cert.public_bytes(serialization.Encoding.PEM).decode("ascii")
-        )
-        ctx.load_cert_chain(
-            str(settings.capture_ca_dir / capture_ca.NV_CLIENT_CERT_FILENAME),
-            str(settings.capture_ca_dir / capture_ca.NV_CLIENT_KEY_FILENAME),
-        )
-        return ctx
-
-    async def _verify_peer(self, writer: asyncio.StreamWriter) -> bool:
-        """Post-handshake identity check: the peer certificate's CN must
-        EQUAL the expected agent CN (the cert chain itself is already
-        verified against our CA during the handshake)."""
-        ssl_object = writer.get_extra_info("ssl_object")
-        peer_der = ssl_object.getpeercert(binary_form=True) if ssl_object else None
-        if not peer_der:
-            log.warning("agent %s presented no peer certificate; closing", self.cn)
-            return False
-        peer_cn = _cert_common_name(x509.load_der_x509_certificate(peer_der))
-        if peer_cn != self.cn:
-            log.warning(
-                "agent %s presented peer CN '%s'; closing (CN mismatch)", self.cn, peer_cn
-            )
-            return False
-        return True
-
     async def _handle_hello(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> bool:
@@ -950,28 +1093,30 @@ class AgentConnection:
         except (UnicodeDecodeError, ValueError):
             log.warning("agent %s sent a malformed hello; closing", self.cn)
             return False
-        capabilities = message.get("capabilities") if isinstance(message, dict) else None
-        if not isinstance(message, dict) or message.get("protocol") != 1:
+        violation = _hello_violation(message, self.cn)
+        if violation == "protocol":
             protocol = message.get("protocol") if isinstance(message, dict) else None
             log.warning("agent %s hello has unsupported protocol %r", self.cn, protocol)
             await self._send_error(writer, "protocol_version", "protocol 1 required")
             return False
-        agent_id = message.get("agent_id")
-        if agent_id != self.cn:
+        if violation == "agent_id":
             # Identity spoofing guard (PROTOCOL.md section 2: the agent
             # cert CN = host identity): hello.agent_id must equal the
-            # peer cert CN already verified in _verify_peer. Checked
-            # BEFORE the hello is trusted (no mark_online / capability
-            # sheet refresh from a spoofed identity).
+            # peer cert CN already verified in _verify_peer_identity.
+            # Checked BEFORE the hello is trusted (no mark_online /
+            # capability sheet refresh from a spoofed identity).
             log.warning(
                 "agent %s hello agent_id %r does not match the peer cert CN; closing",
                 self.cn,
-                agent_id,
+                message.get("agent_id"),
             )
             await self._send_error(writer, "bad_request", "agent_id mismatch")
             return False
+        capabilities = message.get("capabilities")
         await asyncio.to_thread(
-            _hello_online, self.cn, capabilities if isinstance(capabilities, dict) else None
+            _hello_online,
+            self.cn,
+            capabilities if isinstance(capabilities, dict) else None,
         )
         return True
 
@@ -1306,6 +1451,78 @@ class AgentConnection:
                 raise
 
 
+# ── Agent liveness probe (periodic sweep on the dialer loop) ───────────
+
+
+async def _probe_agent_liveness(cn: str, host: str, port: int) -> dict:
+    """One TLS liveness probe against an agent endpoint (module
+    docstring). The probe is NOT an AgentConnection: it opens ONE mTLS
+    connection (same CA trust + NV client cert and the same connect
+    timeout as a real dial), verifies the peer cert CN, reads the
+    agent's first frame within HELLO_TIMEOUT_SEC and applies the same
+    hello rules via _hello_violation — then CLOSES. It never dispatches
+    offers, claims pending tasks, sends pings or enters the reconnect
+    loop (the agent-side watchdog is mission-scoped, so a hello-only
+    connection that immediately closes carries nothing).
+
+    Returns the validated hello message (capabilities included) when the
+    agent is alive; None on ANY failure (connect timeout/refusal, TLS
+    error, no/invalid hello, CN mismatch) — the caller owns the status
+    bookkeeping (including the live-connection race guard).
+    """
+    try:
+        reader, writer = await asyncio.wait_for(
+            asyncio.open_connection(host, port, ssl=_tls_context()),
+            timeout=CONNECT_TIMEOUT_SEC,
+        )
+    except Exception as exc:
+        log.info(
+            "liveness probe for agent %s: connect failed (%s: %s)",
+            cn,
+            type(exc).__name__,
+            exc,
+        )
+        return None
+    try:
+        if not await _verify_peer_identity(writer, cn):
+            return None
+        try:
+            frame_type, payload = await asyncio.wait_for(
+                frame_codec.read_frame(reader), timeout=HELLO_TIMEOUT_SEC
+            )
+        except (TimeoutError, OSError, frame_codec.FrameError) as exc:
+            log.info(
+                "liveness probe for agent %s: no usable first frame (%s: %s)",
+                cn,
+                type(exc).__name__,
+                exc,
+            )
+            return None
+        if frame_type != frame_codec.HELLO:
+            log.info(
+                "liveness probe for agent %s: frame type 0x%02x instead of hello",
+                cn,
+                frame_type,
+            )
+            return None
+        try:
+            message = json.loads(payload.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            log.info("liveness probe for agent %s: malformed hello", cn)
+            return None
+        violation = _hello_violation(message, cn)
+        if violation is not None:
+            log.info(
+                "liveness probe for agent %s: hello rejected (%s)", cn, violation
+            )
+            return None
+        return message
+    finally:
+        writer.close()
+        with contextlib.suppress(Exception):
+            await writer.wait_closed()
+
+
 # ── DialerThread (singleton) ───────────────────────────────────────────
 
 
@@ -1327,6 +1544,9 @@ class DialerThread:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._ready = threading.Event()
         self._connections: dict[str, _ConnectionEntry] = {}
+        # Periodic agent liveness probe task (created in _run on the
+        # loop this thread owns; None when the probe is disabled).
+        self._probe_task: asyncio.Task | None = None
         self._thread = threading.Thread(
             target=self._run, name="netvisor-dialer", daemon=True
         )
@@ -1343,6 +1563,16 @@ class DialerThread:
         self._loop = asyncio.new_event_loop()
         asyncio.set_event_loop(self._loop)
         self._ready.set()
+        # Periodic agent liveness probe (module docstring): idle agents
+        # have no connection task, so without this sweep they would show
+        # "offline" forever after their last session ended. Spawned here
+        # — before run_forever — so the task is owned by THIS loop from
+        # the start and cancelled by shutdown() (_cancel_all). An
+        # interval <= 0 disables the probe entirely (tests).
+        if settings.capture_agent_probe_interval_sec > 0:
+            self._probe_task = self._loop.create_task(
+                self._agent_probe_loop(), name="agent-liveness-probe"
+            )
         try:
             self._loop.run_forever()
         finally:
@@ -1450,7 +1680,106 @@ class DialerThread:
             return
         await self._ensure(cn)
 
+    # -- agent liveness probe (runs on this loop) --
+
+    async def _agent_probe_loop(self) -> None:
+        """Periodic agent liveness sweep (module docstring). Sleeps FIRST
+        (a fresh dialer must not probe before anything is registered)
+        and re-reads the interval every cycle so a value flipped to
+        <= 0 stops the sweep. Never dies: a failing sweep is logged and
+        the next tick retries."""
+        while True:
+            interval = settings.capture_agent_probe_interval_sec
+            if interval <= 0:
+                return  # disabled
+            await asyncio.sleep(interval)
+            try:
+                await self._agent_probe_sweep()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("agent liveness probe sweep failed")
+
+    async def _agent_probe_sweep(self) -> None:
+        """One sweep pass over every registered agent with a listen
+        endpoint, SKIPPING agents whose connection task is live — those
+        statuses are owned by the real connection handler (module
+        docstring). Probes run concurrently, each bounded by its own
+        timeouts (connect + hello), so one hung agent never stalls the
+        sweep beyond them."""
+        endpoints = await asyncio.to_thread(_agent_probe_targets)
+        if not endpoints:
+            return
+        live = self._live_connection_cns()
+        await asyncio.gather(
+            *(
+                self._probe_agent(cn, host, port)
+                for cn, host, port in endpoints
+                if cn not in live
+            ),
+            return_exceptions=True,
+        )
+
+    async def _probe_agent(self, cn: str, host: str, port: int) -> None:
+        """Probe one agent and apply the status bookkeeping: a valid
+        hello marks it ONLINE (+ capability sheet refresh), any probe
+        failure marks it OFFLINE via _probe_mark_offline — whose DB-level
+        last_seen guard (not this loop-thread check) is what guarantees
+        the status of a connection that attached mid-probe cannot be
+        superseded by a stale offline mark."""
+        # Reference time for the offline guard: captured BEFORE the probe
+        # connection is opened, so any connection activity committed after
+        # this moment (a dispatch dialing mid-probe) has a fresher
+        # last_seen and wins over the probe's failed-probe offline mark.
+        probe_started_at = datetime.now(UTC)
+        hello: dict | None = None
+        try:
+            hello = await _probe_agent_liveness(cn, host, port)
+        except Exception:
+            # A probe must never break the sweep: treat as failed.
+            log.exception("liveness probe for agent %s crashed", cn)
+        if hello is not None:
+            capabilities = hello.get("capabilities")
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(
+                    _hello_online,
+                    cn,
+                    capabilities if isinstance(capabilities, dict) else None,
+                )
+            return
+        # Cheap fast path only (skip even attempting the write); the
+        # DB-level last_seen guard in _probe_mark_offline is the
+        # authoritative check.
+        if self._has_live_connection(cn):
+            log.info(
+                "liveness probe for agent %s failed, but a live connection "
+                "appeared while probing; its status bookkeeping wins",
+                cn,
+            )
+            return
+        with contextlib.suppress(Exception):
+            await asyncio.to_thread(_probe_mark_offline, cn, probe_started_at)
+
+    def _has_live_connection(self, cn: str) -> bool:
+        """True when cn currently has a connection task that has not
+        finished (loop-thread only, like all _connections access)."""
+        entry = self._connections.get(cn)
+        return entry is not None and not entry.task.done()
+
+    def _live_connection_cns(self) -> set[str]:
+        """CNs with a live connection entry (loop-thread only)."""
+        return {
+            cn
+            for cn, entry in self._connections.items()
+            if not entry.task.done()
+        }
+
     async def _cancel_all(self) -> None:
+        probe = self._probe_task
+        if probe is not None and not probe.done():
+            probe.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await probe
         for entry in list(self._connections.values()):
             entry.task.cancel()
         await asyncio.gather(
@@ -1471,6 +1800,27 @@ def _get_dialer() -> DialerThread:
         if _DIALER is None:
             _DIALER = DialerThread()
         return _DIALER
+
+
+def ensure_dialer_started() -> None:
+    """Start the dialer thread unless it is already running (idempotent
+    thin wrapper around _get_dialer()).
+
+    WHY this must be called at application startup (startup_init): the
+    dialer thread owns the periodic agent liveness probe. Without an
+    eager start the dialer is created lazily by the mission notify hooks
+    only, so on a fresh boot with no missions there is NO dialer and NO
+    probe — idle agents would keep their stale "offline" status until
+    the first mission was created, defeating the feature.
+
+    Never raises (mirrors the notify hooks' never-raise posture), but a
+    startup failure is loud (log.exception = ERROR + traceback); the
+    notify hooks retry lazily on the first mission either way.
+    """
+    try:
+        _get_dialer()
+    except Exception:
+        log.exception("dialer thread failed to start at application startup")
 
 
 def reset_dialer() -> None:

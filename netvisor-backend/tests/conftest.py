@@ -52,6 +52,10 @@ os.environ["NETVISOR_JWT_SECRET"] = "test-secret"
 # capture_lifecycle.run_orphan_sweep() directly for determinism instead of
 # racing a background thread.
 os.environ["NETVISOR_CAPTURE_ORPHAN_SWEEP_ENABLED"] = "false"
+# The periodic agent liveness probe (also owned by the dialer thread) is
+# DISABLED in tests the same way (interval <= 0) — tests that exercise it
+# monkeypatch settings.capture_agent_probe_interval_sec explicitly.
+os.environ["NETVISOR_CAPTURE_AGENT_PROBE_INTERVAL_SEC"] = "0"
 
 from fastapi.testclient import TestClient  # noqa: E402
 

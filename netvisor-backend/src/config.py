@@ -7,7 +7,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # Single source of truth for the app version (release tag without the "v"
 # prefix). Bumped by the /release command as part of each release's
 # changelog commit.
-APP_VERSION = "1.14.6"
+APP_VERSION = "1.14.7"
 
 # Fields covered by the free-text packet search (?search= on
 # /sessions/{id}/packets and /packets/endpoints) — served via GET
@@ -162,6 +162,17 @@ class Settings(BaseSettings):
     # (owned by the dialer thread lifecycle). Tests disable it via env to
     # drive the sweep deterministically; production leaves it on.
     capture_orphan_sweep_enabled: bool = True
+    # Periodic agent liveness probe (rides on the dialer thread
+    # lifecycle): every N seconds every registered agent WITHOUT a live
+    # mission connection gets one mTLS hello probe, so IDLE agents (no
+    # active tasks -> the dialer holds no connection for them) show a
+    # truthful online/offline status in the agents list instead of
+    # staying "offline" until the next mission. Agents still in status
+    # "unknown" (CSR issued, never connected) are excluded — "not yet
+    # installed" must not read as "down". <= 0 disables the probe
+    # entirely (tests disable it via env, mirroring
+    # capture_orphan_sweep_enabled).
+    capture_agent_probe_interval_sec: int = 30
 
     # Visitor analytics (GA4) — DEMO-ONLY by policy: the Measurement ID is
     # delivered only to the operator's public demo deployment via the CI

@@ -220,8 +220,9 @@ def list_capture_agents(
     """List every registered capture agent for the FE capture page.
 
     ``status`` IS the online/offline source of truth: the dialer's
-    connection handler marks agents online/offline
-    (agent_registry.mark_online/mark_offline) — never recomputed here.
+    connection handler AND the periodic agent liveness probe mark agents
+    online/offline (agent_registry.mark_online/mark_offline) — never
+    recomputed here.
     ``capabilities`` is the sheet stored from the agent's last hello (null
     for an agent that registered but never connected); the approved
     manifest is served exactly as stored. Sort: online first, then

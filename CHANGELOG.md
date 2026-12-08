@@ -2,6 +2,31 @@
 
 All notable changes to NetVisor. Format: keep-a-changelog; semver tags.
 
+## v1.14.7 — 2026-12-08 (dev, unreleased)
+
+> **DATABASE MIGRATIONS**: none beyond v1.14.0.
+
+### Added
+
+- **Periodic agent liveness probe for capture agents** (every 30 s,
+  `NETVISOR_CAPTURE_AGENT_PROBE_INTERVAL_SEC`, <= 0 disables): agents hold
+  no NV connection while idle (no active mission tasks), which left them
+  showing "offline" in the agents list forever until the next mission. Each
+  sweep dials ONE mTLS connection to every registered agent without a live
+  connection, validates the handshake exactly like a real dial (capture CA
+  trust + NV client cert, peer CN check, hello/protocol rules) and closes
+  it: a valid hello marks the agent online (and refreshes its capability
+  sheet), any failure marks it offline. Agents with a live mission
+  connection are never probed (their connection handler owns the status),
+  and a probe never dispatches or claims pending offers. Agents in status
+  "unknown" (CSR issued but not yet installed / never connected) are
+  excluded from probing, so "not yet deployed" is never misrepresented as
+  "down"; they join the probe automatically once their first real
+  connection marks them online. The dialer (and with it the probe) now
+  starts at application startup instead of lazily on the first mission —
+  after a fresh boot with no missions, idle agents get a truthful status
+  immediately.
+
 ## v1.14.6 — 2026-12-07
 
 > ⚠️ **DATABASE MIGRATIONS**: ONE new migration

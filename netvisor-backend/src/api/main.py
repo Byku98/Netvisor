@@ -67,6 +67,17 @@ def startup_init():
     finally:
         db.close()
 
+    # The dialer thread must exist from STARTUP, not from the first
+    # mission: it owns the periodic agent liveness probe, and its lazy
+    # first creation (the mission notify hooks) would defer the first
+    # liveness sweep until the first mission — after a fresh boot with
+    # no missions, idle agents would show a stale "offline" forever.
+    # Idempotent (the notify hooks reuse the same singleton) and never
+    # raises; a start failure is logged loudly and retried lazily.
+    from src.services.dialer import ensure_dialer_started
+
+    ensure_dialer_started()
+
 
 # Import-time init — required for WSGI deployments (no lifespan there)
 startup_init()
