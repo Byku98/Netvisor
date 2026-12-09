@@ -3,6 +3,95 @@
 Running log of work sessions for the NetVisor backend.
 Read this file at the start of every session for context.
 
+## 2026-12-09 — STAGE-3 DEPLOY PACK SHIPPED (merge `418617e`) + 2 real deploy bugs fixed first (`930bc46`, `1512fbd`); host-naming ground truth settled
+
+> Orchestrator session. Three themes: the stage-3 deployment pack
+> (all merged to main), host-naming ground-truth research (no code),
+> and a frontend per-host capture-selection branch (STILL UNMERGED —
+> the FE log has that story).
+
+**Theme A — Stage-3 deploy pack (MERGED to main):**
+
+- Grilled the user (2 rounds, ~10 decisions settled): the pack is
+  STAGE-3 ONLY (no rebuild, no DockerHub push); image = whatever is
+  currently being tested (`tbyczek/netvisor:latest`, gzipped tar);
+  secrets = the LAB's live values pulled from the cluster secret
+  (user explicitly OK — POC, internal only); amd64 agent only;
+  `deploy/_pack/` wiped per run, only the newest zip kept locally,
+  minipc `/home/minime/transfer/` keeps history; scopes:
+  yamls | image | netvisor | agent | all; trigger phrase "pack the
+  yamls" (+ image/netvisor/agent/all variants).
+- **The user's 4-stage model (documented):** (1) local run → (2)
+  local k3s cluster via `push-dev-image.sh` → (3) pack → minipc →
+  bigger foreign cluster → (4) release: README/diagrams/git/demo/
+  DockerHub.
+- **Two REAL bugs found by the pack survey and FIXED first** (review
+  gate ran — 6 reviewer reports; 3 initially refused on credits,
+  retried OK):
+  - `fix/k8s-secret-deploy-token` → squash-merged `930bc46`:
+    `10-secret.yaml` was missing `NETVISOR_CAPTURE_DEPLOY_TOKEN`
+    while `30-deployment.yaml` secretKeyRef's it (a fresh apply
+    crash-looped). README walkthrough + manifest table synced.
+  - `fix/agent-csr-auth` → squash-merged `1512fbd`: the ansible role
+    never sent the Bearer deploy token (enrollment always 403); the
+    README URL was wrong (`:30443` + `/api/capture/csr` — the real
+    endpoint is `/api/agents/csr` on NodePort 30081, plain HTTP).
+    Review fixes folded in: `no_log: true` on the uri task, request
+    body now registers `listen_addr` (= ansible_host) +
+    `listen_port` so NV can dial the agent (probe/dispatch),
+    `changed_when` corrected (endpoint returns 200), `ca_path`
+    optional var.
+- `feat/deploy-pack` → squash-merged `418617e`:
+  `deploy/pack-deploy.sh` + `.opencode/knowledge/workflows/deployment-stages.md`
+  (new ground-truth doc) + `.gitignore` `deploy/_pack/`. E2E
+  verified by the orchestrator (all + yamls scopes). Inaugural
+  `pack all` DELIVERED:
+  `netvisor-deploy-pack-all-2026-12-09-2111.zip` (128 MB) confirmed
+  at `minime@192.168.1.125:/home/minime/transfer/`; image digest
+  sha256:af6651bf… (the branch build), git SHA 418617e.
+
+**Theme B — Host naming ground truth (research, no code):** host
+identity = agent cert CN. The ansible role
+(`netvisor-agent/deploy/ansible/templates/agent-cert-req.cnf.j2`)
+sets `CN = {{ inventory_hostname }}`; the CSR is submitted to
+`POST /api/agents/csr` and the backend takes CN verbatim from the CSR
+subject. The hello frame carries NO hostname (`agent_id` = CN); the
+DB column `display_hostname` is NEVER populated (the UI falls back to
+CN). Future option (NOT agreed, do not start): agent reports
+`os.Hostname()` in hello → store into display_hostname (tracked as a
+new P2 in the TODO).
+
+**Gotchas (new this session):**
+
+- PowerShell cannot run `ENV=val ./script.sh` syntax → use
+  `$env:MINIPC_USER='minime'; & 'C:\Program Files\Git\bin\bash.exe'
+  ./deploy/push-dev-image.sh`. The `bash.exe` in WindowsApps is the
+  WSL stub (broken); use the Git Bash full path. The Docker Desktop
+  engine must be up before push-dev-image.sh (docker CLI 29.10.1).
+- Pack-script fallbacks on this dev box: no `make` in git-bash (the
+  script falls back to the Makefile's exact go build line), no `zip`
+  (python -m zipfile fallback).
+- Deploy identity check for feature builds WITHOUT a version bump:
+  compare the served `assets/index-*.js` hash from
+  `http://192.168.1.125:30081/` against the local build output hash.
+
+**Branch state:** main @ `418617e` — **3 commits AHEAD of
+origin/main, PUSH PENDING USER OK** (binding rule: warn + wait
+before push touching prod/demo). Unmerged:
+`ux/capture-host-selection` (FE story in the FE log). The local
+cluster still runs the ux-branch image (served asset
+`index-DDNmwgh6.js`), NOT main.
+
+**Next:**
+
+1. Pre-merge review gate + squash-merge of
+   `ux/capture-host-selection` + redeploy the main image to the
+   cluster.
+2. User OK → push main to origin (3 commits pending).
+3. Capture follow-ups (below) unchanged; new P2: display_hostname.
+
+---
+
 ## 2026-12-08 — AGENT LIVENESS PROBE SHIPPED + LIVE: idle agents now show truthful online/offline status (30 s probe sweep; merge `67192f6`)
 
 > Feature session (orchestrator). Trigger: the user reported the agent

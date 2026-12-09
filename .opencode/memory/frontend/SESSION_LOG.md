@@ -13,6 +13,57 @@ and never interpret a "disappeared feature" as lost work before checking
 `git branch --show-current`.
 ---
 
+## 2026-12-09 — PER-HOST CAPTURE SELECTION on `ux/capture-host-selection` (STILL UNMERGED) — live-verified on the cluster, user approved
+
+> Feature session (orchestrator). User need: choose WHICH hosts
+> trigger capture — until now a mission composed a task for EVERY
+> registered agent (CapturePage mapped all agents). The backend
+> `POST /capture/missions` already accepts an arbitrary subset via
+> `tasks: [{agent_cn, ...}]` — this was a FE-only gap.
+
+**Done (2 commits on the branch, off main @ 52ab7a8):**
+
+- `82f30ed` — per-host include selection + slim agent rows.
+- `dd76d90` — always-visible dropdowns + status at far right.
+- Files: `CapturePage.tsx`, `AgentCard.tsx`, `i18n.ts` (+1 new key
+  pair EN/PL). `MultiSelectDropdown` gained `disabled` + `leading`
+  props.
+
+**Settled UX:**
+
+- Default NONE selected; only online agents selectable (offline/
+  unknown disabled + tooltip).
+- Select all / Clear all (online-only union) + n/m counter.
+- A selected host with no picks = capture_all:true (semantics
+  unchanged).
+- Submit gated on ≥1 selected online host (`captureSelectAgent` key
+  rewritten).
+- An included host that flips offline stays selected with an amber
+  "skipped until online" note.
+- Selection survives refetch (Set keyed by agent_cn).
+
+**Verification:** tsc + vite build green (orchestrator ran
+`npm run build` twice). DEPLOYED twice to the local k3s cluster via
+the stage-2 flow and live-verified by served asset hash
+(`index-zx2bwJwk.js`, then `index-DDNmwgh6.js` after dd76d90). User
+approved the result ("ok now i got it").
+
+**Remaining:** pre-merge review gate + squash-merge of
+`ux/capture-host-selection` + REDEPLOY the main image to the cluster
+(the cluster currently runs the unmerged branch image,
+v1.14.7-content).
+
+**Branch state:** `ux/capture-host-selection` unmerged (2 commits,
+LOCAL ONLY — no upstream push yet; push when the review gate runs);
+main @ `418617e`, 3 commits ahead of origin — push pending user OK.
+No other FE branches in flight; parked: `feat/packet-decryption`,
+`ux/isolate-to-quick-fill`.
+
+**Next:** review gate → merge → rename to
+`archive/ux/capture-host-selection` → redeploy main to the cluster.
+
+---
+
 ## 2026-12-07/08 — CAPTURE COMPLETION UX ROUND (6f18948) + reason-only session filename rides along — cluster now live on main
 
 **Done:**

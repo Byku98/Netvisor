@@ -132,7 +132,11 @@ Prioritized task list for NetVisor Frontend. Work on `fix/`, `ux/`, `feat/` or
 > P2 API contract lands.** User story (from the spec): everything
 > click-driven, nothing typed except the mandatory reason.
 
-- [ ] **Capture page** — every host with a connected capture agent →
+- [x] **Capture page** — ✅ IMPLEMENTED-ON-BRANCH 2026-12-09:
+  per-host include selection + slim agent rows shipped on
+  `ux/capture-host-selection` (82f30ed + dd76d90), live-verified on
+  the cluster (user approved); review gate + squash-merge PENDING.
+  Original scope: every host with a connected capture agent →
   per host, agent-reported interfaces + listening ports as click
   targets; optional src/dst IP constraints; "capture everything"
   toggle (= empty BPF); MANDATORY reason field (typed by the user;
@@ -157,6 +161,12 @@ truthful online/offline. FE consumes it unchanged via the existing
 agents endpoint. Optional future UX enhancement (NOT agreed, do not
 start): show "idle / last seen Xm ago" instead of a flat "offline"
 badge for probe-reachable agents.
+
+**⚠️ UPDATE 2026-12-09:** the k3s cluster currently runs the UNMERGED
+`ux/capture-host-selection` branch image (v1.14.7-content, served
+asset `index-DDNmwgh6.js`) — after the review gate + squash-merge of
+that branch, REDEPLOY the main image to the cluster. Full per-host
+include-selection story: FE session log 2026-12-09.
 
 ---
 

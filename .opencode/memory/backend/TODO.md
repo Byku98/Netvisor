@@ -360,6 +360,26 @@ Prioritized task list for NetVisor Backend.
 
 ### Capture follow-ups (2026-12-05, user-agreed)
 
+> **UPDATE 2026-12-09 — stage-3 deploy pack SHIPPED (squash-merged
+> `418617e`, `feat/deploy-pack`):** `deploy/pack-deploy.sh` + the
+> ground-truth workflow doc
+> `.opencode/knowledge/workflows/deployment-stages.md` +
+> `.gitignore` `deploy/_pack/`; scopes yamls | image | netvisor |
+> agent | all; e2e verified (all + yamls); inaugural `pack all`
+> DELIVERED (`netvisor-deploy-pack-all-2026-12-09-2111.zip`, 128 MB)
+> to minime@192.168.1.125:/home/minime/transfer/. Two real deploy
+> bugs found by the pack survey and FIXED first (both squash-merged):
+> `930bc46` (10-secret.yaml — item above) and `1512fbd`
+> (`fix/agent-csr-auth`: the ansible role never sent the Bearer
+> deploy token → enrollment always 403; README URL wrong — the real
+> endpoint is `/api/agents/csr` on NodePort 30081, plain HTTP; review
+> fixes folded in: `no_log: true` on the uri task, request body
+> registers `listen_addr`/`listen_port` so NV can dial the agent
+> [probe/dispatch], `changed_when` corrected, `ca_path` optional).
+> ⚠️ **Branch state:** main @ `418617e` is 3 commits AHEAD of
+> origin/main — push PENDING USER OK (binding rule: warn + wait
+> before push touching prod/demo).
+
 - [ ] **Session-name dedup edge (review flag 2026-12-07, waived for
   merge):** a reason ending in a date-tag-like suffix ("Report
   (07.12.2026)") defeats step-1 dedup in `_session_filename`
@@ -404,11 +424,11 @@ Prioritized task list for NetVisor Backend.
     but the sheet arrives only with the first hello (first dial happens
     at mission creation). Either accept manifest-approved interfaces
     when the sheet is empty, or dial+hello on agent registration.
-  - [ ] **10-secret.yaml template sync** — the deployment now
-    secretKeyRef-references NETVISOR_ENCRYPTION_KEY,
-    NETVISOR_CAPTURE_DEPLOY_TOKEN, NETVISOR_GOOGLE_CLIENT_ID; the secret
-    template keeps the first two commented and the last one absent — a
-    fresh install following the manifests hits CreateContainerConfigError.
+  - [x] **10-secret.yaml template sync** — ✅ FIXED 2026-12-09
+    (squash-merged `930bc46`, `fix/k8s-secret-deploy-token`):
+    `10-secret.yaml` was missing `NETVISOR_CAPTURE_DEPLOY_TOKEN`
+    while `30-deployment.yaml` secretKeyRef's it (a fresh apply
+    crash-looped); README walkthrough + manifest table synced.
 - [ ] **External-CA mode (config switch)** — three parts, per the user:
   (1) a config switch selecting auto-CA (NV signs CSRs immediately,
   current behavior) vs EXTERNAL CA (CSRs land in a PENDING queue — an
@@ -440,6 +460,16 @@ Prioritized task list for NetVisor Backend.
 - [ ] **Harden the two timing-sensitive tests** (ping-cadence,
   concurrent-same-seq chunk race) before the next release — both
   flaked once under machine load; release gate runs pytest.
+- [ ] **P2 — display_hostname never populated (NEW 2026-12-09):**
+  host identity = agent cert CN — the ansible role
+  (`netvisor-agent/deploy/ansible/templates/agent-cert-req.cnf.j2`)
+  sets `CN = {{ inventory_hostname }}`, the CSR goes to
+  `POST /api/agents/csr`, and the backend takes CN verbatim from the
+  CSR subject. The hello frame carries NO OS hostname (`agent_id` =
+  CN) and the DB column `display_hostname` is NEVER populated — the
+  UI falls back to CN. Optional feature (NOT agreed, do not start):
+  agent reports `os.Hostname()` in hello → store into
+  display_hostname (wire-protocol change, PROTOCOL.md §2).
 
 ---
 
