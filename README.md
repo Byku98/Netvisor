@@ -132,8 +132,11 @@ configuration.
 ```bash
 # 1. Edit the secret — MUST be done before first apply:
 #    deploy/kubernetes/10-secret.yaml → replace the REPLACE_ME JWT secret
-#    (openssl rand -hex 32); uncomment NETVISOR_ENCRYPTION_KEY and/or
-#    NETVISOR_GOOGLE_CLIENT_ID if you want personal AI keys / Google sign-in.
+#    (openssl rand -hex 32) AND the REPLACE_ME capture deploy token
+#    (also openssl rand -hex 32; agents authenticate with it during
+#    enrollment — leaving it unset disables agent CSR enrollment).
+#    Uncomment NETVISOR_ENCRYPTION_KEY and/or NETVISOR_GOOGLE_CLIENT_ID
+#    if you want personal AI keys / Google sign-in.
 # 2. Apply everything in one shot (numbered filenames apply in order):
 kubectl apply -f deploy/kubernetes/
 # 3. Networking — edit deploy/kubernetes/50-ingress.yaml:
@@ -146,7 +149,7 @@ What's inside (`kubectl apply -f` order):
 | File | Purpose |
 |---|---|
 | `00-namespace.yaml` | dedicated `netvisor` namespace |
-| `10-secret.yaml` | JWT secret (+ optional AI encryption key, Google client ID) |
+| `10-secret.yaml` | JWT secret + capture deploy token (+ optional AI encryption key, Google client ID) |
 | `20-pvc.yaml` | `netvisor-db` (1Gi, SQLite) + `netvisor-captures` (5Gi, PCAPs + store + topology) — same split as Docker |
 | `30-deployment.yaml` | the app; env from the Secret; **auto-DB-migrations at startup** (no init container needed) |
 | `40-service.yaml` | NodePort 30081, one port serves UI + API (same origin - no CORS) |
