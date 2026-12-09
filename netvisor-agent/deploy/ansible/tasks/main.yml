@@ -93,14 +93,22 @@
   ansible.builtin.uri:
     url: "{{ netvisor_agent_nv_csr_url }}"
     method: POST
+    headers:
+      Authorization: "Bearer {{ netvisor_agent_deploy_token }}"
     body_format: json
     body:
       csr_pem: "{{ lookup('file', '/etc/netvisor-agent/agent.csr') }}"
-      host: "{{ inventory_hostname }}"
-    ca_path: /etc/netvisor-agent/ca.crt
+      # Register the agent's listen endpoint so NV can dial it (missions +
+      # liveness probe). ansible_host = the IP NV actually needs to reach.
+      listen_addr: "{{ hostvars[inventory_hostname].ansible_host | default(inventory_hostname) }}"
+      listen_port: "{{ netvisor_agent_listen_port }}"
+    ca_path: "{{ netvisor_agent_nv_csr_ca_path | default(omit) }}"
     status_code: [200, 201]
   register: nv_csr_result
-  changed_when: nv_csr_result.status == 201
+  # The endpoint returns 200 with the cert (201 accepted for tolerance).
+  changed_when: nv_csr_result.status == 200
+  # Never let the Bearer token reach ansible output on failure.
+  no_log: true
 
 - name: Install signed host certificate
   ansible.builtin.copy:
