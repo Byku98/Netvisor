@@ -1,6 +1,7 @@
 """PCAP parser using scapy — extracts packet headers from capture files."""
 
 import io
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -323,6 +324,21 @@ def _build_info(
     return protocol
 
 
+def iter_pcap(pcap_path: Path) -> Iterator[RawPacket]:
+    """Stream a PCAP file as RawPacket header data, one packet at a time.
+
+    Same per-packet extraction as parse_pcap/parse_pcap_bytes (shared
+    _iter_packets) — but the caller folds packets in as they arrive
+    instead of holding every RawPacket (with its full frame bytes) in a
+    list. Used by the mission finalize pipeline, where the merged capture
+    can be far larger than any memory budget should allow (issue #17).
+    PcapReader auto-detects classic pcap vs pcapng, so merged mergecap /
+    PcapNgWriter output streams through the same path.
+    """
+    with PcapReader(str(pcap_path)) as reader:
+        yield from _iter_packets(reader)
+
+
 def parse_pcap(pcap_path: Path) -> list[RawPacket]:
     """Parse a PCAP file and return header data for every packet.
 
@@ -333,7 +349,7 @@ def parse_pcap(pcap_path: Path) -> list[RawPacket]:
         List of RawPacket with headers only (no payload).
     """
     with PcapReader(str(pcap_path)) as reader:
-        return _parse_packets(reader)
+        return list(_iter_packets(reader))
 
 
 def parse_pcap_bytes(data: bytes) -> list[RawPacket]:
@@ -344,12 +360,15 @@ def parse_pcap_bytes(data: bytes) -> list[RawPacket]:
     handle, which would lock a temp file against deletion.
     """
     with PcapReader(io.BytesIO(data)) as reader:
-        return _parse_packets(reader)
+        return list(_iter_packets(reader))
 
 
-def _parse_packets(reader) -> list[RawPacket]:
-    """Iterate a PcapReader and build RawPacket header data."""
-    packets: list[RawPacket] = []
+def _iter_packets(reader) -> Iterator[RawPacket]:
+    """Yield RawPacket header data for every packet a PcapReader emits.
+
+    The per-packet core shared by the list parsers (parse_pcap /
+    parse_pcap_bytes) and the streaming iter_pcap — one implementation,
+    so both paths always agree packet for packet."""
     for i, pkt in enumerate(reader):
         # ARP packets: extract sender/target bindings (no IP layer).
         # psrc = sender protocol addr, pdst = target protocol addr.
@@ -360,20 +379,18 @@ def _parse_packets(reader) -> list[RawPacket]:
                 arp_info = f"Who has {_safe_str(arp.pdst)}? Tell {_safe_str(arp.psrc)}"
             else:
                 arp_info = f"{_safe_str(arp.psrc)} is at {src_mac or _safe_str(arp.hwsrc)}"
-            packets.append(
-                RawPacket(
-                    index=i,
-                    timestamp=float(pkt.time),
-                    src_ip=_safe_str(arp.psrc),
-                    dst_ip=_safe_str(arp.pdst),
-                    src_mac=src_mac,
-                    dst_mac=dst_mac,
-                    protocol="ARP",
-                    length=len(pkt),
-                    info=arp_info,
-                    headers={"op": int(arp.op)},
-                    payload=pkt.original or bytes(pkt),
-                )
+            yield RawPacket(
+                index=i,
+                timestamp=float(pkt.time),
+                src_ip=_safe_str(arp.psrc),
+                dst_ip=_safe_str(arp.pdst),
+                src_mac=src_mac,
+                dst_mac=dst_mac,
+                protocol="ARP",
+                length=len(pkt),
+                info=arp_info,
+                headers={"op": int(arp.op)},
+                payload=pkt.original or bytes(pkt),
             )
             continue
 
@@ -393,24 +410,20 @@ def _parse_packets(reader) -> list[RawPacket]:
         tcp_flags = transport_headers.get("flags", "")
         info = _build_info(protocol, src_port, dst_port, tcp_flags, pkt=pkt)
 
-        packets.append(
-            RawPacket(
-                index=i,
-                timestamp=float(pkt.time),
-                src_ip=src_ip,
-                dst_ip=dst_ip,
-                src_mac=src_mac,
-                dst_mac=dst_mac,
-                src_port=src_port,
-                dst_port=dst_port,
-                protocol=protocol,
-                length=len(pkt),
-                info=info,
-                ttl=ttl,
-                tcp_flags=tcp_flags,
-                headers=all_headers,
-                payload=pkt.original or bytes(pkt),
-            )
+        yield RawPacket(
+            index=i,
+            timestamp=float(pkt.time),
+            src_ip=src_ip,
+            dst_ip=dst_ip,
+            src_mac=src_mac,
+            dst_mac=dst_mac,
+            src_port=src_port,
+            dst_port=dst_port,
+            protocol=protocol,
+            length=len(pkt),
+            info=info,
+            ttl=ttl,
+            tcp_flags=tcp_flags,
+            headers=all_headers,
+            payload=pkt.original or bytes(pkt),
         )
-
-    return packets
