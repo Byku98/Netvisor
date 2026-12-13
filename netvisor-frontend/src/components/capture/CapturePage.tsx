@@ -80,6 +80,15 @@ export function CapturePage({
 
   // ── Mission composer ─────────────────────────────────────────
   const [selections, setSelections] = useState<Record<string, HostSelection>>({});
+  /**
+   * Hosts included in the next mission (row checkboxes), keyed by the
+   * stable agent CN. NEVER reset on agent refetches: a registry refresh
+   * keeps every pick; an included host that later flips offline stays
+   * included but is skipped while offline (its checkbox can still be
+   * unchecked). Stale CNs of hosts removed from the registry are
+   * harmless — task composition iterates the live agent list.
+   */
+  const [includedCns, setIncludedCns] = useState<Set<string>>(() => new Set<string>());
   const [hostsInput, setHostsInput] = useState("");
   const [hostsError, setHostsError] = useState<"invalid" | "mixedFamily" | null>(null);
   const [reason, setReason] = useState("");
@@ -135,6 +144,29 @@ export function CapturePage({
     setSelections((prev) => ({ ...prev, [cn]: next }));
   };
 
+  const toggleIncluded = (cn: string, next: boolean) => {
+    setIncludedCns((prev) => {
+      const nextSet = new Set(prev);
+      if (next) nextSet.add(cn);
+      else nextSet.delete(cn);
+      return nextSet;
+    });
+  };
+
+  /** "Select all": include every currently-online agent (hosts already
+   *  included — even offline ones — are kept). */
+  const selectAllOnline = () => {
+    setIncludedCns((prev) => {
+      const nextSet = new Set(prev);
+      for (const agent of agents) {
+        if (agent.status === "online") nextSet.add(agent.cn);
+      }
+      return nextSet;
+    });
+  };
+
+  const clearIncluded = () => setIncludedCns(new Set<string>());
+
   const onHostsInputChange = (value: string) => {
     setHostsInput(value);
     const parsed = parseHostsInput(value);
@@ -145,24 +177,30 @@ export function CapturePage({
   const hostList = "hosts" in parsedHosts ? parsedHosts.hosts : [];
 
   /**
-   * Per-host tasks — composed for EVERY registered agent. Empty selection
-   * is valid: no interfaces = all approved ones (agent resolves from its
-   * allowlist), no ports = no port filter (the backend derives
-   * capture_all from the empty port list).
+   * Per-host tasks — composed ONLY for the hosts included via the row
+   * checkboxes that are currently ONLINE (offline / never-connected hosts
+   * cannot start a capture; an included host that flips offline is
+   * skipped until it reports online again — its checkbox stays checked
+   * and its filter picks are kept). Empty selection is valid: no
+   * interfaces = all approved ones (agent resolves from its allowlist),
+   * no ports = no port filter (the backend derives capture_all from the
+   * empty port list).
    */
-  const composedTasks: MissionTaskIn[] = agents.map((agent) => {
-    const selection = selections[agent.cn] ?? EMPTY_HOST_SELECTION;
-    return {
-      agent_cn: agent.cn,
-      interfaces: selection.interfaces.length > 0 ? selection.interfaces : null,
-      filter: {
-        proto: "any" as const,
-        ports: selection.ports.length > 0 ? selection.ports : null,
-        hosts: hostList.length > 0 ? hostList : null,
-        capture_all: selection.ports.length === 0,
-      },
-    };
-  });
+  const composedTasks: MissionTaskIn[] = agents
+    .filter((agent) => includedCns.has(agent.cn) && agent.status === "online")
+    .map((agent) => {
+      const selection = selections[agent.cn] ?? EMPTY_HOST_SELECTION;
+      return {
+        agent_cn: agent.cn,
+        interfaces: selection.interfaces.length > 0 ? selection.interfaces : null,
+        filter: {
+          proto: "any" as const,
+          ports: selection.ports.length > 0 ? selection.ports : null,
+          hosts: hostList.length > 0 ? hostList : null,
+          capture_all: selection.ports.length === 0,
+        },
+      };
+    });
 
   /** Only ONE capture at a time: any own mission still in a non-terminal
    *  aggregate state (pending/running — isMissionStoppable covers exactly
@@ -306,15 +344,47 @@ export function CapturePage({
           <p className="text-sm text-zinc-600 mt-1">{t("captureNoAgentsHint")}</p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {agents.map((agent) => (
-            <AgentCard
-              key={agent.cn}
-              agent={agent}
-              selection={selections[agent.cn] ?? EMPTY_HOST_SELECTION}
-              onChange={(next) => setSelection(agent.cn, next)}
-            />
-          ))}
+        <div>
+          {/* Bulk selection controls + the effective selected-host count
+              (hosts that will actually get a task: included AND online).
+              "Select all" includes every currently-online agent, "Clear
+              all" empties the selection. */}
+          <div className="mb-2 flex items-center justify-between gap-3">
+            <p className="text-xs text-zinc-500">
+              {t("captureSelectedCount")
+                .replace("{n}", String(composedTasks.length))
+                .replace("{m}", String(agents.length))}
+            </p>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={selectAllOnline}
+                title={t("captureSelectAllTitle")}
+                className="px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs rounded-lg transition-colors"
+              >
+                {t("captureSelectAll")}
+              </button>
+              <button
+                type="button"
+                onClick={clearIncluded}
+                className="px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs rounded-lg transition-colors"
+              >
+                {t("captureClearAll")}
+              </button>
+            </div>
+          </div>
+          <div className="space-y-2">
+            {agents.map((agent) => (
+              <AgentCard
+                key={agent.cn}
+                agent={agent}
+                selection={selections[agent.cn] ?? EMPTY_HOST_SELECTION}
+                included={includedCns.has(agent.cn)}
+                onIncludedChange={(next) => toggleIncluded(agent.cn, next)}
+                onChange={(next) => setSelection(agent.cn, next)}
+              />
+            ))}
+          </div>
         </div>
       )}
 

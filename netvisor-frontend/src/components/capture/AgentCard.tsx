@@ -1,4 +1,10 @@
-/** One capture agent host: capability sheet + dropdown-based filter selection. */
+/**
+ * One capture agent host: a slim list row — include checkbox + identity,
+ * the two filter dropdowns (always visible; disabled with a "select the
+ * host first" placeholder until the host is included) and the connection
+ * status at the far right. The expanded area below the row (selected
+ * picks, hints, summary) belongs to included hosts only.
+ */
 
 import { useEffect, useRef, useState } from "react";
 import type { CaptureAgentOut } from "@/types/capture.types";
@@ -11,7 +17,7 @@ import { Check, ChevronDown, Cpu, MonitorSmartphone, Trash2 } from "lucide-react
  * SEMANTICS: empty arrays = capture everything. `interfaces: []` resolves
  * to all approved interfaces and `ports: []` to no port filter
  * (capture_all) — the backend derives capture_all from the empty port
- * list; the FE no longer tracks a checkbox state.
+ * list. (The row's include checkbox is mission membership, not a filter.)
  */
 export interface HostSelection {
   interfaces: string[];
@@ -36,6 +42,12 @@ interface DropdownOption<T> {
 interface MultiSelectDropdownProps<T> {
   /** Trigger label shown while nothing is picked. */
   placeholder: string;
+  /** Optional muted prefix in the trigger (section name) so inline
+   *  triggers stay identifiable once a count replaces the placeholder. */
+  leading?: string;
+  /** Disabled trigger: visible but not openable (host not included in
+   *  the mission yet). */
+  disabled?: boolean;
   options: Array<DropdownOption<T>>;
   selected: T[];
   onToggle: (value: T) => void;
@@ -58,6 +70,8 @@ interface MultiSelectDropdownProps<T> {
  */
 function MultiSelectDropdown<T extends string | number>({
   placeholder,
+  leading,
+  disabled,
   options,
   selected,
   onToggle,
@@ -101,13 +115,24 @@ function MultiSelectDropdown<T extends string | number>({
         onClick={() => setOpen((v) => !v)}
         aria-haspopup="listbox"
         aria-expanded={open}
+        disabled={disabled}
         className={cn(
-          "flex w-full items-center justify-between gap-2 rounded-lg border border-zinc-700",
+          "flex w-full items-center gap-2 rounded-lg border border-zinc-700",
           "bg-zinc-800 px-3 py-2 text-sm text-zinc-200 outline-none focus:border-blue-500",
-          "cursor-pointer disabled:cursor-not-allowed",
+          "cursor-pointer disabled:cursor-not-allowed disabled:opacity-60",
         )}
       >
-        <span className={cn("min-w-0 truncate", selected.length === 0 && "text-zinc-500")}>
+        {leading && (
+          <span className="shrink-0 text-[10px] font-medium uppercase tracking-wide text-zinc-500">
+            {leading}
+          </span>
+        )}
+        <span
+          className={cn(
+            "min-w-0 flex-1 truncate text-left",
+            selected.length === 0 && "text-zinc-500",
+          )}
+        >
           {triggerLabel}
         </span>
         <ChevronDown
@@ -161,10 +186,11 @@ function MultiSelectDropdown<T extends string | number>({
 }
 
 /**
- * One row of the selected list — label + its own trashcan removing exactly
- * that element. Same color language as the former chips (blue family =
- * selected in this card, rose on hover for the remove action), but as a
- * full-width row instead of an inline chip.
+ * One element of the selected list — label + its own trashcan removing
+ * exactly that element. Same color language as the former chips (blue
+ * family = selected in this card, rose on hover for the remove action),
+ * rendered as a compact removable pill (flex-wrap keeps long labels from
+ * overflowing the row).
  */
 function SelectedRow({
   label,
@@ -176,7 +202,7 @@ function SelectedRow({
   removeLabel: string;
 }) {
   return (
-    <div className="flex items-center justify-between gap-2 rounded-md border border-blue-600/60 bg-blue-950/40 px-2 py-1">
+    <div className="flex max-w-full items-center justify-between gap-2 rounded-md border border-blue-600/60 bg-blue-950/40 px-2 py-1">
       <span className="min-w-0 truncate text-xs text-blue-300" title={label}>
         {label}
       </span>
@@ -196,6 +222,10 @@ function SelectedRow({
 interface AgentCardProps {
   agent: CaptureAgentOut;
   selection: HostSelection;
+  /** Whether this host is included in the next mission (row checkbox). */
+  included: boolean;
+  /** Called with the next include state when the row checkbox toggles. */
+  onIncludedChange: (included: boolean) => void;
   onChange: (next: HostSelection) => void;
 }
 
@@ -221,7 +251,13 @@ function AgentStatus({ status }: { status: string }) {
   );
 }
 
-export function AgentCard({ agent, selection, onChange }: AgentCardProps) {
+export function AgentCard({
+  agent,
+  selection,
+  included,
+  onIncludedChange,
+  onChange,
+}: AgentCardProps) {
   const { t } = useI18n();
   const capabilities = agent.capabilities;
   const interfaces = capabilities?.interfaces ?? [];
@@ -331,130 +367,188 @@ export function AgentCard({ agent, selection, onChange }: AgentCardProps) {
     };
   });
 
+  const online = agent.status === "online";
+  /**
+   * Checkbox lock rule: an online host toggles freely; a host that is
+   * offline / never-connected can only be UNchecked (a selection made
+   * while it was online must survive a liveness flip — see CapturePage),
+   * so the checkbox only locks while there is nothing to unlock.
+   */
+  const canToggle = online || included;
+
   return (
-    <div className="bg-zinc-900 border border-zinc-800 rounded-lg p-4 space-y-3">
-      <div className="flex items-start justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <MonitorSmartphone className="h-5 w-5 text-blue-500 shrink-0" />
-          <div className="min-w-0">
-            <p className="text-sm font-medium text-zinc-200 truncate">
-              {agent.display_hostname?.trim() || agent.cn}
-            </p>
-            <p className="text-xs text-zinc-500 truncate" title={agent.cn}>
-              {agent.cn}
-            </p>
-          </div>
+    <div className="bg-zinc-900 border border-zinc-800 rounded-lg">
+      {/* Main row — include checkbox, identity, the two filter dropdowns
+          (always visible; disabled with a "select the host first"
+          placeholder while the host is not included) and the connection
+          status at the far right. flex-wrap drops the dropdowns/status
+          onto their own line when the row gets too narrow. */}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2">
+        <span
+          className="flex shrink-0"
+          title={canToggle ? t("captureIncludeHost") : t("captureAgentOfflineHint")}
+        >
+          <input
+            type="checkbox"
+            className={cn(
+              "h-3.5 w-3.5 accent-blue-600",
+              canToggle ? "cursor-pointer" : "cursor-not-allowed",
+            )}
+            checked={included}
+            disabled={!canToggle}
+            onChange={(e) => onIncludedChange(e.target.checked)}
+            aria-label={t("captureIncludeHost")}
+          />
+        </span>
+        <MonitorSmartphone className="h-4 w-4 shrink-0 text-blue-500" />
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-sm font-medium text-zinc-200">
+            {agent.display_hostname?.trim() || agent.cn}
+          </p>
+          <p className="truncate text-[11px] text-zinc-500" title={agent.cn}>
+            {agent.cn}
+          </p>
         </div>
-        <AgentStatus status={agent.status} />
-      </div>
-
-      {/* Interfaces multi-select dropdown */}
-      <div className="space-y-1.5">
-        <p className="text-[11px] font-medium uppercase tracking-wide text-zinc-500">
-          {t("captureInterfacesTitle")}
-        </p>
-        {interfaces.length === 0 ? (
-          <p className="text-xs text-zinc-600">{t("captureNoInterfaces")}</p>
-        ) : (
-          <MultiSelectDropdown
-            placeholder={t("captureSelectInterfaces")}
-            options={interfaceOptions}
-            selected={selection.interfaces}
-            onToggle={toggleInterface}
-          />
-        )}
-      </div>
-
-      {/* Listening ports multi-select dropdown */}
-      <div className="space-y-1.5">
-        <p className="text-[11px] font-medium uppercase tracking-wide text-zinc-500">
-          {t("capturePortsTitle")}
-        </p>
-        {ports.length === 0 ? (
-          <p className="text-xs text-zinc-600">{t("captureNoPorts")}</p>
-        ) : (
-          <MultiSelectDropdown
-            placeholder={t("captureSelectPorts")}
-            options={portOptions}
-            selected={selection.ports}
-            onToggle={togglePort}
-          />
-        )}
-      </div>
-
-      {/* Selected-elements list — one removable row per pick (label + its
-          own trashcan), plus the per-host clear-all trashcan in the heading,
-          shown only when there is anything to clear. */}
-      {hasPicks && (
-        <div className="space-y-1.5">
-          <div className="flex items-center gap-1.5">
-            <p className="flex-1 text-[11px] font-medium uppercase tracking-wide text-zinc-500">
-              {t("captureSelectionTitle")}
-            </p>
-            <button
-              type="button"
-              onClick={clearHostSelection}
-              title={t("captureClearHostFilters")}
-              aria-label={t("captureClearHostFilters")}
-              className="text-zinc-600 hover:text-rose-400 transition-colors active:scale-90"
+        <div className="flex shrink-0 items-center gap-2">
+          {/* Interfaces dropdown — disabled until the host is included;
+              hosts with no reported interfaces keep the muted note. */}
+          {interfaces.length === 0 ? (
+            <p
+              className="w-52 truncate text-xs text-zinc-600"
+              title={t("captureNoInterfaces")}
             >
-              <Trash2 className="h-3.5 w-3.5" />
-            </button>
-          </div>
-          <div className="space-y-1">
-            {selection.interfaces.map((name) => (
-              <SelectedRow
-                key={`iface:${name}`}
-                label={name}
-                onRemove={() => removeInterface(name)}
-                removeLabel={t("captureRemoveElement").replace("{element}", name)}
+              {t("captureNoInterfaces")}
+            </p>
+          ) : (
+            <div className="w-52">
+              <MultiSelectDropdown
+                leading={t("captureInterfacesTitle")}
+                placeholder={
+                  included ? t("captureSelectInterfaces") : t("captureSelectHostFirst")
+                }
+                disabled={!included}
+                options={interfaceOptions}
+                selected={selection.interfaces}
+                onToggle={toggleInterface}
               />
-            ))}
-            {selection.ports.map((port) => {
-              // Same proto grouping label as the dropdown options.
-              const protos = [...portProtos.get(port) ?? []].join("+");
-              const label = `${protos}/${port}`;
-              return (
-                <SelectedRow
-                  key={`port:${port}`}
-                  label={label}
-                  onRemove={() => removePort(port)}
-                  removeLabel={t("captureRemoveElement").replace("{element}", label)}
-                />
-              );
-            })}
-          </div>
+            </div>
+          )}
+          {/* Listening ports dropdown — same include gating. */}
+          {ports.length === 0 ? (
+            <p
+              className="w-56 truncate text-xs text-zinc-600"
+              title={t("captureNoPorts")}
+            >
+              {t("captureNoPorts")}
+            </p>
+          ) : (
+            <div className="w-56">
+              <MultiSelectDropdown
+                leading={t("capturePortsTitle")}
+                placeholder={
+                  included ? t("captureSelectPorts") : t("captureSelectHostFirst")
+                }
+                disabled={!included}
+                options={portOptions}
+                selected={selection.ports}
+                onToggle={togglePort}
+              />
+            </div>
+          )}
         </div>
-      )}
-
-      {/* Inline hints. Empty selection = capture everything (the checkbox
-          is gone — this explicit hint replaces it). A manifest without
-          allow_unfiltered_capture refuses empty port lists, so leaving the
-          ports dropdown empty on such a host gets a heads-up. */}
-      {selection.interfaces.length === 0 && selection.ports.length === 0 && (
-        <p className="text-[11px] text-zinc-500">{t("captureEmptySelectionHint")}</p>
-      )}
-      {!unfilteredAllowed && selection.ports.length === 0 && (
-        <p className="text-[11px] text-amber-400">
-          {t("captureUnfilteredNotAllowedHint")}
-        </p>
-      )}
-
-      {/* Per-host outcome summary */}
-      <div className="flex items-center gap-1.5 text-[11px] text-zinc-500">
-        <Cpu className="h-3 w-3 shrink-0" />
-        <span>
-          {selection.interfaces.length === 0 && selection.ports.length === 0
-            ? t("captureSummaryAll")
-            : selection.interfaces.length === 0
-              ? t("captureSummaryPortsOnly")
-              : selection.ports.length === 0
-                ? t("captureSummaryInterfacesOnly")
-                : t("captureSummarySelected")
-                    .replace("{ports}", String(selection.ports.length))
-                    .replace("{ifaces}", String(selection.interfaces.length))}
+        <span className="shrink-0">
+          <AgentStatus status={agent.status} />
         </span>
       </div>
+
+      {/* Expanded area — only for included hosts: per-host skip note,
+          selected elements, hints and the outcome summary. Not-included
+          hosts stay a single slim row. */}
+      {included && (
+        <div className="space-y-2 border-t border-zinc-800 px-3 py-2">
+          {/* An included host whose liveness flipped offline stays checked
+              but is skipped until it reports online again. */}
+          {!online && (
+            <p className="text-[11px] text-amber-400">
+              {t("captureIncludedOfflineHint")}
+            </p>
+          )}
+
+          {/* Selected-elements list — one removable pill per pick (label +
+              its own trashcan), plus the per-host clear-all trashcan in
+              the heading, shown only when there is anything to clear. */}
+          {hasPicks && (
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-1.5">
+                <p className="flex-1 text-[11px] font-medium uppercase tracking-wide text-zinc-500">
+                  {t("captureSelectionTitle")}
+                </p>
+                <button
+                  type="button"
+                  onClick={clearHostSelection}
+                  title={t("captureClearHostFilters")}
+                  aria-label={t("captureClearHostFilters")}
+                  className="text-zinc-600 hover:text-rose-400 transition-colors active:scale-90"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {selection.interfaces.map((name) => (
+                  <SelectedRow
+                    key={`iface:${name}`}
+                    label={name}
+                    onRemove={() => removeInterface(name)}
+                    removeLabel={t("captureRemoveElement").replace("{element}", name)}
+                  />
+                ))}
+                {selection.ports.map((port) => {
+                  // Same proto grouping label as the dropdown options.
+                  const protos = [...portProtos.get(port) ?? []].join("+");
+                  const label = `${protos}/${port}`;
+                  return (
+                    <SelectedRow
+                      key={`port:${port}`}
+                      label={label}
+                      onRemove={() => removePort(port)}
+                      removeLabel={t("captureRemoveElement").replace("{element}", label)}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Inline hints. Empty selection = capture everything. A
+              manifest without allow_unfiltered_capture refuses empty port
+              lists, so leaving the ports dropdown empty on such a host
+              gets a heads-up. */}
+          {selection.interfaces.length === 0 && selection.ports.length === 0 && (
+            <p className="text-[11px] text-zinc-500">{t("captureEmptySelectionHint")}</p>
+          )}
+          {!unfilteredAllowed && selection.ports.length === 0 && (
+            <p className="text-[11px] text-amber-400">
+              {t("captureUnfilteredNotAllowedHint")}
+            </p>
+          )}
+
+          {/* Per-host outcome summary */}
+          <div className="flex items-center gap-1.5 text-[11px] text-zinc-500">
+            <Cpu className="h-3 w-3 shrink-0" />
+            <span>
+              {selection.interfaces.length === 0 && selection.ports.length === 0
+                ? t("captureSummaryAll")
+                : selection.interfaces.length === 0
+                  ? t("captureSummaryPortsOnly")
+                  : selection.ports.length === 0
+                    ? t("captureSummaryInterfacesOnly")
+                    : t("captureSummarySelected")
+                        .replace("{ports}", String(selection.ports.length))
+                        .replace("{ifaces}", String(selection.interfaces.length))}
+            </span>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

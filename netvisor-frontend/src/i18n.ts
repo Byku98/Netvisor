@@ -271,7 +271,7 @@ const dict = {
     captureOperator: "Operator",
     captureNewMission: "New mission",
     captureAgentsHint:
-      "Pick interfaces and listening ports from the dropdowns per host — nothing typed except the capture name.",
+      "Select the hosts to include, then pick interfaces and listening ports from the dropdowns per host — nothing typed except the capture name.",
     captureLoadingAgents: "Loading agents...",
     captureNoAgents: "No capture agents registered",
     captureNoAgentsHint:
@@ -282,6 +282,15 @@ const dict = {
     agentStatusOnline: "Online",
     agentStatusOffline: "Offline",
     agentStatusUnknown: "Never connected",
+    captureIncludeHost: "Include host",
+    captureSelectHostFirst: "Select the host first",
+    captureAgentOfflineHint: "The agent must be online to start a capture on it.",
+    captureIncludedOfflineHint:
+      "Offline — this host will be skipped until it is back online.",
+    captureSelectAll: "Select all",
+    captureSelectAllTitle: "Selects every currently online agent.",
+    captureClearAll: "Clear all",
+    captureSelectedCount: "{n}/{m} hosts selected",
     captureInterfacesTitle: "Interfaces",
     capturePortsTitle: "Listening ports",
     captureNoInterfaces: "No interfaces reported",
@@ -319,7 +328,7 @@ const dict = {
     captureStarting: "Starting...",
     captureBusyHint: "Finish the current capture before starting a new one",
     captureSelectAgent:
-      "Add a capture name (and optional host IPs) to start the mission.",
+      "Select at least one online host and add a capture name to start the mission.",
     captureErrorCreate: "Could not start the mission",
     capturePleaseSignIn: "Sign in to start and manage capture missions.",
     captureMissionsTitle: "Your missions",
@@ -629,7 +638,7 @@ const dict = {
     captureOperator: "Operator",
     captureNewMission: "Nowa misja",
     captureAgentsHint:
-      "Wybieraj interfejsy i porty nasłuchujące z list rozwijanych na każdym hoście — nic nie wpisujesz poza nazwą przechwytywania.",
+      "Wybierz hosty do uwzględnienia, a następnie wskazuj interfejsy i porty nasłuchujące na każdym hoście — nic nie wpisujesz poza nazwą przechwytywania.",
     captureLoadingAgents: "Wczytywanie agentów...",
     captureNoAgents: "Brak zarejestrowanych agentów przechwytywania",
     captureNoAgentsHint:
@@ -640,6 +649,15 @@ const dict = {
     agentStatusOnline: "Online",
     agentStatusOffline: "Offline",
     agentStatusUnknown: "Nigdy nie połączono",
+    captureIncludeHost: "Uwzględnij hosta",
+    captureSelectHostFirst: "Najpierw wybierz hosta",
+    captureAgentOfflineHint: "Agent musi być online, aby rozpocząć na nim przechwytywanie.",
+    captureIncludedOfflineHint:
+      "Offline — ten host zostanie pominięty, dopóki nie będzie znowu online.",
+    captureSelectAll: "Zaznacz wszystkie",
+    captureSelectAllTitle: "Zaznacza wszystkich agentów, którzy są teraz online.",
+    captureClearAll: "Odznacz wszystkie",
+    captureSelectedCount: "Wybrano hostów: {n}/{m}",
     captureInterfacesTitle: "Interfejsy",
     capturePortsTitle: "Porty nasłuchujące",
     captureNoInterfaces: "Brak zgłoszonych interfejsów",
@@ -678,7 +696,7 @@ const dict = {
     captureStarting: "Rozpoczynanie...",
     captureBusyHint: "Zakończ bieżące przechwytywanie, aby rozpocząć nowe",
     captureSelectAgent:
-      "Podaj nazwę przechwytywania (i opcjonalne adresy IP hostów), aby ją rozpocząć.",
+      "Wybierz co najmniej jednego hosta online i podaj nazwę przechwytywania, aby rozpocząć misję.",
     captureErrorCreate: "Nie udało się rozpocząć misji",
     capturePleaseSignIn:
       "Zaloguj się, aby rozpoczynać misje przechwytywania i zarządzać nimi.",
