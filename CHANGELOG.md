@@ -2,6 +2,82 @@
 
 All notable changes to NetVisor. Format: keep-a-changelog; semver tags.
 
+## v1.15.0 — 2026-12-13 (unreleased)
+
+> **DATABASE MIGRATIONS**: none beyond v1.14.0.
+
+> Multi-host live-capture reliability release — fixes the failure modes
+> found by the 11-agent corporate PoC (2026-12-10). GitHub parent issue
+> #8; every fix landed through the two-axis review gate.
+
+### Fixed
+
+- **Multi-host mission offer race (#9)**: `_pending_offers()` required the
+  mission aggregate to still be `pending`; the first agent to accept
+  flipped it to `running`, stranding every other host's task forever
+  (field evidence: an 11-task mission dispatched exactly 1). Pending
+  tasks are now offered while the mission is `running` as well; terminal
+  aggregates stay excluded.
+- **Mission settlement race (#19)**: the four dialer frame handlers ran
+  concurrently and settled the mission aggregate from non-repeatable
+  reads — two simultaneous stop confirmations could leave the mission
+  non-terminal with every task terminal (never finalized). Handlers are
+  now serialized under a mission-state lock, and the unsent-offer revert
+  is race-safe against accepts (audit-row delivery check + re-settle).
+- **Orphan sweep blind spot (#20)**: a mission whose aggregate was
+  non-terminal while all tasks read terminal was invisible to the sweep
+  and the finalize-retry scan. The sweep now heals such missions
+  (settle + finalize via the shared retry path, WARNING + live-feed
+  publish); fresh `pending` missions are explicitly untouched.
+- **Stop no-op (#21)**: `stop_mission` returned 200 and changed nothing
+  when the mission was active but every task was already terminal. Stop
+  now force-settles the stranded aggregate and runs the shared finalize
+  tail (the response carries the post-finalize `session_id`); a second
+  stop returns the honest 409.
+- **Busy-refusal offline flip (#22)**: a mission dial refused with the
+  agent's `code=busy` error frame no longer flips the agent `offline` —
+  liveness is proven by the answer; the retry backoff is unchanged.
+- **Probe/mission connection conflict (#23)**: the 30 s liveness probe no
+  longer probes agents a mission dial must reach (dispatchable pending
+  offers, in addition to the pre-existing live-connection exclusion);
+  the sweep itself re-kicks the dispatch for connectionless agents with
+  stranded pending offers — post-restart recovery for offers whose
+  creation-time notify is long gone.
+- **Unknown-agent deadlock (#15)**: agents in status `unknown` (CSR
+  issued, never connected) could never become `online` without manual DB
+  surgery. They now join the probe sweep; a failed probe keeps them
+  `unknown` (not-yet-installed is never mislabeled as down), a valid
+  hello flips them `online` within one sweep.
+
+### Added
+
+- **Manifest approval API (#14)**: `PUT /api/capture/agents/{cn}/manifest`
+  (authenticated; any logged-in user — deliberate PoC semantics).
+  `approved_manifest` is what mission validation checks, but nothing
+  wrote it — every fresh agent needed a manual DB edit. Ports are
+  validated as JSON ints (1–65535, sorted/deduped) matching the exact
+  comparison semantics of mission validation; `allow_unfiltered_capture`
+  is never grantable via the API; a `manifest_approved` audit row records
+  the approver.
+- **Container logging (#12)**: the console handler is unconditional —
+  `kubectl logs` now carries all application log lines (the old
+  `isatty()` gate silenced containers). `NETVISOR_LOG_STDOUT=false` is
+  the documented escape hatch for shared hosting (Passenger pipes stdout
+  into the web-server error log; required there since this release —
+  see the shared-hosting deploy guide). A `netvisor-logs` PVC (1Gi)
+  mounted at `/app/logs` preserves log evidence across restarts.
+
+### Changed
+
+- **Ansible agent role deployability (#13, #24–#27)**: the systemd unit
+  ships inside the role (`files/` — with an end-of-line-comment fix that
+  would have made the unit fail to activate); the CSR is read back from
+  the managed host (`slurp` + become — the old `lookup('file', ...)`
+  ran on the Ansible controller and could never see it); the invalid
+  `openssl_csr config:` parameter is dropped and `subject_alt_name`
+  added to the module path; the README documents that the capture CA is
+  created lazily on first use (not at boot) and where its material lands.
+
 ## v1.14.7 — 2026-12-08 (dev, unreleased)
 
 > **DATABASE MIGRATIONS**: none beyond v1.14.0.
