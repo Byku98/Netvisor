@@ -10,7 +10,11 @@ or a dispatchable pending offer (issue #23: the mission dial must
 reach those — a probe connection would occupy the agent's single NV
 connection slot). For a pending-offer agent without a live connection
 the sweep itself re-kicks the mission dispatch — the recovery path for
-offers stranded by a backend restart.
+offers stranded by a backend restart. Agents still in status "unknown"
+(never connected) are probed too (issue #15): a valid hello flips them
+online — the automatic unknown->online transition — while a failed
+probe leaves the not-yet-installed status untouched (the offline write
+carries a status guard).
 
 Reuses the TLS loopback harness from the dialer suite (FakeAgent). The
 probe is disabled suite-wide via env in conftest.py (mirroring the
@@ -181,19 +185,47 @@ class TestProbeOfflineGuard:
         assert stale_row.status == "offline"
         assert stale_row.last_seen_at is not None  # kept, not clobbered
 
-        # NULL last_seen (never seen at all): the guard's NULL branch
-        # applies the offline mark.
+        # NULL last_seen but NOT status "unknown" (the agent was marked
+        # offline without ever having been seen — issue #15's status
+        # guard does not apply to it): the last_seen guard's NULL branch
+        # applies the offline mark. A status-"unknown" row (what plain
+        # upsert_agent creates) is skipped by the status guard instead —
+        # pinned by test_offline_write_skipped_for_unknown_status_agent.
         null_cn = _unique_cn()
         with SessionLocal() as session:
             agent_registry.upsert_agent(
                 session, null_cn, listen_addr="127.0.0.1", listen_port=443
             )
+            agent_registry.mark_offline(session, null_cn)
             session.commit()
         assert _agent_row(null_cn).last_seen_at is None
         assert dialer_module._probe_mark_offline(
             null_cn, datetime.now(UTC)
         ) is True
         assert _agent_row(null_cn).status == "offline"
+
+    def test_offline_write_skipped_for_unknown_status_agent(self, db):
+        """Issue #15: the guard is also STATUS-based — a failed probe
+        must not flip a not-yet-installed agent (status "unknown", never
+        connected) to "offline". The NULL-last_seen branch of the
+        last_seen guard would otherwise match an unknown agent (it has
+        never been seen), so this pins that the status condition wins:
+        no write, the row keeps "unknown" and last_seen stays unset."""
+        cn = _unique_cn()
+        with SessionLocal() as session:
+            agent_registry.upsert_agent(
+                session, cn, listen_addr="127.0.0.1", listen_port=443
+            )
+            session.commit()
+        assert _agent_row(cn).status == "unknown"
+        assert _agent_row(cn).last_seen_at is None
+
+        wrote = dialer_module._probe_mark_offline(cn, datetime.now(UTC))
+
+        assert wrote is False  # offline write skipped (status guard)
+        row = _agent_row(cn)
+        assert row.status == "unknown"  # not-yet-installed distinction kept
+        assert row.last_seen_at is None  # untouched
 
     def test_offline_write_missing_row_is_noop(self, db):
         """A deleted agent row: no-op, False, never raises (mirrors
@@ -469,54 +501,90 @@ class TestProbeBoundaries:
             assert len(agent.connection_starts) == 1
             assert dialer._has_live_connection(cn)
 
-    def test_unknown_agent_is_never_probed(self, dialer_env, db, monkeypatch):
-        """An agent in status "unknown" (CSR issued, agent NOT yet
-        installed) is never probed: a failed probe would misrepresent
-        "not yet deployed" as "down". Both agents share the same sweep —
-        the online one IS probed, proving the sweep ran and skipped the
-        unknown one deliberately. The unknown agent's endpoint is a
-        REACHABLE FakeAgent listener, so a probe would be observable."""
+    def test_unknown_agent_with_listen_endpoint_is_probed_and_goes_online(
+        self, dialer_env, db, monkeypatch
+    ):
+        """Issue #15: an agent in status "unknown" (CSR issued, agent
+        never connected) IS probed once it has a listen endpoint. Its
+        endpoint is a REACHABLE FakeAgent listener, so the probe's
+        hello-only connection flips it ONLINE — the automatic
+        unknown->online transition an installed agent needs (the UI
+        blocks dispatch to non-online agents, so a mission-dial hello
+        could never happen for it). The probe still dispatches nothing:
+        a hello-only connection that immediately closes."""
+        monkeypatch.setattr(settings, "capture_agent_probe_interval_sec", 1)
+        cn = _unique_cn("agent-unknown")
+        with FakeAgent(cn) as agent:
+            with SessionLocal() as session:
+                # upsert creates rows with status "unknown" (never
+                # connected).
+                agent_registry.upsert_agent(
+                    session,
+                    cn,
+                    listen_addr="127.0.0.1",
+                    listen_port=agent.port,
+                )
+                session.commit()
+            assert _agent_row(cn).status == "unknown"
+            dialer_module._get_dialer()
+            wait_until(
+                lambda: _agent_row(cn).status == "online",
+                timeout=15,
+                message="the probe never flipped the unknown agent online",
+            )
+            # The probe hello also refreshed the capability sheet and
+            # last_seen (same bookkeeping as a mission dial's hello).
+            sheet = _agent_row(cn).capabilities
+            assert sheet["agent_id"] == cn
+            assert sheet["interfaces"][0]["name"] == "eth0"
+            assert _agent_row(cn).last_seen_at is not None
+            # The probe sent NOTHING (no offer, no ping).
+            assert agent.received == []
+
+    def test_failed_probe_leaves_unknown_agent_unknown(
+        self, dialer_env, monkeypatch
+    ):
+        """The not-yet-installed distinction survives a FAILED probe
+        (issue #15): an unknown agent whose endpoint refuses connections
+        is now in the probe candidate set, the probe fails, and the
+        agent keeps status "unknown" with last_seen untouched — "not
+        deployed yet" must never read as "down". A previously-connected
+        control agent (same sweep, same failure path) flips offline,
+        proving the sweep ran and the failure path executed."""
         monkeypatch.setattr(settings, "capture_agent_probe_interval_sec", 1)
         unknown_cn = _unique_cn("agent-unknown")
         online_cn = _unique_cn("agent-online")
-        with FakeAgent(unknown_cn) as unknown_agent, FakeAgent(online_cn) as online_agent:
-            with SessionLocal() as session:
-                # upsert creates rows with status "unknown" (never
-                # connected); only the second agent ever connected.
-                agent_registry.upsert_agent(
-                    session,
-                    unknown_cn,
-                    listen_addr="127.0.0.1",
-                    listen_port=unknown_agent.port,
-                )
-                agent_registry.upsert_agent(
-                    session,
-                    online_cn,
-                    listen_addr="127.0.0.1",
-                    listen_port=online_agent.port,
-                )
-                agent_registry.mark_online(session, online_cn)
-                session.commit()
-            assert _agent_row(unknown_cn).status == "unknown"
-            dialer_module._get_dialer()
-            # The online agent IS probed (the sweep's probe connection).
-            wait_until(
-                lambda: len(online_agent.connection_starts) >= 1,
-                timeout=15,
-                message="the online agent was never probed (sweep did not run?)",
+        with SessionLocal() as session:
+            agent_registry.upsert_agent(
+                session,
+                unknown_cn,
+                listen_addr="127.0.0.1",
+                listen_port=_closed_port(),
             )
-            # Another sweep would hit the unknown agent if it were not
-            # excluded from the candidate set.
-            time.sleep(1.5)
-            # Untouched: status stays "unknown" (no mark_online /
-            # mark_offline ever ran for it), last_seen is still unset,
-            # and its REACHABLE endpoint never saw a probe connection.
-            assert _agent_row(unknown_cn).status == "unknown"
-            assert _agent_row(unknown_cn).last_seen_at is None
-            assert unknown_agent.received == []
-            assert unknown_agent.connection_starts == []
-            # The online agent stayed online through the probe.
-            assert _agent_row(online_cn).status == "online"
+            agent_registry.upsert_agent(
+                session,
+                online_cn,
+                listen_addr="127.0.0.1",
+                listen_port=_closed_port(),
+            )
+            agent_registry.mark_online(session, online_cn)
+            session.commit()
+        assert _agent_row(unknown_cn).status == "unknown"
+        dialer_module._get_dialer()
+        # The control agent (connected before) flips offline on the
+        # first failed probe — the sweep ran over both agents.
+        wait_until(
+            lambda: _agent_row(online_cn).status == "offline",
+            timeout=15,
+            message="the control agent was never probed (sweep did not run?)",
+        )
+        # The never-connected agent keeps "unknown": the failed probe's
+        # offline write is guarded by the status (issue #15).
+        assert _agent_row(unknown_cn).status == "unknown"
+        assert _agent_row(unknown_cn).last_seen_at is None
+        time.sleep(1.5)  # another sweep passes over the failing endpoint
+        assert _agent_row(unknown_cn).status == "unknown"
+        assert _agent_row(unknown_cn).last_seen_at is None
 
     def test_probe_disabled_when_interval_nonpositive(
         self, dialer_env, monkeypatch
