@@ -74,6 +74,13 @@ belong to their session alone. Topology JSON stays per-session
 - `GET  /api/sessions/{id}/packets/endpoints?...` — endpoint IPs for graph pruning
 - `GET  /api/sessions/{id}/packets/{index}/payload` | `/detail`
 - `GET  /api/sessions/{id}/tshark-status` — {available, mode: tshark|scapy}
+- `GET  /api/sessions/{id}/export` — download the session's PCAP file;
+  auth: cookie JWT, logged-in owner only. 404 unknown session, foreign
+  session, or anonymous cookie-only session (no existence leak —
+  decision #21); 404 PCAP file missing on disk. Response: pcap bytes
+  with `Content-Type: application/vnd.tcpdump.pcap` and
+  `Content-Disposition: attachment` named after the session filename
+  (blob extension appended when the stored filename lacks one).
 - `POST /api/auth/register|login|google|logout`, `GET /api/auth/me`
 - `GET  /api/users/me/sessions` — auth-required session list
 

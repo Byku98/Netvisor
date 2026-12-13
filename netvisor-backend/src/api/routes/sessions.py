@@ -3,9 +3,10 @@
 from pathlib import Path
 
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Query
+from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session as DbSession
 
-from src.auth.dependencies import get_current_user
+from src.auth.dependencies import get_current_user, require_auth
 from src.db.engine import get_db
 from src.db.models import AiChat, AiChatMessage, User
 from src.db.models import Session as SessionModel
@@ -191,6 +192,52 @@ def delete_session(session_id: str, db: DbSession = Depends(get_db)):
         Path(topo_path).unlink(missing_ok=True)
 
     return {"detail": "Session deleted", "sessionId": session_id}
+
+
+@router.get("/sessions/{session_id}/export")
+def export_session(
+    session_id: str,
+    db: DbSession = Depends(get_db),
+    current_user: User = Depends(require_auth),
+):
+    """Download a session's PCAP file (logged-in owner only).
+
+    Status codes:
+    - 200: the PCAP blob as an attachment named after the session.
+    - 401: not logged in.
+    - 404: session doesn't exist, belongs to another user, or is an
+      anonymous cookie-only session (no logged-in owner can exist) —
+      one indistinguishable 404, no existence leak across owners
+      (decision #21). A separate 404 (distinct detail) covers a PCAP
+      file gone from disk.
+    """
+    session = db.query(SessionModel).filter(SessionModel.id == session_id).first()
+
+    # Owner-scoped 404 (same pattern as rename_session): a session owned
+    # by someone else — or one with no logged-in owner at all — is
+    # indistinguishable from a missing one. `user_id != current_user.id`
+    # also covers the anonymous (user_id IS NULL) case.
+    if session is None or session.user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    pcap_path = Path(session.pcap_path)
+    if not session.pcap_path or not pcap_path.exists():
+        raise HTTPException(status_code=404, detail="PCAP file not found on disk")
+
+    # Browsers save the file under the session's display name; the blob's
+    # extension (from pcap_path) is appended when the stored name lacks it.
+    # Path separators are replaced so a renamed session like "a/b" cannot
+    # produce a multi-segment (subdirectory) filename header.
+    blob_ext = pcap_path.suffix
+    download_name = session.filename.replace("/", "_").replace("\\", "_")
+    if blob_ext and not download_name.lower().endswith(blob_ext.lower()):
+        download_name = f"{download_name}{blob_ext}"
+
+    return FileResponse(
+        pcap_path,
+        media_type="application/vnd.tcpdump.pcap",
+        filename=download_name,
+    )
 
 
 @router.get("/sessions/{session_id}/packets", response_model=FilteredPacketsResponse)

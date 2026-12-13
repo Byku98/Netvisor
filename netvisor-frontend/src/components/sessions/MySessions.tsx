@@ -5,7 +5,9 @@ import { AppHeader } from "@/components/auth/AppHeader";
 import { SessionRenameInput } from "@/components/sessions/SessionRenameInput";
 import { useAuthStore } from "@/stores/auth.store";
 import { useI18n } from "@/i18n";
-import { FolderOpen, FileText, Pencil, Trash2, Upload } from "lucide-react";
+import { Download, FolderOpen, FileText, Pencil, Trash2, Upload } from "lucide-react";
+
+const API_BASE = import.meta.env.VITE_API_URL ?? "/api";
 
 interface SessionItem {
   id: string;
@@ -200,6 +202,18 @@ export function MySessions({ onHome, onLoadSession, onNewSession, onAISettings, 
                       >
                         {t("load")}
                       </button>
+                      {/* Plain anchor, not fetch/blob: auth is an httpOnly
+                          cookie sent automatically on navigation, and the
+                          backend's Content-Disposition triggers the save. */}
+                      <a
+                        href={`${API_BASE}/sessions/${s.id}/export`}
+                        download
+                        title={t("exportSession")}
+                        aria-label={t("exportSession")}
+                        className="p-1.5 text-zinc-500 hover:text-blue-300 transition-colors opacity-0 group-hover:opacity-100"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                      </a>
                       <button
                         onClick={() => handleDelete(s.id)}
                         disabled={deleting === s.id}
