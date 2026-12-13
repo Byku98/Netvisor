@@ -77,6 +77,7 @@ signature material.
 
 import asyncio
 import contextlib
+import functools
 import json
 import ssl
 import threading
@@ -93,6 +94,7 @@ from src.config import settings
 from src.db.engine import SessionLocal
 from src.db.models import (
     CaptureAgent,
+    CaptureAudit,
     CaptureChunk,
     CaptureMission,
     CaptureMissionTask,
@@ -143,6 +145,42 @@ _AGENT_TASK_STATES = (
     mission_service.STARTING_TASK_STATE,
     mission_service.RUNNING_TASK_STATE,
 ) + mission_service.TERMINAL_TASK_STATES
+
+
+# ── Mission state serialization (issue #19) ────────────────────────────
+
+# Every agent-frame handler runs on its own asyncio.to_thread worker with
+# its own short-lived DB session and computes the mission AGGREGATE
+# (settle_mission) from a read of ALL sibling tasks BEFORE it commits its
+# own write. SQLite gives no repeatable reads across sessions, so two
+# handlers running concurrently — e.g. two agents' stop confirmations
+# arriving together on two connections — can each read the sibling task as
+# still non-terminal: both settle the mission as "running" and NEITHER
+# reaches _finalize_if_terminal, leaving the mission non-terminal forever
+# with every task terminal (field evidence: mission b34c6b35..., both
+# tasks "stopped", mission stuck "running", repeated stop requests
+# accepted as no-ops). _MISSION_STATE_LOCK serializes the read-modify-
+# write-settle cycle of the four frame handlers + the unsent-offer
+# revert (the mutators that compute the aggregate), so every aggregate
+# is computed from state no other AGGREGATE-COMPUTING handler is
+# changing concurrently. The dispatch-side pending→starting flip
+# (_pending_offers) mutates task state but never settles, so it stays
+# outside the lock; a settle reading around it is transiently stale and
+# self-heals on the next handler's settle.
+# Reentrant so a decorated helper entering another decorated helper cannot
+# self-deadlock.
+_MISSION_STATE_LOCK = threading.RLock()
+
+
+def _serialized(fn):
+    """Run a mission-state handler under _MISSION_STATE_LOCK (see the
+    lock comment above for WHY)."""
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with _MISSION_STATE_LOCK:
+            return fn(*args, **kwargs)
+
+    return wrapper
 
 
 @contextlib.contextmanager
@@ -422,12 +460,14 @@ def _pending_offers(cn: str) -> list[tuple[str, dict]]:
         # have not been offered yet. Accepted/dispatched tasks leave
         # "pending" immediately (the dispatch flip below, the accept flip
         # in _handle_mission_accept), so an accepted task is not
-        # re-offered through the normal flow. KNOWN narrow race (tracked
-        # on #19): _revert_unsent_offers can flip an accepted task back
-        # to "pending" after a partially-delivered send — a duplicate
-        # offer is possible there and strictly better than the old
-        # behavior (stranding the task forever). Terminal mission
-        # aggregates stay excluded.
+        # re-offered through the normal flow. The one revert race is
+        # closed on #19: _revert_unsent_offers runs under the mission
+        # state lock and re-checks every task, so it never flips a task
+        # whose offer the agent already accepted (no stale re-offer of an
+        # accepted mission; dispatch itself runs under the dispatch lock,
+        # not this one — the residual dispatch-vs-revert window is
+        # recoverable via the accept's pending→starting path).
+        # Terminal mission aggregates stay excluded.
         rows = (
             db.query(CaptureMissionTask, CaptureMission, User)
             .join(CaptureMission, CaptureMissionTask.mission_id == CaptureMission.id)
@@ -470,14 +510,65 @@ def _pending_offers(cn: str) -> list[tuple[str, dict]]:
         return dispatch
 
 
+def _offer_reached_agent(db, cn: str, mission_id: str) -> bool:
+    """True when an accept for (cn, mission_id) was already processed
+    AFTER the latest dispatch of the same pair (issue #19).
+
+    The dispatch writes a "mission_offered" audit row per task in the
+    same commit that flips the task to "starting"; the accept handler
+    writes a "mission_accepted" row for EVERY accept frame it processes
+    (the idempotent starting->starting confirmation included). So an
+    accept row newer than the latest offered row proves the offer of the
+    current dispatch attempt reached the agent even though its send
+    raised (partial delivery) — reverting such a task would clobber an
+    accepted mission and the next reconnect would re-offer it (an agent
+    refusal there fails the task mid-capture). Both writers run under
+    _MISSION_STATE_LOCK, so the answer cannot change between the check
+    and the revert."""
+    last_offered = (
+        db.query(CaptureAudit.id)
+        .filter(
+            CaptureAudit.action == "mission_offered",
+            CaptureAudit.mission_id == mission_id,
+            CaptureAudit.agent_cn == cn,
+        )
+        .order_by(CaptureAudit.id.desc())
+        .first()
+    )
+    if last_offered is None:
+        return False
+    accepted = (
+        db.query(CaptureAudit.id)
+        .filter(
+            CaptureAudit.action == "mission_accepted",
+            CaptureAudit.mission_id == mission_id,
+            CaptureAudit.agent_cn == cn,
+            CaptureAudit.id > last_offered[0],
+        )
+        .first()
+    )
+    return accepted is not None
+
+
+@_serialized
 def _revert_unsent_offers(cn: str, mission_ids: list[str]) -> None:
     """Send-failure path of the dispatch: tasks flipped to "starting" by
     _pending_offers whose offer frame never made it onto the wire go back
     to "pending", so the reconnect loop re-offers them (an NV-side send
     error must never strand a task in "starting" — nothing else ever
     retries a "starting" task and the mission aggregate would stay active
-    forever). Only rows still in "starting" are touched: an agent frame
-    that raced the revert wins (idempotent)."""
+    forever).
+
+    Runs under _MISSION_STATE_LOCK and re-checks every candidate against
+    the audit trail (issue #19): a task whose offer was already ANSWERED
+    — an accept processed after this attempt's mission_offered row —
+    stays "starting" (the agent genuinely took it; reverting it would
+    re-offer an accepted mission). Tasks without such an accept are
+    reverted to "pending". After any revert the affected missions are
+    RE-SETTLED in the same transaction so the aggregate reflects the
+    revert (e.g. a mission whose only active task just went back to
+    "pending" drops out of "running" instead of staying stale), and a
+    state change is published to the live feed."""
     if not mission_ids:
         return
     with _db_session() as db:
@@ -490,18 +581,43 @@ def _revert_unsent_offers(cn: str, mission_ids: list[str]) -> None:
             )
             .all()
         )
-        reverted = [task.mission_id for task in rows]
+        reverted: list[str] = []
+        skipped: list[str] = []
+        settled: dict[str, tuple[str, str]] = {}  # mission_id -> (before, after)
         for task in rows:
+            if _offer_reached_agent(db, cn, task.mission_id):
+                # The agent's accept was processed while the failed send
+                # was still in flight: the task is genuinely taken.
+                skipped.append(task.mission_id)
+                continue
             task.state = mission_service.PENDING_TASK_STATE
-        if rows:
-            db.commit()
-    if reverted:
-        log.warning(
-            "reverted %d unsent offer(s) to pending for agent %s: %s",
-            len(reverted),
-            cn,
-            ", ".join(reverted),
-        )
+            reverted.append(task.mission_id)
+            mission = task.mission
+            before = mission.state
+            mission_service.settle_mission(mission)
+            settled[task.mission_id] = (before, mission.state)
+        if skipped:
+            log.info(
+                "offer revert skipped: agent %s already accepted mission(s) %s",
+                cn,
+                ", ".join(skipped),
+            )
+        if not reverted:
+            return
+        db.commit()
+    published = [
+        (mission_id, state)
+        for mission_id, (before, state) in settled.items()
+        if state != before
+    ]
+    log.warning(
+        "reverted %d unsent offer(s) to pending for agent %s: %s",
+        len(reverted),
+        cn,
+        ", ".join(reverted),
+    )
+    for mission_id, state in published:
+        mission_live.publish_status(mission_id, state)
 
 
 def _pending_stops(cn: str) -> list[str]:
@@ -632,6 +748,7 @@ def _finalize_if_terminal(mission: CaptureMission, *, retry: bool = False) -> st
     return capture_lifecycle.finalize_terminal_mission(mission.id, retry=retry)
 
 
+@_serialized
 def _handle_mission_accept(cn: str, mission_id) -> None:
     """mission_accept: the agent TOOK the mission — the task moves to
     "starting" (mission.started_at stamped once, aggregate recomputed, an
@@ -680,6 +797,7 @@ def _handle_mission_accept(cn: str, mission_id) -> None:
         log.info("mission %s accepted by agent %s", mission.id, cn)
 
 
+@_serialized
 def _handle_mission_refuse(cn: str, mission_id, code, detail) -> None:
     """mission_refuse: task -> "failed" with the agent's refusal code."""
     with _db_session() as db:
@@ -730,6 +848,7 @@ def _handle_mission_refuse(cn: str, mission_id, code, detail) -> None:
         )
 
 
+@_serialized
 def _handle_mission_status(cn: str, mission_id, message: dict) -> None:
     """mission_status: map the agent state onto the task ONLY when it
     differs (idempotent — no audit spam for repeated progress reports).
@@ -847,6 +966,7 @@ def _handle_mission_status(cn: str, mission_id, message: dict) -> None:
         )
 
 
+@_serialized
 def _handle_mission_complete(cn: str, mission_id, message: dict) -> None:
     """mission_complete: the FINAL message of a finished mission —
     terminal transition per the state machine, closing counters persisted

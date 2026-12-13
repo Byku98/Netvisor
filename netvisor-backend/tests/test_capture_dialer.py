@@ -50,6 +50,7 @@ from src.services import (
     chunk_ingest,
     frame_codec,
     mission_live,
+    mission_service,
 )
 from src.services import dialer as dialer_module
 from src.services.capture_ca import CaptureCAError
@@ -1501,6 +1502,279 @@ class TestPendingOffers:
         dialer_module._handle_mission_accept(cn, mission.id)
         assert self._mission_state(mission.id) == "running"
         assert dialer_module._pending_offers(cn) == []
+
+
+# ── Mission state serialization (issue #19) ────────────────────────────
+
+
+class TestMissionStateSerialization:
+    """The dialer's mission frame handlers settle the mission AGGREGATE
+    (settle_mission) from a read of ALL sibling tasks before committing
+    their own write — each on its own asyncio.to_thread worker with its
+    own DB session. Concurrent handlers could therefore settle on
+    non-repeatable reads (issue #19): two stop confirmations arriving
+    together each saw the sibling task as still non-terminal, so NEITHER
+    ran _finalize_if_terminal and the mission stayed "running" with every
+    task terminal. The four frame handlers and the unsent-offer revert
+    are serialized by _MISSION_STATE_LOCK; these tests pin the observable
+    invariants."""
+
+    def _make_mission(self, db, owner, states_by_cn):
+        """One mission with one task per agent CN in the given states
+        (rows inserted directly — the handlers under test do not involve
+        the create-route validation), plus the registry rows the task's
+        FK needs."""
+        mission = CaptureMission(
+            owner_user_id=owner.id,
+            reason="investigate settlement race",
+            state="pending",
+            requested_duration_sec=300,
+        )
+        db.add(mission)
+        db.flush()
+        for cn, state in states_by_cn.items():
+            agent_registry.upsert_agent(
+                db, cn, listen_addr="10.0.0.5", listen_port=9443
+            )
+            db.add(
+                CaptureMissionTask(
+                    mission_id=mission.id,
+                    agent_cn=cn,
+                    filter_json={
+                        "proto": "tcp",
+                        "ports": [443],
+                        "capture_all": False,
+                    },
+                    state=state,
+                )
+            )
+        db.commit()
+        return mission
+
+    def _task_state(self, cn: str, mission_id: str) -> str:
+        row = _db_read(
+            lambda session: session.query(CaptureMissionTask)
+            .filter_by(agent_cn=cn, mission_id=mission_id)
+            .first()
+        )
+        assert row is not None, f"no task row for {cn}/{mission_id}"
+        return row.state
+
+    def _mission_state(self, mission_id: str) -> str:
+        row = _db_read(
+            lambda session: session.query(CaptureMission)
+            .filter_by(id=mission_id)
+            .first()
+        )
+        assert row is not None, f"no mission row for {mission_id}"
+        return row.state
+
+    def _mission_row(self, mission_id: str) -> CaptureMission:
+        row = _db_read(
+            lambda session: session.query(CaptureMission)
+            .filter_by(id=mission_id)
+            .first()
+        )
+        assert row is not None, f"no mission row for {mission_id}"
+        return row
+
+    def test_concurrent_stop_confirmations_finalize_once(
+        self, dialer_env, db, user, monkeypatch
+    ):
+        """Two agents' stop confirmations arriving TOGETHER (two
+        connections -> two to_thread workers -> two DB sessions) must
+        settle the aggregate so the mission finalizes EXACTLY once and
+        both tasks end "stopped" (issue #19): the second handler runs
+        after the first one's commit and takes the aggregate terminal.
+        Without the lock both handlers read the sibling task as still
+        non-terminal, both settle the mission as "running" and neither
+        finalizes (field evidence: mission b34c6b35...)."""
+        owner, _ = user
+        cn1, cn2 = _unique_cn(), _unique_cn()
+        mission = self._make_mission(db, owner, {cn1: "stopping", cn2: "stopping"})
+
+        # Force the pre-lock race shape: BOTH handlers meet inside
+        # settle_mission, so both compute the aggregate from the DB
+        # before either task flip is committed — the exact
+        # non-repeatable-read interleaving the lock must forbid. The
+        # 0.5 s bound keeps this a no-op under the lock (the sibling
+        # handler cannot enter settle until the first one released it,
+        # so the wait times out and each handler proceeds alone).
+        real_settle = mission_service.settle_mission
+        rendezvous = threading.Barrier(2)
+
+        def racing_settle(target):
+            try:
+                rendezvous.wait(timeout=0.5)
+            except threading.BrokenBarrierError:
+                pass
+            return real_settle(target)
+
+        monkeypatch.setattr(mission_service, "settle_mission", racing_settle)
+
+        finalize_calls: list[str] = []
+        real_finalize = capture_lifecycle.finalize_terminal_mission
+
+        def counting_finalize(mission_id, *, retry=False):
+            finalize_calls.append(mission_id)
+            return real_finalize(mission_id, retry=retry)
+
+        monkeypatch.setattr(
+            capture_lifecycle, "finalize_terminal_mission", counting_finalize
+        )
+
+        barrier = threading.Barrier(2)
+        failures: list[BaseException] = []
+
+        def confirm(cn: str) -> None:
+            try:
+                barrier.wait(timeout=10)
+                dialer_module._handle_mission_status(
+                    cn, mission.id, {"type": "mission_status", "state": "stopped"}
+                )
+            except BaseException as exc:  # surfaced below
+                failures.append(exc)
+
+        threads = [
+            threading.Thread(target=confirm, args=(cn,), name=f"confirm-{cn}")
+            for cn in (cn1, cn2)
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+            assert not thread.is_alive(), "stop confirmation handler hung"
+        assert not failures, failures
+
+        # Both tasks stopped and flagged as user-stop confirmations; the
+        # aggregate completed and the mission finalized EXACTLY once (the
+        # zero-chunk finalize stamps finalized_at without a session).
+        assert self._task_state(cn1, mission.id) == "stopped"
+        assert self._task_state(cn2, mission.id) == "stopped"
+        for cn in (cn1, cn2):
+            task = _db_read(
+                lambda session, cn=cn: session.query(CaptureMissionTask)
+                .filter_by(agent_cn=cn, mission_id=mission.id)
+                .first()
+            )
+            assert task.stopped_by_user is True
+        assert self._mission_state(mission.id) == "completed"
+        assert finalize_calls == [mission.id]
+        assert self._mission_row(mission.id).finalized_at is not None
+
+    def test_revert_after_accept_does_not_clobber_accepted_task(
+        self, dialer_env, db, user
+    ):
+        """The revert race (issue #19 scope addition): a send failure
+        reverts the dispatched task to "pending" — but when the envelope
+        reached the agent anyway (partial delivery) and its accept was
+        ALREADY processed, the revert must not clobber the accepted task
+        back to "pending": the next reconnect would re-offer an accepted
+        mission, and an agent refusal there would fail the task
+        mid-capture. Under the mission state lock the revert re-checks
+        the audit trail and leaves the accepted task alone."""
+        owner, _ = user
+        cn = _unique_cn()
+        mission = self._make_mission(db, owner, {cn: "pending"})
+
+        # Dispatch: the task flips to "starting" with its mission_offered
+        # audit row, committed BEFORE the offer frame goes out.
+        assert [m for m, _env in dialer_module._pending_offers(cn)] == [mission.id]
+
+        # The envelope reached the agent despite the failed send and its
+        # accept was processed first (idempotent starting->starting,
+        # aggregate -> "running", mission_accepted audit row written).
+        dialer_module._handle_mission_accept(cn, mission.id)
+        assert self._task_state(cn, mission.id) == "starting"
+        assert self._mission_state(mission.id) == "running"
+
+        # The send-failure revert runs AFTER the accept: the accept audit
+        # row is newer than this attempt's mission_offered row, so the
+        # task stays "starting".
+        dialer_module._revert_unsent_offers(cn, [mission.id])
+        assert self._task_state(cn, mission.id) == "starting"
+        assert self._mission_state(mission.id) == "running"
+        # And the accepted mission is never re-offered.
+        assert dialer_module._pending_offers(cn) == []
+
+    def test_revert_unanswered_offer_resettles_aggregate(
+        self, dialer_env, db, user, monkeypatch
+    ):
+        """The normal revert path stays intact AND settles: a task whose
+        offer was never answered goes back to "pending", the affected
+        mission is re-settled exactly once (the aggregate reflects the
+        revert), and the task is dispatchable again — while a SIBLING
+        agent's accept never suppresses another agent's revert (the
+        audit re-check is scoped to the (mission, agent) pair)."""
+        owner, _ = user
+        cn1, cn2 = _unique_cn(), _unique_cn()
+        mission = self._make_mission(db, owner, {cn1: "pending", cn2: "pending"})
+        assert [m for m, _env in dialer_module._pending_offers(cn1)] == [mission.id]
+        assert [m for m, _env in dialer_module._pending_offers(cn2)] == [mission.id]
+
+        # cn1 accepted (aggregate "running"); cn2's offer never made it
+        # onto the wire and was never answered.
+        dialer_module._handle_mission_accept(cn1, mission.id)
+        assert self._mission_state(mission.id) == "running"
+
+        settles: list[str] = []
+        real_settle = mission_service.settle_mission
+
+        def counting_settle(target):
+            settles.append(target.id)
+            return real_settle(target)
+
+        monkeypatch.setattr(mission_service, "settle_mission", counting_settle)
+
+        dialer_module._revert_unsent_offers(cn2, [mission.id])
+
+        assert self._task_state(cn2, mission.id) == "pending"
+        assert settles == [mission.id]  # the revert re-ran settle_mission
+        # The aggregate is recomputed from current states: cn1's active
+        # task keeps the mission at "running".
+        assert self._mission_state(mission.id) == "running"
+        # cn2's task is dispatchable again (issue #9: a pending task on a
+        # running mission is offered to the host not yet offered).
+        assert [m for m, _env in dialer_module._pending_offers(cn2)] == [mission.id]
+
+    def test_revert_demotes_stale_running_aggregate_and_publishes(
+        self, dialer_env, db, user, monkeypatch
+    ):
+        """The re-settle must be able to DEMOTE the aggregate: a mission
+        reads "running" while its last active task is "starting"; when
+        that task's unanswered offer is reverted, the otherwise-terminal
+        mission drops to "pending" (issue #19: an all-pending mission
+        must never stay "running") and the change reaches the live
+        feed."""
+        owner, _ = user
+        cn1, cn2 = _unique_cn(), _unique_cn()
+        mission = self._make_mission(db, owner, {cn1: "pending", cn2: "pending"})
+        assert [m for m, _env in dialer_module._pending_offers(cn1)] == [mission.id]
+        assert [m for m, _env in dialer_module._pending_offers(cn2)] == [mission.id]
+
+        # cn1 captured and completed; the aggregate stays "running" only
+        # because cn2's task is still "starting".
+        dialer_module._handle_mission_accept(cn1, mission.id)
+        dialer_module._handle_mission_complete(
+            cn1, mission.id, {"type": "mission_complete", "state": "completed"}
+        )
+        assert self._task_state(cn1, mission.id) == "completed"
+        assert self._mission_state(mission.id) == "running"
+
+        published: list[tuple[str, str]] = []
+        monkeypatch.setattr(
+            mission_live,
+            "publish_status",
+            lambda mission_id, state, detail=None: published.append(
+                (mission_id, state)
+            ),
+        )
+        # cn2's offer never made it onto the wire and was never answered.
+        dialer_module._revert_unsent_offers(cn2, [mission.id])
+
+        assert self._task_state(cn2, mission.id) == "pending"
+        assert self._mission_state(mission.id) == "pending"
+        assert published == [(mission.id, "pending")]
 
 
 # ── Session protocol errors (error frame / unknown type / malformed) ───
