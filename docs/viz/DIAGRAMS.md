@@ -1,6 +1,6 @@
 # NetVisor — architecture &amp; flows
 
-> grounded in .opencode/knowledge + memory TODOs · 2026-12-05
+> grounded in .opencode/knowledge + memory TODOs · 2026-12-13
 
 Each diagram below is rendered from the Mermaid source in
 [`diagrams.json`](diagrams.json) — the single source of truth.
@@ -31,12 +31,13 @@ Edit the JSON, then regenerate with this project's `project-viz` renderer.
 10. [Process: live capture end-to-end](#10-process-live-capture-end-to-end)
 11. [Process: NV mission pipeline (Branch 2 backend)](#11-process-nv-mission-pipeline-branch-2-backend)
 12. [Process: mission stop & known gaps (live findings)](#12-process-mission-stop--known-gaps-live-findings)
+13. [Process: multi-host mission dispatch (POC findings)](#13-process-multi-host-mission-dispatch-poc-findings)
 
 ---
 
 ## 1. Scope &amp; implementation
 
-*v1.14.1 LIVE on cluster+demo: agent + mission service + capture UI complete; AIA (analyze node/stream) still planned*
+*v1.14.7 content: per-host capture selection + session export shipped; multi-host mission races found in the 11-agent POC — fixes planned; AIA (analyze node/stream) still planned*
 
 ![Scope &amp; implementation](svg/01-scope-implementation.svg)
 <details><summary>Mermaid source</summary>
@@ -57,6 +58,7 @@ flowchart TB
     direction LR
     TOP["Topology graph"]
     PKT["Packet table<br/>search · drill-down · streams"]
+    EXP["Session export<br/>owner-only pcap download"]
     FIL["Filter stack<br/>scope · IP · port · protocols · flags · time"]
   end
   subgraph S3["AI layer"]
@@ -76,7 +78,7 @@ flowchart TB
   PKT --> FIL
   TOP --> AIC
 
-  class UP,TOP,PKT,FIL,AIC,AUTH,REL,AGT,MS impl
+  class UP,TOP,PKT,EXP,FIL,AIC,AUTH,REL,AGT,MS impl
   class CUI impl
   class AIA planned
   class EDB future
@@ -334,7 +336,7 @@ flowchart TB
 
 ## 10. Process: live capture end-to-end
 
-*v1.14.1 END-TO-END VERIFIED on live minipc deployment (65-packet SSH mission -&gt; session); KNOWN ISSUE: mission stop/restart reliability - see TODO P1*
+*end-to-end verified at small scale on the live minipc (65-packet SSH mission -&gt; session); the 11-host POC found the offer-race + settle-race + OOM issues — fixes planned (see the multi-host dispatch diagram)*
 
 ![Process: live capture end-to-end](svg/10-live-capture-end-to-end.svg)
 <details><summary>Mermaid source</summary>
@@ -346,7 +348,7 @@ flowchart TB
   classDef ext fill:#f1f3f7,stroke:#aab2bf,color:#374151
 
   OP(["Operator opens Capture page"]) --> REG2["Registry — agents online · capability sheets"]
-  REG2 --> SEL["Click interfaces + approved ports<br/>optional IP constraints"]
+  REG2 --> SEL["Pick hosts + interfaces + approved ports<br/>per-host include · online-only<br/>optional IP constraints"]
   SEL --> REASON["Mandatory reason — audited"]
   REASON --> SIGN["NV signs mission — id · filter · window · limits"]
   SIGN --> DIAL["NV dials agent over mTLS"]
@@ -407,7 +409,7 @@ flowchart TB
 
 ## 12. Process: mission stop &amp; known gaps (live findings)
 
-*P1 next session: stop semantics for mission_stop_unknown + sweep criteria fix*
+*stop-semantics + sweep-criteria fixes are now part of the planned multi-host fix wave — see 'Process: multi-host mission dispatch (POC findings)'*
 
 ![Process: mission stop &amp; known gaps (live findings)](svg/12-mission-stop-known-gaps.svg)
 <details><summary>Mermaid source</summary>
@@ -435,6 +437,39 @@ flowchart TB
   class U,UNSTICK ext
   class API,LIVE,SEND,PEND,KN,OK,UNKNOWN,STUCK,STUCK2,SWEEP impl
   class MISS future
+```
+</details>
+
+## 13. Process: multi-host mission dispatch (POC findings)
+
+*validated against dialer.py + POC evidence 2026-12-10; fixes planned, not yet merged*
+
+![Process: multi-host mission dispatch (POC findings)](svg/13-multi-host-mission-dispatch.svg)
+<details><summary>Mermaid source</summary>
+```mermaid
+flowchart TB
+  classDef impl fill:#e9f7ef,stroke:#2f9e5f,color:#14532d
+  classDef planned fill:#e8f0fc,stroke:#4a7fd4,color:#1e3a8a
+  classDef ext fill:#f1f3f7,stroke:#aab2bf,color:#374151
+
+  OP(["Operator starts mission"]) --> CMP["Compose tasks —<br/>included + online hosts"]
+  CMP --> DIAL["Offers dispatched<br/>per agent connection"]
+  DIAL -->|"first agent accepts"| R1{{"RACE 1 — offer race:<br/>first accept flips mission to running"}}
+  R1 -->|"later hello"| NOOFF["No offer found —<br/>pending tasks stranded"]
+  NOOFF --> FIX1["Planned: pending_offers accepts<br/>mission state pending + running"]
+
+  ST(["Operator presses STOP"]) --> SET["Stop / settle path"]
+  SET --> R2{{"RACE 2 — concurrent stop<br/>confirmations settle on stale reads"}}
+  R2 --> FIX2["Planned: serialize<br/>frame handlers"]
+  R2 --> FIX3["Planned: re-settle<br/>after commit"]
+  R2 --> FIX4["Planned: orphan sweep covers<br/>non-terminal missions with<br/>all-terminal tasks"]
+
+  DIAL -->|"11 hosts · unfiltered"| OOM["N-host start + backend OOM<br/>under unfiltered capture"]
+  OOM --> FIX5["Planned: two-phase synchronized start<br/>+ memory streaming"]
+
+  class OP,ST ext
+  class CMP,DIAL,R1,NOOFF,SET,R2,OOM impl
+  class FIX1,FIX2,FIX3,FIX4,FIX5 planned
 ```
 </details>
 

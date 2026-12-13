@@ -208,6 +208,10 @@ What's inside (`kubectl apply -f` order):
   stored captures untouched); renaming requires an account.
 - ✅ **Session list** — My Sessions page for accounts, inline recent list
   under the upload box for anonymous users.
+- ✅ **Session PCAP export** — My Sessions rows have an **Export** action
+  (download icon, between Load and Delete) that downloads the session's
+  capture as a PCAP file named after the session (extension appended when
+  missing); owner-only, requires a signed-in account.
 - ✅ **Expiry policy** — anonymous sessions expire after **24 hours**
   (hardcoded, not configurable; the cookie max-age matches); account sessions
   never expire. Expired sessions (DB row + capture + topology) are cleaned up
@@ -332,6 +336,26 @@ a readout shows how many packet filters are active).
   your one-click confirmation**.
 - ℹ️ Encrypted personal keys are **unrecoverable** if the server's
   `NETVISOR_ENCRYPTION_KEY` is lost (users re-enter them).
+
+### Live capture (agents)
+
+NetVisor can also capture **live traffic** through a small agent deployed on
+target hosts — missions are signed (ed25519) and dispatched over mTLS; agent
+enrollment uses `/api/agents/csr` authenticated with the Bearer **capture
+deploy token** (see the Kubernetes secret setup above).
+
+- ✅ **Per-host mission composer** — each agent renders as a slim row with an
+  include checkbox: **no hosts are selected by default**, and only **online**
+  agents are selectable. **Select all / Clear all** and an "n of m" counter
+  help pick hosts, and **Start stays disabled until at least one online host
+  is selected** — a mission never silently targets all agents.
+- ✅ **Interfaces & approved ports per host** — every host row exposes its
+  interface and approved-port pickers up front (disabled until the host is
+  included in the mission); connection status sits at the far right of the
+  row.
+- ✅ **Live graph & session handoff** — chunks stream into one merged growing
+  graph (SSE); on stop, chunks are assembled into a standard session browsable
+  with all the existing tooling.
 
 ### Anonymous usage
 
