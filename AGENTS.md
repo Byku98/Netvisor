@@ -49,8 +49,15 @@ The backend exposes `POST /api/pcap/upload` which returns Cytoscape-compatible J
   - `refactor/` — code restructuring without behavior change
   - `docs/` — documentation-only work
   - One logical change per branch. Squash-merge to `main`.
-- **NEVER delete merged feature branches** — local or remote. Merged branches are kept as history/archive. Do NOT run `git branch -d` or `git push origin --delete` on them.
-- **Finished work goes to archive:** when work on a branch is merged/complete, rename the local branch to `archive/<category>/<name>` (e.g. `archive/fix/loopback-self-edge`). Remote branches stay untouched — never rename or delete them remotely.
+- **Push work branches to origin at creation** — cheap backup, keeps the
+  branch reachable on GitHub (it is the permanent record for multi-commit
+  branches), and keeps work continuous across machines.
+- **After a squash-merge, DELETE the local branch** (2026-12-13, replaces
+  the old archive-renaming convention). A squash-merge carries the
+  branch's full content into the single main commit — the branch has no
+  residual value. The permanent records are: main's history, the pushed
+  branch refs on origin, GitHub issues, and the session logs. Remote
+  branches are never force-pushed or deleted behind a running review.
 - **Pre-merge review gate:** every squash-merge to `main` runs the `code-review` skill on the branch diff first (per-project reviewer subagent — the skill is shared, the reviewer is per-repo). Findings are addressed or explicitly waived by the user. Docs-only commits are exempt. Details: `.opencode/knowledge/workflows/workflows-gotchas.md`.
 - Test data (`data/`, `*.pcapng`, cookies) must never be committed.
 
