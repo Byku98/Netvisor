@@ -200,12 +200,38 @@ def stop_mission(db: DbSession, mission: CaptureMission, owner_user: User) -> Ca
     reconnect, and the agent's mission_status frames drive the terminal
     transition (the agent's final states stay per protocol:
     completed|stopped|orphaned|failed). The mission's own state column is
-    NOT flipped here; it keeps aggregating (compute_mission_state)."""
+    NOT flipped here; it keeps aggregating (compute_mission_state).
+
+    Issue #21: when the stored state is still active but EVERY task
+    ALREADY reads terminal (a stranded aggregate — the #19 handler race
+    could leave one behind; the sweep heals it within 15 s), there is
+    nothing to flip — the mission is force-settled HERE (settle_mission
+    recomputes the aggregate from the terminal tasks and stamps
+    ended_at) and the route runs the usual finalize + live-feed tail.
+    Race-safe WITHOUT _MISSION_STATE_LOCK, for the same reason the
+    orphan sweep's heal is (see the lock comment in dialer.py): the
+    force-settle fires only on an all-terminal read, terminal task
+    states are immutable, so a concurrently settling handler computes
+    the IDENTICAL aggregate from the same committed rows, and finalize's
+    claim (finalized_at IS NULL) is idempotent. The check runs BEFORE
+    any flip: when any task is non-terminal the normal stop flow
+    proceeds unchanged (the flip loop owns that case)."""
     if mission.state not in ACTIVE_TASK_STATES:
         raise HTTPException(status_code=409, detail=f"mission already {mission.state}")
-    for task in mission.tasks:
-        if task.state not in TERMINAL_TASK_STATES:
-            task.state = STOPPING_TASK_STATE
+    if mission.tasks and all(
+        task.state in TERMINAL_TASK_STATES for task in mission.tasks
+    ):
+        # Stranded aggregate: the flip loop would no-op and the stop
+        # would return 200 while the mission stays active forever
+        # (field evidence: mission b34c6b35..., three accepted stops
+        # over 2+ h, nothing settled). A taskless mission is never
+        # force-settled — a vacuous all() must not read as finished
+        # (same stance as the sweep's heal scan).
+        settle_mission(mission)
+    else:
+        for task in mission.tasks:
+            if task.state not in TERMINAL_TASK_STATES:
+                task.state = STOPPING_TASK_STATE
     capture_audit.record_audit(
         db,
         "mission_stop_requested",

@@ -24,7 +24,14 @@ from src.db.models import (
 from src.db.models import (
     Session as SessionModel,
 )
-from src.services import agent_registry, capture_ca, mission_protocol, mission_service
+from src.services import (
+    agent_registry,
+    capture_ca,
+    capture_lifecycle,
+    mission_live,
+    mission_protocol,
+    mission_service,
+)
 from src.services import dialer as dialer_module
 from src.services.dialer import notify_mission_created, notify_mission_stop
 
@@ -601,6 +608,183 @@ class TestMissionStop:
             f"/api/capture/missions/{uuid.uuid4()}/stop", cookies=_auth_cookie(token)
         )
         assert resp.status_code == 404
+
+    def test_stop_force_settles_stranded_aggregate(self, client, db, user, monkeypatch):
+        """Issue #21: a mission stranded ACTIVE (state "running") with
+        every task ALREADY terminal used to swallow the stop as a 200
+        no-op — the flip loop had nothing to flip and the mission never
+        settled (field evidence: b34c6b35..., three accepted stops over
+        2+ h). The stop now force-settles the aggregate and runs the
+        shared finalize tail; the response carries the settled state and
+        a second stop meets the honest 409."""
+        monkeypatch.setattr(settings, "capture_max_mission_duration_sec", 900)
+        cn = _unique_cn()
+        _make_agent(db, cn)
+        owner, token = user
+        mission = CaptureMission(
+            owner_user_id=owner.id, reason="x", state="running"
+        )
+        db.add(mission)
+        db.flush()
+        mission_id = mission.id  # the PK exists after flush
+        db.add(
+            CaptureMissionTask(
+                mission_id=mission_id, agent_cn=cn, filter_json={}, state="stopped"
+            )
+        )
+        db.commit()
+
+        published: list[tuple] = []
+        monkeypatch.setattr(
+            mission_live, "publish_status", lambda *args, **kw: published.append(args)
+        )
+
+        resp = client.post(
+            f"/api/capture/missions/{mission_id}/stop", cookies=_auth_cookie(token)
+        )
+        assert resp.status_code == 200
+        # The response reflects the SETTLED aggregate (all tasks terminal
+        # "stopped", none user-stopped -> worst outcome "stopped").
+        body = resp.json()
+        assert body["state"] == "stopped"
+        assert body["ended_at"] is not None
+        # No stored chunks: the shared finalize semantics finalize WITHOUT
+        # a session (permanent no-data condition).
+        assert body["session_id"] is None
+
+        # The route committed in its own session; drop the objects this
+        # session cached at setup (a re-query would not overwrite a live
+        # identity-map instance) before asserting the committed outcome.
+        db.expire_all()
+        mission = db.query(CaptureMission).filter_by(id=mission_id).one()
+        assert mission.state == "stopped"
+        assert mission.ended_at is not None
+        assert mission.finalized_at is not None  # the finalize path ran
+        task = db.query(CaptureMissionTask).filter_by(mission_id=mission_id).one()
+        assert task.state == "stopped"  # terminal rows are immutable
+        audit = db.query(CaptureAudit).filter_by(
+            action="mission_stop_requested", mission_id=mission_id
+        ).one()
+        assert audit.actor_user_id == owner.id
+        finalized = db.query(CaptureAudit).filter_by(
+            action="mission_finalized", mission_id=mission_id
+        ).one()
+        assert finalized.detail["state"] == "stopped"
+        assert finalized.detail["session_id"] is None
+        # The terminal state was pushed onto the live feed immediately
+        # (an open SSE stream closes on exactly this status event).
+        assert (mission_id, "stopped", None) in published
+
+        # Second stop on the now-terminal mission: the honest 409.
+        resp = client.post(
+            f"/api/capture/missions/{mission_id}/stop", cookies=_auth_cookie(token)
+        )
+        assert resp.status_code == 409
+        assert resp.json()["detail"] == "mission already stopped"
+
+    def test_stop_with_active_tasks_flips_without_force_settle(
+        self, client, db, user, monkeypatch
+    ):
+        """The normal stop flow is unchanged (issue #21 only covers the
+        all-terminal shape): a running task flips to the NV-internal
+        "stopping", the aggregate stays active, and neither the finalize
+        nor the live-feed publish fires."""
+        monkeypatch.setattr(settings, "capture_max_mission_duration_sec", 900)
+        finalize_calls: list[str] = []
+        monkeypatch.setattr(
+            capture_lifecycle,
+            "finalize_terminal_mission",
+            lambda mission_id, retry=False: finalize_calls.append(mission_id),
+        )
+        published: list[tuple] = []
+        monkeypatch.setattr(
+            mission_live, "publish_status", lambda *args, **kw: published.append(args)
+        )
+        cn = _unique_cn()
+        _make_agent(db, cn)
+        owner, token = user
+        mission = CaptureMission(
+            owner_user_id=owner.id, reason="x", state="running"
+        )
+        db.add(mission)
+        db.flush()
+        mission_id = mission.id  # the PK exists after flush
+        db.add(
+            CaptureMissionTask(
+                mission_id=mission_id, agent_cn=cn, filter_json={}, state="running"
+            )
+        )
+        db.commit()
+
+        resp = client.post(
+            f"/api/capture/missions/{mission_id}/stop", cookies=_auth_cookie(token)
+        )
+        assert resp.status_code == 200
+        assert resp.json()["state"] == "running"
+        # The route committed in its own session; drop the objects this
+        # session cached at setup (a re-query would not overwrite a live
+        # identity-map instance) before asserting the committed outcome.
+        db.expire_all()
+        task = db.query(CaptureMissionTask).filter_by(mission_id=mission_id).one()
+        assert task.state == "stopping"
+        mission = db.query(CaptureMission).filter_by(id=mission_id).one()
+        assert mission.state == "running"  # aggregate untouched
+        assert mission.ended_at is None
+        assert mission.finalized_at is None
+        assert finalize_calls == []  # no force-settle tail
+        assert published == []
+
+    def test_stop_pending_mission_with_pending_tasks_unchanged(
+        self, client, db, user, monkeypatch
+    ):
+        """A pending mission with all tasks pending stops unchanged: the
+        tasks flip to "stopping" (the stop survives reconnects), the
+        aggregate stays "pending", and the force-settle must NOT fire
+        ("pending" is an active task state, not terminal)."""
+        monkeypatch.setattr(settings, "capture_max_mission_duration_sec", 900)
+        finalize_calls: list[str] = []
+        monkeypatch.setattr(
+            capture_lifecycle,
+            "finalize_terminal_mission",
+            lambda mission_id, retry=False: finalize_calls.append(mission_id),
+        )
+        published: list[tuple] = []
+        monkeypatch.setattr(
+            mission_live, "publish_status", lambda *args, **kw: published.append(args)
+        )
+        cn = _unique_cn()
+        _make_agent(db, cn)
+        owner, token = user
+        mission = CaptureMission(
+            owner_user_id=owner.id, reason="x", state="pending"
+        )
+        db.add(mission)
+        db.flush()
+        mission_id = mission.id  # the PK exists after flush
+        db.add(
+            CaptureMissionTask(
+                mission_id=mission_id, agent_cn=cn, filter_json={}, state="pending"
+            )
+        )
+        db.commit()
+
+        resp = client.post(
+            f"/api/capture/missions/{mission_id}/stop", cookies=_auth_cookie(token)
+        )
+        assert resp.status_code == 200
+        assert resp.json()["state"] == "pending"
+        # The route committed in its own session; drop the objects this
+        # session cached at setup (a re-query would not overwrite a live
+        # identity-map instance) before asserting the committed outcome.
+        db.expire_all()
+        task = db.query(CaptureMissionTask).filter_by(mission_id=mission_id).one()
+        assert task.state == "stopping"
+        mission = db.query(CaptureMission).filter_by(id=mission_id).one()
+        assert mission.state == "pending"  # aggregate untouched
+        assert mission.ended_at is None
+        assert mission.finalized_at is None
+        assert finalize_calls == []  # no force-settle tail
+        assert published == []
 
 
 class TestMissionSessionFilename:

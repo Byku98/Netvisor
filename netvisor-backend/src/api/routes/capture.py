@@ -76,6 +76,7 @@ from src.schemas.capture import (
 from src.services import (
     agent_registry,
     capture_audit,
+    capture_lifecycle,
     dialer,
     mission_live,
     mission_service,
@@ -358,13 +359,36 @@ def stop_mission(
     mission_status frames drive the actual state machine).
 
     404 own-only like the detail endpoint; 409 when the mission already
-    reached a terminal state.
+    reached a terminal state. Issue #21: a stranded aggregate (active
+    state, every task already terminal) is force-settled by the service,
+    so the response already carries the settled terminal state.
     """
     mission = mission_service.get_own_mission(db, mission_id, current_user.id)
     if mission is None:
         raise HTTPException(status_code=404, detail="Mission not found")
     mission_service.stop_mission(db, mission, current_user)
     _notify_dialer(dialer.notify_mission_stop, mission.id)
+    # Issue #21 tail (mirrors the dialer handlers' settle -> commit ->
+    # finalize -> publish): when the stop force-settled a stranded
+    # aggregate, finalize into the standard session and push the terminal
+    # state onto the live feed immediately (an open SSE stream closes on
+    # exactly this terminal status event instead of waiting for the
+    # sweep). finalize_terminal_mission never raises and its
+    # finalized_at-IS-NULL claim is idempotent; for a still-active
+    # mission (the normal stop flow) the state check skips it entirely —
+    # the mission state read here is post-commit (the session expires
+    # objects on commit), so it reflects the settled aggregate.
+    if mission.state in mission_service.TERMINAL_TASK_STATES:
+        session_id = capture_lifecycle.finalize_terminal_mission(mission.id)
+        mission_live.publish_status(
+            mission.id,
+            mission.state,
+            f"session {session_id}" if session_id else None,
+        )
+        # The finalize stamped session_id in its OWN transaction; refresh
+        # so the response body carries the linkage (the state read above
+        # already un-expired the row as of pre-finalize).
+        db.refresh(mission)
     log.info("Mission %s stop requested by user %s", mission.id, current_user.username)
     return mission_to_dict(mission, db)
 

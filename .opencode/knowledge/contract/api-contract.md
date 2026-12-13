@@ -148,6 +148,11 @@ ownership — foreign or missing ids answer 404, no existence leak):
   stop survives reconnects — the dialer re-sends mission_stop), audit
   `mission_stop_requested`, dialer delivery. 409 when already terminal.
   The agent's mission_status frames drive the actual transition.
+  Stranded-aggregate exception (#21): when the stored state is still
+  active but EVERY task already reads terminal, the stop settles the
+  aggregate instead (terminal state + ended_at), finalizes into the
+  standard session, and publishes the terminal status — the response
+  carries the settled state; a repeat stop meets the honest 409.
 - `GET  /api/capture/missions/{id}/stream` — SSE live topology stream,
   owner-scoped like the other mission endpoints (cookie auth works with
   EventSource), media type text/event-stream. Events:

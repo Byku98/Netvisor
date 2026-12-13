@@ -1392,6 +1392,62 @@ class TestStrandedAggregateHeal:
         assert len(_sessions_for_mission(mission_id)) == 1
 
 
+# ── Stop force-settle (issue #21: the route's stop tail) ────────────────
+
+
+class TestStopForceSettle:
+    """Stopping a mission whose stored aggregate is stranded ACTIVE while
+    every task is ALREADY terminal (the #19 race shape) force-settles the
+    aggregate and runs the shared finalize tail in the stop route — the
+    stored chunks become a standard session exactly like a
+    mission_complete finalization. The sweep heal covers the same shape
+    asynchronously (within 15 s); the stop call itself must behave
+    honestly."""
+
+    def test_stop_settles_stranded_mission_into_session(
+        self, finalize_env, client, user
+    ):
+        u, token = user
+        mission_id = _make_mission_tasks(
+            u.id, mission_state="running", task_states=["stopped"]
+        )
+        cn = _db_read(
+            lambda s: s.query(CaptureMissionTask)
+            .filter_by(mission_id=mission_id)
+            .one()
+            .agent_cn
+        )
+        chunk = _chunk_gz([F_A_B])
+        _store_chunk(mission_id, cn, 0, chunk)
+
+        resp = client.post(
+            f"/api/capture/missions/{mission_id}/stop", cookies=_auth_cookie(token)
+        )
+        assert resp.status_code == 200
+        assert resp.json()["state"] == "stopped"
+        session_id = resp.json()["session_id"]
+        assert session_id
+
+        mission = _db_read(lambda s: s.get(CaptureMission, mission_id))
+        assert mission.state == "stopped"
+        assert mission.ended_at is not None
+        assert mission.finalized_at is not None
+        assert mission.session_id == session_id
+        assert _latest_task(cn).state == "stopped"  # task untouched
+        assert _audit_actions(mission_id) == [
+            "mission_stop_requested",
+            "mission_finalized",
+        ]
+        # The session holds exactly the stored chunk (the shared merge +
+        # standard-session pipeline, same assertions as the loopback
+        # graceful-stop finalization).
+        expected = build_topology(
+            parse_pcap_bytes(gzip.decompress(chunk)), "expected"
+        )
+        topo = client.get(f"/api/sessions/{session_id}").json()
+        assert topo["stats"] == expected.model_dump()["stats"]
+
+
 # ── Retention (capture_retention_days) ──────────────────────────────────
 
 
