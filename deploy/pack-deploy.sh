@@ -369,7 +369,7 @@ EOF
   ONLY - agents never dial out to NetVisor.
 EOF
     fi
-    if [ "${WANT_YAMLS}" -eq 1 ]; then
+    if [ "${WANT_YAMLS}" -eq 1 ] || [ "${WANT_AGENT}" -eq 1 ]; then
       cat <<'EOF'
 
 ## Approve an agent for capture (required before any mission)
@@ -445,6 +445,129 @@ EOF
 9. Simultaneity is still approximate (per-host start may differ by
    seconds); TRUE synchronized start is planned (issue #16) - do not
    report stagger as a regression, it is a known planned item.
+EOF
+    fi
+    if [ "${WANT_AGENT}" -eq 1 ]; then
+      cat <<'EOF'
+
+## Worked example: deploying 3 agents with the reference role
+
+The reference role is self-contained — you write only the glue files.
+Example: three hosts `web01` (10.0.0.11), `db01` (10.0.0.12), `app01`
+(10.0.0.13), NV reachable at 10.0.0.5:30081.
+
+### Directory layout
+
+    netvisor-agents-deploy/
+    ├── inventory.ini
+    ├── site.yml
+    ├── group_vars/
+    │   └── netvisor_agents.yml
+    ├── files/
+    │   ├── netvisor-agent-linux-amd64      <- from this pack (agent/)
+    │   ├── ca.crt                          <- from NV after first boot (see below)
+    │   └── nv-signing.pub                  <- from NV after first boot (see below)
+    └── roles/
+        └── netvisor_agent/                 <- copy of agent/ansible/ from this pack
+
+### inventory.ini
+
+    [netvisor_agents]
+    web01 ansible_host=10.0.0.11
+    db01  ansible_host=10.0.0.12
+    app01 ansible_host=10.0.0.13
+
+    [netvisor_agents:vars]
+    ansible_user=root
+    ansible_ssh_private_key_file=~/.ssh/id_ed25519
+
+`ansible_host` matters beyond SSH: the role registers it with NetVisor as
+the agent's `listen_addr` (how NV knows where to dial). The inventory
+hostname (`web01`...) becomes the agent's cert CN - the name shown in the
+NetVisor UI.
+
+### group_vars/netvisor_agents.yml
+
+    ---
+    netvisor_agent_nv_addr: "10.0.0.5:30081"
+    netvisor_agent_nv_ip: "10.0.0.5"
+    netvisor_agent_nv_csr_url: "http://10.0.0.5:30081/api/agents/csr"
+    # ONLY if the CSR URL is https: netvisor_agent_nv_csr_ca_path: files/ca.crt
+
+    netvisor_agent_deploy_token: "CHANGE_ME"   # vault / --extra-vars, never git
+
+    netvisor_agent_binary_src: files/netvisor-agent-linux-amd64
+    netvisor_agent_ca_cert_content: "{{ lookup('file', playbook_dir + '/files/ca.crt') }}"
+    netvisor_agent_nv_signing_pub_content: "{{ lookup('file', playbook_dir + '/files/nv-signing.pub') }}"
+
+    netvisor_agent_listen_port: 7600
+    netvisor_agent_approved_ports: [443, 9090, 3000]
+    netvisor_agent_approved_interfaces: ["eth0"]
+    netvisor_agent_allow_unfiltered_capture: false
+    netvisor_agent_capture_chunk_seconds: 5
+
+### site.yml
+
+    ---
+    - name: Deploy NetVisor capture agents
+      hosts: netvisor_agents
+      become: true
+      roles:
+        - role: netvisor_agent
+
+### Run
+
+    ansible-playbook -i inventory.ini site.yml \
+      --extra-vars "netvisor_agent_deploy_token=<the real token>"
+
+### Where ca.crt and nv-signing.pub come from
+
+NetVisor auto-generates its capture CA on first use (first enrollment or
+first dial) - NOT at boot. After the NV pod has booted and at least one
+agent enrolled (or one probe/dial ran):
+
+    kubectl -n netvisor exec deploy/netvisor -- \
+      cat /app/data/capture-ca/capture-ca.crt > files/ca.crt
+    kubectl -n netvisor exec deploy/netvisor -- \
+      cat /app/data/capture-ca/nv_signing.pub > files/nv-signing.pub
+
+(Adapt to your NV deployment; the files live on the capture-ca PVC at
+/app/data/capture-ca/.)
+
+### What the role does on each host (no edits needed)
+
+- creates the `netvisor-agent` system user + /etc/netvisor-agent +
+  /var/lib/netvisor-agent;
+- installs the binary from files/;
+- installs the CA + NV signing pubkey you provided;
+- generates the host's TLS private key LOCALLY (it never leaves the
+  machine), builds a CSR with CN = inventory_hostname (+ SAN), reads it
+  back on the host (slurp + become) and POSTs it to /api/agents/csr with
+  the Bearer deploy token - also registering listen_addr (the
+  ansible_host IP) + listen_port so NV can dial the agent;
+- renders agent.json (listen_addr ":7600", chunk_seconds 5,
+  max_mission_seconds 900, max_mission_bytes 100 MB, max_concurrent
+  2) and allowlist.json from your approved ports/interfaces;
+- installs the hardened systemd unit and starts the service;
+- opens inbound on the listen port for the NV IP ONLY (nftables), drops
+  everything else.
+
+### Per-host differences
+
+Give a host extra vars in the inventory (e.g. a database host with its
+own ports):
+
+    db01  ansible_host=10.0.0.12 approved_ports_extra="[5432]"
+
+and in group_vars:
+
+    netvisor_agent_approved_ports: "{{ [443, 9090, 3000] + (approved_ports_extra | default([])) }}"
+
+### After enrollment: approve the agents for capture
+
+Missions fail with "agent ... has no approved manifest" until each agent
+is approved (see the Approve section above) - UI affordance pending, use
+the API.
 EOF
     fi
     cat <<'EOF'
