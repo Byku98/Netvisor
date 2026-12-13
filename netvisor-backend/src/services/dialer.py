@@ -55,9 +55,9 @@ Liveness probe: run() reconnects ONLY while the agent holds active
 tasks, so an IDLE agent (no pending/running missions) has no connection
 at all and would stay "offline" forever after its last session ended.
 DialerThread therefore sweeps every registered agent that has no live
-connection and is not still "unknown" (never connected — a not-yet-
-installed agent must not be misrepresented as down) each
-capture_agent_probe_interval_sec (<= 0 disables): one
+connection, no dispatchable pending offer and is not still "unknown"
+(never connected — a not-yet-installed agent must not be misrepresented
+as down) each capture_agent_probe_interval_sec (<= 0 disables): one
 mTLS connection per agent, handshake validated exactly like a real dial
 (same CA trust + NV client cert, peer CN check, hello rules — the shared
 _verify_peer_identity/_hello_violation helpers), then closed. A probe
@@ -68,6 +68,22 @@ only when last_seen_at is NULL or <= the probe's start timestamp), so a
 connection that dialed while the probe was in flight can never be
 superseded by a stale offline mark (a mission dispatch's own mark_online
 must win).
+
+Why the probe skips agents with a live connection or a pending offer
+(issue #23): the agent accepts exactly ONE NV connection, so a probe
+connection occupies that slot for the probe's lifetime — a mission
+dispatch dialing concurrently is refused with the agent's busy error
+frame and eats a reconnect backoff (RECONNECT_BACKOFF_START_SEC,
+doubling, capped) before its offer goes out (field-validated in the
+multi-host POC as a major contributor to staggered mission starts). An
+agent a mission dial must reach is therefore never probed: a live
+connection implies its liveness, and a dispatchable pending offer means
+the MISSION dial — not a probe — owns reaching it (every failed mission
+dial marks the agent offline, every hello marks it online, so the
+status stays truthful without the probe). Both skip predicates are
+evaluated FRESH on every sweep — an idle agent is probed every
+interval, and once its offer is dispatched / its mission connection
+closes, the next sweep resumes probing (no permanent suppression).
 
 Security posture (PROTOCOL.md section 1): TLS 1.3 only, mTLS both ways.
 The agent presents its host cert; NV verifies the chain against OUR
@@ -459,6 +475,47 @@ def _agent_has_active_tasks(cn: str) -> bool:
             .first()
         )
         return row is not None
+
+
+def _agents_with_pending_offers() -> set[str]:
+    """CNs of agents that currently hold a DISPATCHABLE pending offer —
+    the same selection _pending_offers dispatches (task state "pending"
+    on a mission whose aggregate is "pending", or "running" while other
+    hosts' tasks are still pending — the offer race, see _pending_offers),
+    as ONE batched read for the whole sweep that builds no envelopes and
+    flips no task state.
+
+    Probe predicate (issue #23): the liveness sweep SKIPS these agents.
+    An agent with a pending offer is about to be dialed by the MISSION
+    path (notify_mission_created -> deliver_offers, or the reconnect
+    loop while it holds active tasks); a probe connection opened
+    concurrently occupies the agent's single NV connection slot, so the
+    mission dial is refused with the busy error frame and eats a
+    reconnect backoff before its offer goes out. The mission path owns
+    such an agent's status anyway (every failed dial marks it offline,
+    every hello marks it online), so skipping the probe costs nothing:
+    the agent is reached by the mission dial, not blocked by a probe.
+
+    Evaluated FRESH on every sweep (a plain SELECT, no state kept): once
+    the offer is dispatched the task leaves "pending", and once the
+    mission connection closes with no active tasks left the next sweep
+    probes the agent again — no permanent suppression."""
+    with _db_session() as db:
+        rows = (
+            db.query(CaptureMissionTask.agent_cn)
+            .join(CaptureMission, CaptureMissionTask.mission_id == CaptureMission.id)
+            .filter(
+                CaptureMissionTask.state == mission_service.PENDING_TASK_STATE,
+                CaptureMission.state.in_(
+                    (
+                        mission_service.PENDING_TASK_STATE,
+                        mission_service.RUNNING_TASK_STATE,
+                    )
+                ),
+            )
+            .all()
+        )
+        return {row[0] for row in rows}
 
 
 def _pending_offers(cn: str) -> list[tuple[str, dict]]:
@@ -1930,20 +1987,28 @@ class DialerThread:
 
     async def _agent_probe_sweep(self) -> None:
         """One sweep pass over every registered agent with a listen
-        endpoint, SKIPPING agents whose connection task is live — those
-        statuses are owned by the real connection handler (module
-        docstring). Probes run concurrently, each bounded by its own
-        timeouts (connect + hello), so one hung agent never stalls the
-        sweep beyond them."""
+        endpoint, SKIPPING agents the MISSION path owns (module
+        docstring, issue #23): agents whose connection task is live
+        (the real connection handler owns their status) and agents
+        holding a dispatchable pending offer (the mission dial must
+        reach them — a probe connection would occupy the agent's single
+        NV connection slot and the mission dial would eat a busy refusal
+        plus a reconnect backoff). Both predicates are evaluated FRESH
+        on every sweep: an idle agent is probed every interval, and once
+        its offer is dispatched / its mission connection closes the next
+        sweep resumes probing — no permanent suppression. Probes run
+        concurrently, each bounded by its own timeouts (connect + hello),
+        so one hung agent never stalls the sweep beyond them."""
         endpoints = await asyncio.to_thread(_agent_probe_targets)
         if not endpoints:
             return
-        live = self._live_connection_cns()
+        skip = self._live_connection_cns()
+        skip |= await asyncio.to_thread(_agents_with_pending_offers)
         await asyncio.gather(
             *(
                 self._probe_agent(cn, host, port)
                 for cn, host, port in endpoints
-                if cn not in live
+                if cn not in skip
             ),
             return_exceptions=True,
         )
