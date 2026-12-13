@@ -187,6 +187,18 @@ class ArmRegistry:
                 except Exception:  # pragma: no cover - defensive
                     pass
 
+    def tombstoned_mission_ids(self) -> list[str]:
+        """Mission ids of the entries whose arm phase is already CONSUMED
+        (released=True — tombstones waiting for their mission to go
+        terminal). Active arm phases (released=False) are deliberately
+        NOT reported: the sweep's cleanup must never touch them."""
+        with self._lock:
+            return [
+                mission_id
+                for mission_id, entry in self._entries.items()
+                if entry.released
+            ]
+
     def timer_futures(self) -> list[Future]:
         """Snapshot of every entry's arm-timeout timer handle (dialer-loop
         cancellation on shutdown)."""
