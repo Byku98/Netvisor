@@ -37,9 +37,19 @@ request has gone unconfirmed for longer than the threshold. The
 transition is audited and the mission finalizes from the chunks already
 delivered. Implemented as a periodic sweep (cheap DB query over active
 tasks joined to agent connection state) — never a per-frame check. The
-sweeper thread is owned by the dialer thread lifecycle and disabled via
-NETVISOR_CAPTURE_ORPHAN_SWEEP_ENABLED=false (tests drive the sweep
-directly).
+sweep also HEALS stranded aggregates: a mission whose tasks all turned
+terminal while its stored state never followed is invisible to both the
+task-driven criteria (no orphanable task left) and the terminal-state
+retry scan (state not terminal), so the sweep re-settles it
+# NOTE: this settle runs OUTSIDE dialer's _MISSION_STATE_LOCK (see the
+# lock rationale there). Safe without serializing: the heal predicate
+# guarantees every task already reads TERMINAL, terminal task states
+# are immutable, so both writers compute identical aggregates, and
+# finalize's claim (finalized_at IS NULL) is idempotent.
+(mission_service.settle_mission) and finalizes it through the same
+retry path. The sweeper thread is owned by the dialer thread lifecycle
+and disabled via NETVISOR_CAPTURE_ORPHAN_SWEEP_ENABLED=false (tests
+drive the sweep directly).
 
 **Retention** (capture_retention_days, 0 = infinite): follows the existing
 startup-cleanup pattern (cleanup_expired_sessions). Once a mission is
@@ -702,6 +712,16 @@ def run_orphan_sweep(db: DbSession | None = None) -> list[dict]:
     transition is a guarded UPDATE (WHERE state IN orphanable) so two
     concurrent sweeps can never double-orphan or double-audit a task.
 
+    After settling the touched missions, the sweep also HEALS stranded
+    aggregates: a mission whose tasks are ALL terminal while its stored
+    state never followed (still pending/running). Neither the criteria
+    above (every task terminal, none orphanable) nor the retry scan
+    below (state not terminal) can see such a row, so it would never
+    finalize and haunt the UI as a zombie. The predicate is narrow (see
+    the inline comment), the re-settle is the shared settle_mission, and
+    the finalize goes through the retry scan's path (retry=True, backoff
+    honoured). Logged as a WARNING — a recovery path must be visible.
+
     Returns the list of transitions {"mission_id", "agent_cn"} (freshly
     orphaned tasks only). Pass db=None to run on its own session (the
     background sweeper); tests may pass their own session.
@@ -778,6 +798,50 @@ def run_orphan_sweep(db: DbSession | None = None) -> list[dict]:
             mission_service.settle_mission(mission)
             touched_missions[mission_id] = mission.state
 
+        # Heal stranded aggregates: a mission whose tasks are ALL
+        # terminal while its stored STATE never followed (still
+        # pending/running — e.g. a row stranded before the aggregate
+        # could settle). Neither the task-driven criteria above (every
+        # task terminal, none orphanable) nor the retry scan below
+        # (state not terminal) can see it, so it never finalizes and
+        # haunts the UI as a zombie. The predicate is deliberately
+        # narrow: stored state NON-terminal AND the mission HAS tasks
+        # AND every task is terminal — the tasks made progress, the
+        # aggregate did not follow. Consequences of each guard:
+        #   - a fresh "pending" mission (all tasks "pending") fails the
+        #     all-terminal test ("pending" is an active task state), so
+        #     normally-queued missions are never touched;
+        #   - a "pending" mission mixing pending and terminal tasks
+        #     fails it too (dispatch owns that case — the dialer keeps
+        #     offering the pending tasks);
+        #   - a taskless mission is skipped (a vacuous all() must not
+        #     read as "finished").
+        # settle_mission is the same shared tail every agent-frame
+        # handler uses; the finalize then goes through the retry scan's
+        # path (retry=True) so a failing attempt honours
+        # FINALIZE_RETRY_BACKOFF_SEC instead of being re-attempted on
+        # every 15 s pass. The heal is logged as a WARNING (recovery
+        # path — must be visible).
+        stranded: dict[str, tuple[str, str]] = {}
+        for mission in (
+            db.query(CaptureMission)
+            .filter(
+                CaptureMission.finalized_at.is_(None),
+                CaptureMission.state.notin_(mission_service.TERMINAL_TASK_STATES),
+            )
+            .all()
+        ):
+            tasks = mission.tasks
+            if not tasks or not all(
+                task.state in mission_service.TERMINAL_TASK_STATES for task in tasks
+            ):
+                continue
+            before = mission.state
+            mission_service.settle_mission(mission)
+            if mission.state == before:
+                continue  # aggregate already agreed; nothing to heal
+            stranded[mission.id] = (before, mission.state)
+
         # Retry scan: terminal missions that were never finalized (a
         # previous finalize attempt failed) — the idempotent claim makes a
         # re-attempt harmless and gives the sweep its self-healing role.
@@ -806,9 +870,27 @@ def run_orphan_sweep(db: DbSession | None = None) -> list[dict]:
                 state,
                 f"agent {transition['agent_cn']} orphaned",
             )
+    for mission_id, (before, after) in stranded.items():
+        # The heal is itself a state transition an open live view must
+        # see, and a recovery path that must stay visible in the logs.
+        mission_live.publish_status(
+            mission_id,
+            after,
+            f"sweep healed stranded aggregate ({before} -> {after})",
+        )
+        log.warning(
+            "orphan sweep: healed stranded mission %s (state %s -> %s;"
+            " all tasks terminal)",
+            mission_id,
+            before,
+            after,
+        )
     handled: set[str] = set()
     for mission_id in dict.fromkeys(t["mission_id"] for t in transitions):
         _sweep_finalize_and_publish(mission_id, retry=False)
+        handled.add(mission_id)
+    for mission_id in stranded:
+        _sweep_finalize_and_publish(mission_id, retry=True)
         handled.add(mission_id)
     for mission_id in retry_ids:
         if mission_id in handled:

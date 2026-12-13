@@ -169,6 +169,13 @@ _AGENT_TASK_STATES = (
 # self-heals on the next handler's settle.
 # Reentrant so a decorated helper entering another decorated helper cannot
 # self-deadlock.
+#
+# The orphan sweep's heal path (capture_lifecycle) also computes an
+# aggregate OUTSIDE this lock. That is safe without serializing:
+# the heal fires only when every task already reads TERMINAL, terminal
+# task states are immutable, so both writers compute identical
+# aggregates from the same committed rows, and finalize's claim
+# (finalized_at IS NULL) is idempotent.
 _MISSION_STATE_LOCK = threading.RLock()
 
 

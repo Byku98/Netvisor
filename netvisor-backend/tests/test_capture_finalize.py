@@ -15,6 +15,7 @@ NETVISOR_PACKET_SOURCE is forced to "scapy" like the other parser tests
 """
 
 import gzip
+import logging
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -213,6 +214,47 @@ def _make_mission(
             )
         session.commit()
         return mission.id
+
+
+def _make_mission_tasks(
+    owner_id: str,
+    *,
+    mission_state: str,
+    task_states: list[str],
+    reason: str = "stranded heal test",
+) -> str:
+    """A mission with an ARBITRARY stored aggregate vs per-task states —
+    the stranded/mixed shapes the sweep's stranded-aggregate heal must
+    decide on (heal vs spare). Committed (direct-DB path)."""
+    with SessionLocal() as session:
+        mission = CaptureMission(
+            owner_user_id=owner_id,
+            reason=reason,
+            state=mission_state,
+        )
+        session.add(mission)
+        session.flush()
+        for state in task_states:
+            session.add(
+                CaptureMissionTask(
+                    mission_id=mission.id,
+                    agent_cn=_unique_cn(),
+                    filter_json={"proto": "tcp", "ports": [443], "capture_all": False},
+                    state=state,
+                )
+            )
+        session.commit()
+        return mission.id
+
+
+def _stranded(mission_id: str, state: str = "running") -> None:
+    """Force the stranded shape on an existing mission: the stored
+    aggregate disagrees with its (all-terminal) tasks — the state a
+    pre-fix crash left behind (settle never ran)."""
+    with SessionLocal() as session:
+        mission = session.get(CaptureMission, mission_id)
+        mission.state = state
+        session.commit()
 
 
 def _sorted_elements(elements: dict) -> dict:
@@ -1181,6 +1223,168 @@ class TestOrphanSweep:
 
         # Backoff cleared -> the sweep's retry scan finalizes it for real.
         monkeypatch.setattr(capture_lifecycle, "_build_merged_capture", real_build)
+        capture_lifecycle._finalize_backoff[mission_id] = 0.0
+        capture_lifecycle.run_orphan_sweep()
+        mission = _db_read(lambda s: s.get(CaptureMission, mission_id))
+        assert mission.session_id is not None
+        assert len(_sessions_for_mission(mission_id)) == 1
+
+
+class TestStrandedAggregateHeal:
+    """The sweep's blind spot: a mission whose tasks are ALL terminal
+    while its stored aggregate never followed (state still "running"/
+    "pending") is invisible to the task-driven orphan criteria (no
+    orphanable task left) AND to the terminal-state retry scan (state
+    not terminal) — it never finalizes, keeps its chunks and haunts the
+    UI as a zombie (field evidence: a mission stranded "running" with
+    both tasks "stopped" for hours). The sweep must settle such an
+    aggregate and finalize the mission through the retry path, while
+    never touching normally-queued missions."""
+
+    def test_stranded_running_mission_with_all_tasks_stopped_heals(
+        self, finalize_env, user, monkeypatch, caplog
+    ):
+        """One sweep pass heals the stranded aggregate: state settles
+        terminal, the mission finalizes into a session, and the recovery
+        is visible (WARNING log + live-feed status). The task itself is
+        never orphaned; the finalized mission is retention-eligible."""
+        u, _ = user
+        cn = _unique_cn()
+        mission_id = _make_mission(u.id, cn, task_state="stopped")
+        _stranded(mission_id, "running")
+        _store_chunk(mission_id, cn, 0, _chunk_gz([F_A_B]))
+
+        published: list[tuple] = []
+        monkeypatch.setattr(
+            mission_live, "publish_status", lambda *args, **kw: published.append(args)
+        )
+
+        caplog.set_level(logging.WARNING)
+        transitions = capture_lifecycle.run_orphan_sweep()
+        assert [t for t in transitions if t["mission_id"] == mission_id] == []
+
+        mission = _db_read(lambda s: s.get(CaptureMission, mission_id))
+        assert mission.state == "stopped"
+        assert mission.ended_at is not None
+        assert mission.finalized_at is not None
+        assert mission.session_id is not None
+        assert _latest_task(cn).state == "stopped"  # task untouched
+        assert len(_sessions_for_mission(mission_id)) == 1
+        # No orphaning happened — the task was never a sweep candidate.
+        assert _audit_rows(mission_id, "mission_orphaned") == []
+        assert len(_audit_rows(mission_id, "mission_finalized")) == 1
+        # The heal surfaced on the live feed and as a WARNING naming the
+        # mission and the healed transition (recovery path).
+        assert any(
+            args[0] == mission_id and args[1] == "stopped" for args in published
+        )
+        assert any(
+            record.levelno == logging.WARNING
+            and mission_id in record.getMessage()
+            and "running" in record.getMessage()
+            and "stopped" in record.getMessage()
+            for record in caplog.records
+        )
+
+        # Finalized => retention-eligible: past the retention horizon the
+        # raw chunk files are removable (the session holds the capture).
+        monkeypatch.setattr(settings, "capture_retention_days", 1)
+        with SessionLocal() as session:
+            row = session.get(CaptureMission, mission_id)
+            row.ended_at = datetime.now(UTC) - timedelta(days=2)
+            session.commit()
+        with SessionLocal() as db:
+            pruned = capture_lifecycle.sweep_capture_artifacts(db)
+        assert pruned["missions"] == [mission_id]
+        assert not list(
+            (settings.capture_chunks_dir / mission_id).glob("**/*.pcap.gz")
+        )
+
+    def test_fresh_pending_mission_with_all_pending_tasks_untouched(
+        self, finalize_env, user
+    ):
+        """A freshly created mission (state pending, all tasks pending)
+        is NORMAL — queued, not yet dispatched. The heal must never touch
+        it (pending is an active task state, not a terminal one)."""
+        u, _ = user
+        cn = _unique_cn()
+        mission_id = _make_mission(u.id, cn, task_state="pending")
+        # No agent row at all: the harshest sweep conditions must still
+        # leave a queued mission alone.
+        capture_lifecycle.run_orphan_sweep()
+        mission = _db_read(lambda s: s.get(CaptureMission, mission_id))
+        assert mission.state == "pending"
+        assert mission.finalized_at is None
+        assert mission.session_id is None
+        assert mission.ended_at is None
+        assert _latest_task(cn).state == "pending"
+        assert _audit_rows(mission_id, "mission_finalized") == []
+        assert _audit_rows(mission_id, "mission_orphaned") == []
+
+    def test_pending_mission_with_mixed_pending_and_terminal_tasks_untouched(
+        self, finalize_env, user
+    ):
+        """A pending aggregate with one terminal and one still-pending
+        task is Bug-1 territory (dispatch keeps offering the pending
+        task) — not all tasks are terminal, so the heal must not settle
+        it."""
+        u, _ = user
+        mission_id = _make_mission_tasks(
+            u.id, mission_state="pending", task_states=["completed", "pending"]
+        )
+        capture_lifecycle.run_orphan_sweep()
+        mission = _db_read(lambda s: s.get(CaptureMission, mission_id))
+        assert mission.state == "pending"
+        assert mission.finalized_at is None
+        assert mission.session_id is None
+        states = _db_read(
+            lambda s: sorted(
+                t.state
+                for t in s.query(CaptureMissionTask)
+                .filter_by(mission_id=mission_id)
+                .all()
+            )
+        )
+        assert states == ["completed", "pending"]
+        assert _audit_rows(mission_id, "mission_finalized") == []
+        assert _audit_rows(mission_id, "mission_orphaned") == []
+
+    def test_healed_finalize_failure_honours_backoff(
+        self, finalize_env, user, monkeypatch
+    ):
+        """A stranded mission whose heal-finalize FAILS must not be
+        re-attempted on the next 15 s pass: the failure records the
+        FINALIZE_RETRY_BACKOFF_SEC backoff (same mechanism as the retry
+        scan) and a later pass finalizes it once the backoff clears."""
+        u, _ = user
+        cn = _unique_cn()
+        mission_id = _make_mission(u.id, cn, task_state="stopped")
+        _stranded(mission_id, "running")
+        _store_chunk(mission_id, cn, 0, _chunk_gz([F_A_B]))
+        real_build = capture_lifecycle._build_merged_capture
+
+        def failing_build(candidate):
+            if candidate == mission_id:
+                raise RuntimeError("simulated storage failure")
+            return real_build(candidate)
+
+        # Pass 1: the heal settles the aggregate and the finalize fails.
+        monkeypatch.setattr(capture_lifecycle, "_build_merged_capture", failing_build)
+        capture_lifecycle.run_orphan_sweep()
+        mission = _db_read(lambda s: s.get(CaptureMission, mission_id))
+        assert mission.state == "stopped"
+        assert mission.finalized_at is None
+        assert len(_audit_rows(mission_id, "mission_finalize_failed")) == 1
+
+        # Pass 2 (15 s later): the backoff suppresses the retry — no
+        # second attempt (no new failure audit), no session.
+        monkeypatch.setattr(capture_lifecycle, "_build_merged_capture", real_build)
+        capture_lifecycle.run_orphan_sweep()
+        mission = _db_read(lambda s: s.get(CaptureMission, mission_id))
+        assert mission.finalized_at is None
+        assert len(_audit_rows(mission_id, "mission_finalize_failed")) == 1
+
+        # Backoff cleared -> a later pass finalizes it for real.
         capture_lifecycle._finalize_backoff[mission_id] = 0.0
         capture_lifecycle.run_orphan_sweep()
         mission = _db_read(lambda s: s.get(CaptureMission, mission_id))
