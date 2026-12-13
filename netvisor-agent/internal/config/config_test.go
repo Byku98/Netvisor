@@ -92,3 +92,25 @@ func TestBrokenJSONRejected(t *testing.T) {
 		t.Fatal("expected parse error")
 	}
 }
+
+func TestListenPort(t *testing.T) {
+	// The self-traffic exclusion (issue #18) keys off this port.
+	cases := []struct {
+		addr string
+		want int
+	}{
+		{":7600", 7600},        // the default (port-only)
+		{"0.0.0.0:7600", 7600}, // host:port
+		{"[::]:7600", 7600},    // ipv6 bind
+		{":0", 0},              // wildcard port: not a stable identity
+		{"no-port-here", 0},    // unparsable: no exclusion, not a guess
+		{"", 0},                // invalid config (Validate rejects it anyway)
+	}
+	for _, tc := range cases {
+		cfg := Default()
+		cfg.ListenAddr = tc.addr
+		if got := cfg.ListenPort(); got != tc.want {
+			t.Errorf("ListenPort(%q) = %d, want %d", tc.addr, got, tc.want)
+		}
+	}
+}

@@ -110,6 +110,67 @@ func TestMatcherCaptureAll(t *testing.T) {
 	}
 }
 
+func TestMatcherSelfExclusionCaptureAll(t *testing.T) {
+	f := Filter{CaptureAll: true, SelfPort: 7600}
+	if f.Matches(makeTCPPacket("10.0.0.1", "10.0.0.2", 7600, 53336, 6)) {
+		t.Fatal("capture_all must EXCLUDE src port == listen port (agent->NV chunk bulk)")
+	}
+	if f.Matches(makeTCPPacket("10.0.0.1", "10.0.0.2", 53336, 7600, 6)) {
+		t.Fatal("capture_all must EXCLUDE dst port == listen port (NV->agent offer/ping)")
+	}
+	if f.Matches(makeIPv6Packet("fd00::1", "fd00::2", 7600, 53336, 6)) {
+		t.Fatal("ipv6 self traffic must be excluded too")
+	}
+	if f.Matches(makeIPv6Packet("fd00::1", "fd00::2", 53336, 7600, 17)) {
+		t.Fatal("ipv6 udp self traffic must be excluded too")
+	}
+	if !f.Matches(makeTCPPacket("10.0.0.1", "10.0.0.2", 53336, 53337, 6)) {
+		t.Fatal("capture_all must still match non-self traffic")
+	}
+	if !f.Matches(makeTCPPacket("10.0.0.1", "10.0.0.2", 12345, 443, 17)) {
+		t.Fatal("non-self udp traffic must still match")
+	}
+	// Only TCP/UDP carry ports: an ICMP packet is never the agent's
+	// transport, even when its first L4 bytes resemble the port.
+	if !f.Matches(makeTCPPacket("10.0.0.1", "10.0.0.2", 7600, 53336, 1)) {
+		t.Fatal("non-tcp/udp packets must never be self-excluded")
+	}
+}
+
+func TestMatcherSelfExclusionExplicitFilter(t *testing.T) {
+	// The exclusion wins even though 7600 is not an approved port.
+	f := Filter{Proto: "tcp", Ports: []int{443}, SelfPort: 7600}
+	if f.Matches(makeTCPPacket("10.0.0.1", "10.0.0.2", 7600, 53336, 6)) {
+		t.Fatal("src port == listen port must be excluded from an explicit filter too")
+	}
+	if f.Matches(makeTCPPacket("10.0.0.1", "10.0.0.2", 53336, 7600, 6)) {
+		t.Fatal("dst port == listen port must be excluded from an explicit filter too")
+	}
+	if !f.Matches(makeTCPPacket("10.0.0.1", "10.0.0.2", 12345, 443, 6)) {
+		t.Fatal("approved-port traffic must still match")
+	}
+	if f.Matches(makeTCPPacket("10.0.0.1", "10.0.0.2", 12345, 22, 6)) {
+		t.Fatal("non-approved port must still not match")
+	}
+}
+
+func TestMatcherSelfExclusionAmbiguity(t *testing.T) {
+	f := Filter{CaptureAll: true, SelfPort: 7600}
+	// Non-first fragments have no port fields (the bytes at the L4 offset
+	// are payload) — not identifiable as self; libpcap's `not port` keeps
+	// them too. Same for truncated packets.
+	if !f.Matches(makeTCPPacket("10.0.0.1", "10.0.0.2", 7600, 53336, 6, 8)) {
+		t.Fatal("non-first fragment must not be self-excluded (no ports present)")
+	}
+}
+
+func TestMatcherSelfExclusionDisabled(t *testing.T) {
+	f := Filter{CaptureAll: true} // SelfPort == 0: pre-#18 behavior
+	if !f.Matches(makeTCPPacket("10.0.0.1", "10.0.0.2", 7600, 53336, 6)) {
+		t.Fatal("SelfPort 0 must keep the old capture-all behavior")
+	}
+}
+
 func TestMatcherIPv6(t *testing.T) {
 	f := Filter{Proto: "tcp", Ports: []int{443}}
 	if !f.Matches(makeIPv6Packet("fd00::1", "fd00::2", 12345, 443, 6)) {

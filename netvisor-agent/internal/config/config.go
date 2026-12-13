@@ -9,6 +9,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"reflect"
 	"strconv"
@@ -146,6 +147,25 @@ func applyEnv(cfg *Config) {
 			}
 		}
 	}
+}
+
+// ListenPort extracts the TCP port the agent's TLS listener binds (the
+// port half of listen_addr). It identifies the agent's OWN transport for
+// the capture self-exclusion (issue #18): NetVisor's source address is not
+// stable from the agent's perspective (k8s pod restarts renumber it), the
+// listen port is. Returns 0 when listen_addr carries no parsable port in
+// [1,65535] — such a config also fails at listener startup, and 0 disables
+// the exclusion instead of guessing.
+func (c Config) ListenPort() int {
+	_, port, err := net.SplitHostPort(c.ListenAddr)
+	if err != nil {
+		return 0
+	}
+	p, err := strconv.Atoi(port)
+	if err != nil || p < 1 || p > 65535 {
+		return 0
+	}
+	return p
 }
 
 // Validate rejects values that would make the agent unsafe or unusable.
