@@ -6,7 +6,11 @@ package capture
 // ACCEPTS frames that POSSIBLY match the filter — a conservative
 // over-approximation of the userspace matcher: it may pass packets the
 // matcher then drops, but it never drops a packet the matcher would
-// accept. Attaching is an optimization; correctness comes from Matches().
+// accept — with one documented exception: malformed IP frames (bad
+// version nibble, IHL < 5) can be REJECTED by the exclusion program under
+// capture_all where the userspace matcher would have accepted them
+// (harmless garbage; same class as libpcap's own generated code).
+// Attaching is an optimization; correctness comes from Matches().
 //
 // Self-traffic exclusion (issue #18): when the filter carries SelfPort
 // (the agent's own TLS listen port), the emitted program ALSO rejects
