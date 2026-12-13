@@ -26,7 +26,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from scapy.all import PcapReader
+from scapy.all import IP, UDP, Ether, PcapReader, Raw
 from scapy.utils import PcapWriter
 
 # Reuse the TLS loopback FakeAgent + helpers from the dialer suite (the
@@ -40,7 +40,12 @@ from test_capture_dialer import (  # noqa: E402
     wait_task_state,
     wait_until,
 )
-from test_mission_live import _BASE_TS, Flow, _chunk_gz  # noqa: E402
+from test_mission_live import (  # noqa: E402
+    _BASE_TS,
+    _MAC_GENERIC,
+    Flow,
+    _chunk_gz,
+)
 
 from src.config import settings
 from src.db.engine import SessionLocal
@@ -1577,6 +1582,30 @@ def _big_chunk_gz(
     return gzip.compress(b"".join(blocks), 1)
 
 
+def _ttl_chunk_gz(
+    frames: list[tuple[str, str, int]], base_ts: float
+) -> bytes:
+    """A gzipped classic pcap with one UDP frame per (src_ip, dst_ip, ttl)
+    — explicit per-packet TTLs, for the majority-TTL tie fixture (the
+    generic MAC carries no OUI signal, so the TTL rule alone classifies
+    the source)."""
+    buf = io.BytesIO()
+    writer = PcapWriter(buf, linktype=1, sync=True)
+    ts = base_ts
+    for src_ip, dst_ip, ttl in frames:
+        pkt = (
+            Ether(src=_MAC_GENERIC, dst=_MAC_GENERIC)
+            / IP(src=src_ip, dst=dst_ip, ttl=ttl)
+            / UDP(sport=51000, dport=9090)
+            / Raw(b"payload")
+        )
+        pkt.time = ts
+        writer.write(pkt)
+        ts += 0.1
+    writer.flush()
+    return gzip.compress(buf.getvalue(), mtime=0)
+
+
 def _make_mission_agents(
     owner_id: str, agent_cns: list[str], *, task_state: str = "completed"
 ) -> str:
@@ -1764,6 +1793,68 @@ class TestStreamingFinalize:
         resp = client.get(f"/api/sessions/{row.id}/packets")
         assert resp.status_code == 200
         assert resp.json()["total"] == len(fixture_packets)
+
+    def test_streaming_finalize_parity_self_traffic_and_ttl_ties(
+        self, finalize_env, user
+    ):
+        """Parity on the two shapes the 2026-12-13 standards review found
+        divergent between the streamed fold (mission_live primitives) and
+        the reference build_topology engine:
+
+        (a) SELF-TRAFFIC (the host talking to itself on a captured port,
+        here DNS/53): build_topology skips the packet before the protocol
+        counter (topology.py's `continue` path), so stats.protocols must
+        not list its protocol — while still counting it in
+        totalPackets/totalBytes/node stats like the reference does;
+
+        (b) TIED MAJORITY TTL ordered 128-first: classify_all (the build
+        engine) keeps packet-order ttl_values, so the first-seen value
+        wins the Counter tie and a tied 128/64 host classifies "client";
+        the streamed classification must keep first-seen order too (no
+        pre-sort — a sort made the same host classify "unknown")."""
+        u, _ = user
+        cn_a, cn_b = _unique_cn(), _unique_cn()
+        mission_id = _make_mission_agents(u.id, [cn_a, cn_b])
+        self_flow = Flow("10.0.0.5", "10.0.0.5", dport=53)  # self-traffic: DNS
+        bodies = [
+            (cn_a, 0, _chunk_gz([F_A_B, F_A_B])),
+            (cn_a, 1, _chunk_gz([self_flow], base_ts=_BASE_TS + 1.0)),
+            (
+                cn_b,
+                0,
+                _ttl_chunk_gz(
+                    [("10.0.0.8", "10.0.0.5", 128), ("10.0.0.8", "10.0.0.5", 64)],
+                    base_ts=_BASE_TS + 0.5,
+                ),
+            ),
+        ]
+        for cn, seq, gz in bodies:
+            _store_chunk(mission_id, cn, seq, gz)
+
+        outcome = capture_lifecycle.finalize_mission(mission_id)
+        assert outcome["status"] == "finalized"
+        row = _sessions_for_mission(mission_id)[0]
+
+        expected = _legacy_finalize_topology(bodies).model_dump()
+        doc = json.loads(Path(row.topology_json_path).read_text(encoding="utf-8"))
+        # (a) the self-traffic DNS packet is excluded from protocol counts
+        # (but present in totals: 2 + 2 UDP + 1 self = 5 packets).
+        assert doc["stats"]["protocols"] == {"UDP": 4}
+        assert "DNS" not in doc["stats"]["protocols"]
+        assert doc["stats"]["totalPackets"] == 5
+        # (b) the tied-TTL host classifies from FIRST-SEEN ttl order
+        # (128 first -> majority 128 -> "client"), matching the reference.
+        nodes = {n["data"]["id"]: n["data"] for n in doc["elements"]["nodes"]}
+        expected_nodes = {
+            n["data"]["id"]: n["data"] for n in expected["elements"]["nodes"]
+        }
+        assert nodes["10.0.0.8"]["type"] == expected_nodes["10.0.0.8"]["type"]
+        assert nodes["10.0.0.8"]["type"] == "client"
+        # Full-document parity: everything else aggregates identically.
+        assert _sorted_elements(doc["elements"]) == _sorted_elements(
+            expected["elements"]
+        )
+        assert doc["stats"] == expected["stats"]
 
     def test_single_chunk_finalize_keeps_original_bytes(
         self, finalize_env, user
