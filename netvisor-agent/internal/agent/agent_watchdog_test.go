@@ -66,6 +66,8 @@ func TestMissionOrphansWhenKeepaliveLost(t *testing.T) {
 
 	m := h.signedMission(nil)
 	h.ag.offer(m, "netvisor-mission-service") // offer counts as an NV frame
+	// Two-phase start: the capture (and its watchdog) open on release.
+	h.ag.releaseMission("11111111-2222-3333-4444-555555555555")
 	waitFor(t, 3*time.Second, "mission to reach running", func() bool {
 		return h.audit.contains("mission_start")
 	})
@@ -98,6 +100,8 @@ func TestMissionCleanStopTearsDownWatchdog(t *testing.T) {
 
 	m := h.signedMission(nil)
 	h.ag.offer(m, "netvisor-mission-service")
+	// Two-phase start: the capture (and its watchdog) open on release.
+	h.ag.releaseMission("11111111-2222-3333-4444-555555555555")
 	waitFor(t, 3*time.Second, "mission to reach running", func() bool {
 		return h.audit.contains("mission_start")
 	})

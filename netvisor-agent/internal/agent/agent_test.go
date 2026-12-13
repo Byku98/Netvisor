@@ -296,6 +296,8 @@ func TestOfferEmptyInterfacesResolveAllApproved(t *testing.T) {
 	if !h.audit.contains("mission_accept") {
 		t.Fatal("empty selection must be accepted when the manifest approves interfaces")
 	}
+	// Two-phase start: the capture opens only on mission_release.
+	h.ag.releaseMission("11111111-2222-3333-4444-555555555555")
 	// The resolved list becomes the mission's capture set: one source per
 	// approved interface must be opened.
 	waitFor(t, 3*time.Second, "capture sources for all approved interfaces", func() bool {
@@ -348,6 +350,8 @@ func TestOfferEmptyInterfacesCaptureEverything(t *testing.T) {
 	if !h.audit.contains("mission_accept") {
 		t.Fatal("empty-selection capture-all mission must be accepted")
 	}
+	// Two-phase start: the capture opens only on mission_release.
+	h.ag.releaseMission("11111111-2222-3333-4444-555555555555")
 	waitFor(t, 3*time.Second, "capture sources for all approved interfaces", func() bool {
 		h.sourcesMu.Lock()
 		defer h.sourcesMu.Unlock()

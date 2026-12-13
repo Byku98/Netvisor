@@ -49,6 +49,7 @@ Design spec: `.opencode/memory/backend/plans/2026-12-02-live-capture-design.md`
 | 0x13  | `mission_stop`     | NV → agent   | JSON      |
 | 0x14  | `mission_status`   | agent → NV   | JSON      |
 | 0x15  | `mission_complete` | agent → NV   | JSON      |
+| 0x16  | `mission_release`  | NV → agent   | JSON      |
 | 0x20  | `chunk`            | agent → NV   | **binary**|
 | 0x21  | `chunk_ack`        | NV → agent   | JSON      |
 | 0x30  | `error`            | both         | JSON      |
@@ -176,6 +177,13 @@ canonicalization.
  "code": "filter_not_allowed", "detail": "ports [22] not in approved list"}
 ```
 
+An accept is a PREPARATION, not a capture start (two-phase synchronized
+start, issue #16): the agent validates the mission, builds its filter and
+chunk buffer, and holds its concurrency slot — but opens NO packet source
+until the `mission_release` frame arrives (§3b). The mission state
+reported to NV is `starting` from the accept until the release opens the
+capture (`running` on the first status frame afterwards).
+
 Refusal codes (stable, exhaustive):
 
 | Code                | Meaning |
@@ -193,6 +201,72 @@ Refusal codes (stable, exhaustive):
 
 Every accept AND refuse is written to the agent's audit log and host
 syslog (decision #13.7).
+
+### Mission release (two-phase synchronized start, issue #16)
+
+```json
+{"type": "mission_release", "mission_id": "..."}
+```
+
+NV sends `mission_release` (type `0x16`) to a host whose offer was
+accepted, telling the agent to OPEN its prepared capture now. The frame
+is **mTLS-authenticated but NOT ed25519-signed**: the signed offer
+already authorized the mission's window and limits; the release only
+picks the start moment, and the connection's peer-CN check
+(`netvisor-mission-service`) authenticates the sender. The agent answers
+nothing on the wire — its first `mission_status` frame (`running`) is
+the confirmation that the capture opened.
+
+Flow (the synchronized snapshot of a multi-host mission):
+
+1. NV offers to every selected host (§3 mission offer).
+2. Each agent accepts and PREPARES (§3 accept) — no packet source is
+   opened, nothing is captured.
+3. When every task has settled its arm phase — accepted, or refused
+   (a refused host can never arm, so it settles the phase negatively
+   instead of delaying the healthy hosts until the arm timeout) — NV
+   sends `mission_release` to every accepted host's live connection.
+4. Agents open their packet sources (in unspecified micro-order; the
+   release-frame ordering gives same-second starts — best effort, no
+   clock-sync guarantee) and stream as usual. The effective capture
+   window starts at RELEASE: `end = min(release + max_mission_seconds,
+   window_end)` — the arm delay shortens the capture, it never extends
+   it past the signed `window_end`.
+
+Arm phase and its failure modes:
+
+- **Arm timeout** (NV-side, `capture_arm_timeout_sec`, default 60 s,
+  timer anchored at mission creation): if not every host settled by
+  then, NV releases the hosts that DID arm and marks the never-armed
+  tasks `failed` with the task detail `did not arm within {N}s`. A host
+  counts as armed only if its accept was processed AND its connection is
+  live at the release moment. Zero armed hosts fail the whole mission.
+- **Agent release-timeout safety net**: if no release arrives within
+  `arm_timeout_seconds + release_grace_seconds` of the accept (agent
+  config; defaults 60 s + 30 s — the agent's `arm_timeout_seconds`
+  must be >= NV's `capture_arm_timeout_sec`, and operators who override
+  NV's timeout must mirror it agent-side), the agent aborts the prepared
+  mission itself: audit event `mission_release_timeout`, the buffer is
+  still empty so nothing is lost, the concurrency slot is freed, and the
+  agent reports the terminal `mission_status(failed)` +
+  `mission_complete(failed)` so NV's task slot frees.
+- **Release for an unknown mission** (the agent restarted since the
+  offer, or the mission already aborted): keeps the audit event
+  (`mission_release_unknown`) AND answers with a terminal
+  `mission_status` (`state: "failed"`, detail "mission unknown to this
+  agent (agent restarted?)") — the same recovery as an unknown
+  `mission_stop` (§3). A duplicate release for an already-released or
+  terminal mission is an idempotent no-op.
+- **Stop while armed**: a `mission_stop` for a prepared (not yet
+  released) mission aborts it cleanly and reports `stopped` — the
+  capture never opened, the buffer stays empty.
+- The keepalive watchdog (§5) does not run during the arm phase (it is
+  owned by the capture runner); the release timeout above is the
+  arm-phase safety net. A backend restart during the arm phase loses
+  NV's in-memory arm bookkeeping — affected missions degrade to the
+  orphan sweep plus the agent-side release timeout (both sides end
+  cleanly, nothing is captured twice).
+
 
 ### Mission stop
 
@@ -218,7 +292,10 @@ task's slot.
 ```
 
 States: `starting` → `running` → `completed` | `stopped` | `orphaned` | `failed`.
-`bytes` counts uncompressed pcap bytes captured (the size-cap metric).
+`starting` means accepted-and-prepared (two-phase start §3b: awaiting the
+`mission_release`); `running` means the capture is open (the first status
+frame after the release). `bytes` counts uncompressed pcap bytes captured
+(the size-cap metric).
 
 `mission_complete` is the FINAL message of a finished mission — Branch 2's
 finalization signal. It is sent AFTER the terminal `mission_status` and
@@ -435,6 +512,14 @@ before.
   new fields with `omitempty`) keep v1. Any breaking change bumps the
   protocol number; mismatched versions refuse with `error`
   (`code=protocol_version`) and close.
+- **The mission offer/release flow is version-coupled (issue #16):** NV
+  and the agents ship TOGETHER. Since the two-phase start, an accepted
+  mission captures only after `mission_release` (§3b) — an old agent
+  that opens its capture directly on accept would start immediately and
+  then treat the release frame as an unknown frame type (fatal per §1),
+  and an old NV would never send a release a new agent is waiting for.
+  There is no mixed-version fallback (the single-phase flow is retired):
+  upgrade NV and the agents in the same maintenance window.
 
 ## 11. Timing constants (defaults, all config-overridable agent-side)
 
@@ -451,3 +536,5 @@ before.
 | max_mission_seconds | 900 | duration cap |
 | max_mission_bytes | 100 MiB | size cap |
 | max_concurrent_missions | 2 | parallel missions |
+| arm_timeout_seconds | 60 | release-timeout base (§3b; mirror NV's capture_arm_timeout_sec) |
+| release_grace_seconds | 30 | added to the base: abort deadline after the accept (§3b) |

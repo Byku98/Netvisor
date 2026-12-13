@@ -7,7 +7,13 @@ REST API (all under the API base: `/api` local, `/backend/api` prod):
   default 15 MB), searchFields (fields the free-text packet search matches:
   info, srcIp, dstIp, srcPort, dstPort, protocol, payloadText, hexBytes —
   FE renders the searchbar hint from it), ga4MeasurementId
-  (NETVISOR_GA4_MEASUREMENT_ID; empty string when unset). GA4 analytics is
+  (NETVISOR_GA4_MEASUREMENT_ID; empty string when unset), and the
+  live-capture mission caps maxMissionDurationSec
+  (NETVISOR_CAPTURE_MAX_MISSION_DURATION_SEC, default 900),
+  maxHostsPerMission (NETVISOR_CAPTURE_MAX_HOSTS_PER_MISSION, default 10)
+  and maxMissionBytes — the PER-MISSION byte budget
+  (NETVISOR_CAPTURE_MAX_MISSION_BYTES_TOTAL, default 300 MiB) that splits
+  evenly across the mission's hosts (issue #16/#29). GA4 analytics is
   env-gated and DEMO-ONLY by policy — the Measurement ID is set only on the
   operator's public demo deployment; the repo contains no ID and
   compose/.env.example/README deliberately do not mention the variable
@@ -145,12 +151,27 @@ ownership — foreign or missing ids answer 404, no existence leak):
   `{proto: tcp|udp|any, ports?: [int], hosts?: [ip], capture_all: bool}`
   (PROTOCOL.md §8 — an empty filter matches NOTHING, so missions must
   constrain ports or set capture_all; hosts = bare IPs, single address
-  family). 201 MissionOut. 400 validation (unknown agent, no listen
-  endpoint, no approved manifest, port not in the agent's approved_ports,
-  unfiltered capture not allowed, bad host/interface); 409 per-agent
-  concurrency cap (capture_max_concurrent_per_agent, default 2 —
-  "stopping" tasks still hold their slot until the agent confirms).
-  The dialer dispatches signed offers fire-and-forget after commit.
+  family). 201 MissionOut. 400 mission-level validation (empty reason,
+  duration over capture_max_mission_duration_sec, duplicate agent CN,
+  hosts cap capture_max_hosts_per_mission (default 10) exceeded) as a
+  plain string detail; 400 with a PER-HOST REASON LIST
+  `[{agent_cn, reason}]` (schemas.capture.PreFlightIssue) when any task
+  fails the create-time pre-flight (issue #16, frozen decision #6 — the
+  hard block that closes the offline-agent bypass, issue #15's residual):
+  the registry-row checks (unknown agent, no listen endpoint, no approved
+  manifest, port not in the agent's approved_ports, unfiltered capture
+  not allowed, bad host/interface) PLUS the agent status must be
+  "online"; 409 per-agent concurrency cap
+  (capture_max_concurrent_per_agent, default 2 — "stopping" tasks still
+  hold their slot until the agent confirms).
+  The dialer dispatches signed offers fire-and-forget after commit, then
+  runs the two-phase start: offers -> accepts (agents PREPARE, capture
+  closed) -> mission_release to every armed host when all tasks settled
+  (audit `mission_released`), or at capture_arm_timeout_sec
+  (NETVISOR_CAPTURE_ARM_TIMEOUT_SEC, default 60, anchored at creation)
+  the partial-arm policy (release the armed hosts; never-armed tasks fail
+  with task detail "did not arm within {N}s" + audit `mission_arm_timeout`;
+  zero armed hosts fail the whole mission).
 - MissionOut shape (create/list/detail/stop): `{id, reason, state,
   created_at, started_at, ended_at, requested_duration_sec, bundled_bytes,
   session_id, session_filename, tasks: [{id, agent_cn, state, filter_json,
@@ -164,7 +185,9 @@ ownership — foreign or missing ids answer 404, no existence leak):
   per-host record the dialer persists: mission_complete closing counters
   (`packets, bytes, chunks_sent, chunks_acked, chunks_buffered,
   chunks_dropped, detail` — whichever the frame carried) and/or
-  mission_refuse (`refuse_code, refuse_detail`); null until reported.
+  mission_refuse (`refuse_code, refuse_detail`), or the arm-phase
+  failure (`detail: "did not arm within {N}s"`, issue #16); null until
+  reported.
 - `GET  /api/capture/missions` — the caller's own missions, newest first.
 - `GET  /api/capture/missions/{id}` — detail, 404 own-only.
 - `POST /api/capture/missions/{id}/stop` — records the stop REQUEST:

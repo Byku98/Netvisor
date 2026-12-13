@@ -4,28 +4,76 @@ import type {
   CaptureAgentOut,
   MissionCreateRequest,
   MissionOut,
+  PreFlightIssue,
 } from "@/types/capture.types";
 
 const API_BASE = import.meta.env.VITE_API_URL ?? "/api";
 
-/** Error carrying the HTTP status so views can react (401 → sign-in hint). */
+/**
+ * Error carrying the HTTP status so views can react (401 → sign-in hint).
+ * `issues` carries the per-host pre-flight list when the error detail was
+ * the list shape (POST /capture/missions hard block, issue #16) — null for
+ * every other error (mission-level 400s keep plain string details).
+ */
 export class CaptureApiError extends Error {
   status: number;
+  issues: PreFlightIssue[] | null;
 
-  constructor(status: number, message: string) {
+  constructor(
+    status: number,
+    message: string,
+    issues: PreFlightIssue[] | null = null,
+  ) {
     super(message);
     this.status = status;
+    this.issues = issues;
   }
+}
+
+/** Type-guard for one detail-list entry of the pre-flight 400. */
+function isPreFlightIssue(value: unknown): value is PreFlightIssue {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as { agent_cn?: unknown }).agent_cn === "string" &&
+    typeof (value as { reason?: unknown }).reason === "string"
+  );
+}
+
+/**
+ * Collect the per-host issues from an array-shaped error detail. Entries
+ * that do not match the PreFlightIssue shape are ignored — FastAPI's own
+ * 422 detail arrays ({loc, msg, ...}) match neither key and stay on the
+ * generic error path.
+ */
+function parsePreFlightIssues(detail: unknown[]): PreFlightIssue[] | null {
+  const issues = detail.filter(isPreFlightIssue);
+  return issues.length > 0 ? issues : null;
 }
 
 async function captureFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, init);
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
-    const detail = (error as { detail?: string }).detail;
+    const detail = (error as { detail?: unknown }).detail;
+    // List-shaped detail = the create-mission pre-flight 400 (issue #16):
+    // surface the per-host issues typed so the UI can render a per-host
+    // failure panel instead of the generic error.
+    if (Array.isArray(detail)) {
+      const issues = parsePreFlightIssues(detail);
+      throw new CaptureApiError(
+        response.status,
+        issues
+          ? "pre-flight failed for one or more hosts"
+          : `Capture request failed (${response.status})`,
+        issues,
+      );
+    }
     throw new CaptureApiError(
       response.status,
-      detail ?? `Capture request failed (${response.status})`,
+      typeof detail === "string"
+        ? detail
+        : `Capture request failed (${response.status})`,
     );
   }
   return response.json() as Promise<T>;

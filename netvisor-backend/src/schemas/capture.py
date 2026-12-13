@@ -89,6 +89,24 @@ class MissionCreateRequest(BaseModel):
         return value
 
 
+class PreFlightIssue(BaseModel):
+    """One per-host failure of the create-mission pre-flight (issue #16,
+    frozen decision #6 — the HARD BLOCK at create).
+
+    When any task fails the pre-flight, POST /api/capture/missions
+    answers 400 with a LIST of these as the error detail (mission-level
+    failures such as an empty reason, a bad duration, duplicate CNs or
+    the hosts cap keep plain string details), so the UI can show exactly
+    which host is not ready and why. `reason` mirrors the per-task
+    validation messages (unknown agent, no listen endpoint, no approved
+    manifest, port not approved, unfiltered capture not allowed, bad
+    host/interface) plus "agent not online (status: ...)".
+    """
+
+    agent_cn: str
+    reason: str
+
+
 class MissionTaskOut(BaseModel):
     """Per-host task as returned by the mission API.
 

@@ -41,6 +41,7 @@ def build_mission_payload(
     reason: str,
     interfaces: list[str] | None,
     duration_sec: int,
+    host_count: int = 1,
 ) -> dict:
     """Build one MissionPayload for a per-host task.
 
@@ -59,6 +60,12 @@ def build_mission_payload(
     - interfaces None -> Go nil slice -> canonical "null" (intended); the
       key is ALWAYS emitted (no omitempty on the Go struct) and null
       means "all approved interfaces" (agent resolves from its manifest).
+    - max_bytes is the per-host slice of the mission's byte budget
+      (issue #29, frozen decision #7): min(capture_max_mission_bytes,
+      capture_max_mission_bytes_total // host_count) — the total budget
+      splits evenly across the hosts and the per-agent cap stays the hard
+      ceiling. host_count is the mission's host count (1 = a single-host
+      mission, which keeps the historical per-agent max_bytes exactly).
     """
     now = datetime.now(UTC)
     flt: dict = {"proto": task_filter_json.get("proto", "any")}
@@ -71,6 +78,10 @@ def build_mission_payload(
     if task_filter_json.get("capture_all") or not ports:
         # Derived capture_all: empty ports = all traffic (v1.14.3).
         flt["capture_all"] = True
+    per_host_max_bytes = min(
+        settings.capture_max_mission_bytes,
+        settings.capture_max_mission_bytes_total // max(1, host_count),
+    )
     return {
         "mission_id": mission_id,
         "host": host,
@@ -80,7 +91,7 @@ def build_mission_payload(
         "filter": flt,
         "window_start": "",
         "window_end": rfc3339_utc(now + timedelta(seconds=duration_sec)),
-        "max_bytes": settings.capture_max_mission_bytes,
+        "max_bytes": per_host_max_bytes,
         "chunk_seconds": settings.capture_chunk_seconds,
         "issued_at": rfc3339_utc(now),
     }
@@ -100,6 +111,20 @@ def build_mission_envelope(payload: dict) -> dict:
         "sig": base64.b64encode(sig).decode("ascii"),
         "payload": payload,
     }
+
+
+def build_mission_release(mission_id: str) -> dict:
+    """The mission_release frame payload (PROTOCOL.md §3b, issue #16):
+    NV -> agent AFTER the arm phase — "open your packet sources now".
+
+    mTLS-authenticated but deliberately NOT ed25519-signed: the signed
+    offer already authorized the mission's window and limits; the release
+    only picks the start moment, and the connection's peer-CN check
+    (netvisor-mission-service) authenticates the sender. The agent answers
+    nothing on the wire — its first mission_status frame (running) is the
+    confirmation that the capture opened.
+    """
+    return {"type": "mission_release", "mission_id": mission_id}
 
 
 def _key_id() -> str:

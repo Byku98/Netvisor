@@ -111,6 +111,7 @@ from src.services import (
     mission_service,
     pcap_store,
 )
+from src.services.arm_registry import ARM_REGISTRY
 from src.services.chunk_ingest import safe_component
 from src.services.mission_protocol import rfc3339_utc
 from src.services.parser import iter_pcap
@@ -782,6 +783,51 @@ def _stop_request_stale(db: DbSession, task: CaptureMissionTask, cutoff: datetim
     return ts is None or ts < cutoff
 
 
+def _drop_terminal_arm_tombstones() -> None:
+    """Arm-registry hygiene after a sweep pass (issue #16 delta review).
+
+    WHY here: the frame handlers' tails drop a mission's arm-registry
+    entry when the mission goes terminal through an agent frame — but a
+    mission terminalized PURELY by the sweep (vanished agent -> tasks
+    orphaned) never passes through a handler, so its TOMBSTONE (the
+    consumed arm phase kept to make re-arming impossible) would linger
+    until process shutdown — one per such mission, unbounded on a
+    long-lived NV. The background sweeper loop (owned by the dialer
+    thread's lifecycle) and every direct run_orphan_sweep() call
+    therefore run this cleanup after the pass.
+
+    Cheap and narrow: one batched query over the registry's TOMBSTONED
+    mission ids only; entries whose mission state is terminal are
+    dropped, ACTIVE arm phases (released=False) are untouched — a live
+    arm phase belongs to a mission that can still capture, and its own
+    timer/handlers own its lifecycle.
+    """
+    try:
+        tombstone_ids = ARM_REGISTRY.tombstoned_mission_ids()
+        if not tombstone_ids:
+            return
+        with SessionLocal() as db:
+            rows = (
+                db.query(CaptureMission.id)
+                .filter(
+                    CaptureMission.id.in_(tombstone_ids),
+                    CaptureMission.state.in_(mission_service.TERMINAL_TASK_STATES),
+                )
+                .all()
+            )
+        dropped = [row[0] for row in rows]
+        for mission_id in dropped:
+            ARM_REGISTRY.drop(mission_id)
+        if dropped:
+            log.info(
+                "arm registry: dropped %d terminal tombstone(s) after the sweep",
+                len(dropped),
+            )
+    except Exception:
+        # Hygiene must never kill the sweep: the next pass retries.
+        log.exception("arm-registry tombstone cleanup failed")
+
+
 def run_orphan_sweep(db: DbSession | None = None) -> list[dict]:
     """One sweep pass: mark stale active tasks ORPHANED, settle their
     missions, retry unfinalized terminal missions, and finalize/publish.
@@ -1003,6 +1049,10 @@ def run_orphan_sweep(db: DbSession | None = None) -> list[dict]:
             len(transitions),
             sorted(touched_missions),
         )
+    # Arm-registry hygiene (issue #16 delta review): tombstones of
+    # missions this sweep terminalized are dropped here — see
+    # _drop_terminal_arm_tombstones for why it must live with the sweep.
+    _drop_terminal_arm_tombstones()
     return transitions
 
 

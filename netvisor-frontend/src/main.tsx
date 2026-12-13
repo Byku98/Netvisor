@@ -5,6 +5,7 @@ import { GoogleOAuthProvider } from "@react-oauth/google";
 import { useAuthStore } from "@/stores/auth.store";
 import { useConfigStore } from "@/stores/config.store";
 import { initAnalytics } from "@/lib/analytics";
+import type { MissionCapsConfig } from "@/types/capture.types";
 import { App } from "./App";
 
 // Deploy guard: a prod bundle built WITHOUT VITE_API_URL falls back to "/api",
@@ -81,6 +82,22 @@ async function boot() {
       }
       if (Array.isArray(cfg.searchFields)) {
         useConfigStore.getState().setSearchFields(cfg.searchFields);
+      }
+      // Live-capture mission caps (issue #16/#29). Older backends omit
+      // the fields — the store keeps the backend's shipped defaults
+      // (900 s / 10 hosts / 300 MiB) as fallbacks.
+      const caps = cfg as Partial<MissionCapsConfig>;
+      if (
+        typeof caps.maxMissionDurationSec === "number" &&
+        caps.maxMissionDurationSec > 0
+      ) {
+        useConfigStore.getState().setMaxMissionDurationSec(caps.maxMissionDurationSec);
+      }
+      if (typeof caps.maxHostsPerMission === "number" && caps.maxHostsPerMission > 0) {
+        useConfigStore.getState().setMaxHostsPerMission(caps.maxHostsPerMission);
+      }
+      if (typeof caps.maxMissionBytes === "number" && caps.maxMissionBytes > 0) {
+        useConfigStore.getState().setMaxMissionBytes(caps.maxMissionBytes);
       }
     }
   } catch {

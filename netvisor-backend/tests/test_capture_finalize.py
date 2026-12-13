@@ -70,6 +70,7 @@ from src.services import (
 from src.services import (
     dialer as dialer_module,
 )
+from src.services.arm_registry import ARM_REGISTRY
 from src.services.parser import parse_pcap, parse_pcap_bytes
 from src.services.topology import build_topology
 
@@ -389,13 +390,15 @@ class TestHappyPathFinalization:
             assert resp.json()["tasks"][0]["detail"]["packets"] == 3
 
             # ONE audit row per transition on the happy path: the accept
-            # confirms the (already "starting") task, and the agent's
-            # post-accept status(running) frame is the REAL
-            # starting -> running promotion — audited exactly once.
+            # confirms the (already "starting") task, the release follows
+            # the arm phase (issue #16), and the agent's post-release
+            # status(running) frame is the REAL starting -> running
+            # promotion — audited exactly once.
             assert _audit_actions(mission_id) == [
                 "mission_created",
                 "mission_offered",
                 "mission_accepted",
+                "mission_released",
                 "mission_status",
                 "mission_complete",
                 "mission_finalized",
@@ -798,14 +801,16 @@ class TestGracefulStopFinalization:
             topo = client.get(f"/api/sessions/{session_row.id}").json()
             assert topo["stats"] == expected.model_dump()["stats"]
 
-            # Audit: the post-accept status(running) promotion, the stop
-            # request, AND its confirmation (the status(stopped) frame is
-            # a REAL transition: stopping -> stopped, recorded with the
+            # Audit: the release (arm phase, issue #16), the post-release
+            # status(running) promotion, the stop request, AND its
+            # confirmation (the status(stopped) frame is a REAL
+            # transition: stopping -> stopped, recorded with the
             # user-stop provenance), then finalized.
             assert _audit_actions(mission_id) == [
                 "mission_created",
                 "mission_offered",
                 "mission_accepted",
+                "mission_released",
                 "mission_status",
                 "mission_stop_requested",
                 "mission_status",
@@ -1006,6 +1011,54 @@ class TestOrphanSweep:
         assert any(
             args[0] == mission_id and args[1] == "orphaned" for args in published
         )
+
+    def test_sweep_drops_terminal_arm_tombstone_spares_active(
+        self, finalize_env, user
+    ):
+        """Delta review (issue #16): a mission terminalized PURELY by the
+        sweep (vanished agent -> orphaned) never passes through a frame
+        handler, so its arm-registry TOMBSTONE (the consumed arm phase
+        kept to make re-arming impossible) would linger until process
+        shutdown — one per such mission, unbounded on a long-lived NV.
+        The sweep pass drops terminal tombstones and leaves ACTIVE arm
+        phases (released=False) untouched."""
+        u, _ = user
+
+        # Mission 1: sweep-eligible (offline agent, stale last_seen) and
+        # carrying a CONSUMED arm phase (tombstone).
+        cn_orphan = _unique_cn()
+        orphan_id = _make_mission(u.id, cn_orphan, task_state="running")
+        _ensure_agent(cn_orphan, status="offline")
+        with SessionLocal() as session:
+            agent = session.get(CaptureAgent, cn_orphan)
+            agent.last_seen_at = datetime.now(UTC) - timedelta(
+                seconds=settings.capture_orphan_threshold_sec + 60
+            )
+            session.commit()
+        assert ARM_REGISTRY.register(orphan_id, [cn_orphan]) is not None
+        assert ARM_REGISTRY.claim_release(orphan_id) == frozenset()
+        tombstone = ARM_REGISTRY.get(orphan_id)
+        assert tombstone is not None and tombstone.released is True
+
+        # Mission 2: NOT sweep-eligible (online agent, no stale criteria)
+        # with an ACTIVE arm phase (released=False) — must survive the
+        # cleanup untouched.
+        cn_live = _unique_cn()
+        live_id = _make_mission(u.id, cn_live, task_state="starting")
+        _ensure_agent(cn_live, status="online")
+        assert ARM_REGISTRY.register(live_id, [cn_live]) is not None
+
+        capture_lifecycle.run_orphan_sweep()
+
+        # The sweep terminalized mission 1 -> its tombstone is dropped.
+        mission = _db_read(lambda s: s.get(CaptureMission, orphan_id))
+        assert mission.state == "orphaned"
+        assert ARM_REGISTRY.get(orphan_id) is None
+        # The active arm phase survives the sweep cleanup untouched.
+        active = ARM_REGISTRY.get(live_id)
+        assert active is not None and active.released is False
+        # Hygiene: this module's fixture does not reset the registry.
+        ARM_REGISTRY.drop(live_id)
 
     def test_sweep_is_idempotent_and_spares_fresh_agents(self, finalize_env, user):
         """A second sweep run must not re-orphan or double-audit; an agent

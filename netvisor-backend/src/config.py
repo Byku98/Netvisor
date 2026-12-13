@@ -172,6 +172,27 @@ class Settings(BaseSettings):
     # (owned by the dialer thread lifecycle). Tests disable it via env to
     # drive the sweep deterministically; production leaves it on.
     capture_orphan_sweep_enabled: bool = True
+    # Two-phase synchronized mission start (issue #16, frozen decisions
+    # #3/#5): the arm-phase timer, anchored at mission CREATION. NV offers
+    # to every host; agents accept + prepare WITHOUT opening packet
+    # sources; when every task has settled its arm phase (accepted, or
+    # refused — settled negatively) NV sends mission_release, and at THIS
+    # timeout the partial-arm policy fires instead (release the armed
+    # hosts, fail the rest with "did not arm within {N}s"). Kept well
+    # below the orphan threshold (300 s) so the sweep never interferes
+    # with the arm phase.
+    capture_arm_timeout_sec: int = 60
+    # N-host capture volume governance (issue #29, frozen decision #7):
+    # a mission may target at most this many hosts (hard block at create)
+    # and carries a PER-MISSION byte budget that is split evenly across
+    # the hosts — each task's offer max_bytes becomes
+    # min(capture_max_mission_bytes, capture_max_mission_bytes_total //
+    # host_count), so 10 hosts x 30 MiB fit the 300 MiB default budget
+    # and no single host ever exceeds the per-agent cap. The per-agent
+    # capture_max_mission_bytes remains the hard ceiling (the agent
+    # clamps again on its side).
+    capture_max_hosts_per_mission: int = 10
+    capture_max_mission_bytes_total: int = 300 * 1024 * 1024
     # Periodic agent liveness probe (rides on the dialer thread
     # lifecycle): every N seconds every registered agent WITHOUT a live
     # mission connection and WITHOUT a dispatchable pending offer gets

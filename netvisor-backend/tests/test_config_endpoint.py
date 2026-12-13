@@ -32,3 +32,20 @@ def test_config_ga4_measurement_id_from_settings(client, monkeypatch):
     resp = client.get("/api/config")
     assert resp.status_code == 200
     assert resp.json()["ga4MeasurementId"] == "G-TEST123456"
+
+
+def test_config_serves_mission_caps(client, monkeypatch):
+    """The mission-composer caps (issue #16/#29, frozen decision #7):
+    duration, hosts-per-mission and the PER-MISSION byte budget are
+    served from settings so the FE stops hardcoding them."""
+    monkeypatch.setattr(settings, "capture_max_mission_duration_sec", 900)
+    monkeypatch.setattr(settings, "capture_max_hosts_per_mission", 10)
+    monkeypatch.setattr(settings, "capture_max_mission_bytes_total", 300 * 1024 * 1024)
+    resp = client.get("/api/config")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["maxMissionDurationSec"] == 900
+    assert body["maxHostsPerMission"] == 10
+    # maxMissionBytes is the PER-MISSION budget (split evenly across the
+    # mission's hosts at offer time), not the per-agent cap.
+    assert body["maxMissionBytes"] == 300 * 1024 * 1024

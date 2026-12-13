@@ -34,7 +34,7 @@ from sqlalchemy.orm import joinedload
 
 from src.config import settings
 from src.db.models import CaptureAgent, CaptureMission, CaptureMissionTask, User
-from src.schemas.capture import MissionCreateRequest, MissionFilter
+from src.schemas.capture import MissionCreateRequest, MissionFilter, PreFlightIssue
 from src.services import capture_audit
 
 # Task states (PROTOCOL.md §3 vocabulary plus the NV-internal "stopping").
@@ -86,8 +86,18 @@ def create_mission(
 ) -> CaptureMission:
     """Validate + persist a new pending mission with one task per host.
 
-    Commits on success. Raises HTTPException (400 validation, 409
-    concurrency) — nothing is written when validation fails.
+    Commits on success. Raises HTTPException — nothing is written when
+    validation fails:
+
+    - 400 plain-string detail for mission-level failures (empty reason,
+      duration outside capture_max_mission_duration_sec, duplicate agent
+      CN, hosts cap capture_max_hosts_per_mission exceeded);
+    - 400 with a per-host reason LIST ({agent_cn, reason} —
+      schemas.capture.PreFlightIssue) when any task fails the pre-flight
+      (issue #16, frozen decision #6): the registry-row checks below PLUS
+      the agent status must be "online" — the API-level hard block that
+      closes the offline-agent bypass (issue #15's residual);
+    - 409 when a host is at its per-agent concurrency cap (decision #20).
     """
     reason = body.reason.strip()
     if not reason:
@@ -105,14 +115,43 @@ def create_mission(
             ),
         )
 
+    # N-host capture volume governance (#29, frozen decision #7): the
+    # hosts cap is a mission-level property — one plain-detail 400.
+    hosts_cap = settings.capture_max_hosts_per_mission
+    if len(body.tasks) > hosts_cap:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"mission exceeds capture_max_hosts_per_mission={hosts_cap} "
+                f"(got {len(body.tasks)} tasks)"
+            ),
+        )
+
     seen_cns: list[str] = []
     for task in body.tasks:
         if task.agent_cn in seen_cns:
             raise HTTPException(status_code=400, detail=f"duplicate agent CN={task.agent_cn}")
         seen_cns.append(task.agent_cn)
 
+    # Pre-flight hard block (issue #16, frozen decision #6): every task
+    # is validated against its agent's registry row (the checks mirror
+    # the agent's own offer-time refusals) PLUS the agent's status must
+    # be "online" — an API-level mission to an offline/unknown agent is
+    # rejected HERE instead of stranding offers. Per-task failures
+    # collect into a per-host reason list so the UI can show exactly
+    # which host is not ready and why; the entries are SCHEMA-VALIDATED
+    # (schemas.capture.PreFlightIssue) so the 400 body shape is
+    # contractual for the FE.
+    issues: list[PreFlightIssue] = []
     for task in body.tasks:
-        _validate_task(db, task)
+        issue = _pre_flight_task(db, task)
+        if issue is not None:
+            issues.append(issue)
+    if issues:
+        raise HTTPException(
+            status_code=400,
+            detail=[issue.model_dump() for issue in issues],
+        )
 
     _check_concurrency_cap(db, seen_cns)
 
@@ -303,8 +342,10 @@ def settle_mission(mission: CaptureMission) -> None:
 # ── Validation helpers (raise, never write) ────────────────────────────
 
 
-def _validate_task(db: DbSession, task) -> None:
-    """Validate one per-host task against the agent's registry row."""
+def _validate_task(db: DbSession, task) -> CaptureAgent:
+    """Validate one per-host task against the agent's registry row.
+    Returns the agent row (the pre-flight's online check reads its
+    status) — raises HTTPException on any failure."""
     agent = db.query(CaptureAgent).filter(CaptureAgent.cn == task.agent_cn).first()
     if agent is None:
         raise HTTPException(status_code=400, detail=f"unknown agent CN={task.agent_cn}")
@@ -323,6 +364,24 @@ def _validate_task(db: DbSession, task) -> None:
         )
     _validate_filter(task.filter, manifest, task.agent_cn)
     _validate_interfaces(agent, task)
+    return agent
+
+
+def _pre_flight_task(db: DbSession, task) -> PreFlightIssue | None:
+    """One task's pre-flight (frozen decision #6): the registry-row
+    checks of _validate_task PLUS the agent status must be "online".
+    Returns a schema-validated PreFlightIssue for the 400 reason list,
+    None when the host is ready."""
+    try:
+        agent = _validate_task(db, task)
+    except HTTPException as exc:
+        return PreFlightIssue(agent_cn=task.agent_cn, reason=str(exc.detail))
+    if agent.status != "online":
+        return PreFlightIssue(
+            agent_cn=task.agent_cn,
+            reason=f"agent not online (status: {agent.status})",
+        )
+    return None
 
 
 def _validate_filter(flt: MissionFilter, manifest: dict, agent_cn: str) -> None:

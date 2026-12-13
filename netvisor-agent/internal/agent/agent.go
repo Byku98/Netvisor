@@ -304,6 +304,33 @@ func (a *Agent) stopMission(id string) {
 	m.cancel("stopped")
 }
 
+// releaseMission handles the NV mission_release frame (two-phase start,
+// issue #16): open the packet sources of the prepared mission now.
+//
+// A release for an unknown mission (the agent restarted since the offer,
+// or the mission aborted already) keeps the audit event AND answers with
+// a terminal mission_status(failed) — the same recovery as an unknown
+// mission_stop (PROTOCOL.md §3), so NV's task slot frees instead of
+// hanging in "starting" forever. A release for an already-released or
+// terminal mission is an idempotent no-op (the release channel closes
+// exactly once).
+func (a *Agent) releaseMission(id string) {
+	a.mu.Lock()
+	m := a.missions[id]
+	a.mu.Unlock()
+	if m == nil {
+		a.d.Audit.Log("mission_release_unknown", id,
+			"no such mission on this agent (restarted?)")
+		_ = a.sink.sendJSON(protocol.FrameMissionStatus, protocol.MissionStatus{
+			Type: "mission_status", MissionID: id, State: string(StateFailed),
+			Detail: "mission unknown to this agent (agent restarted?)",
+		})
+		return
+	}
+	a.d.Audit.Log("mission_release_requested", id, "")
+	m.release()
+}
+
 // routeAck delivers a chunk ack to the waiting deliverer.
 func (a *Agent) routeAck(missionID string, seq uint64) {
 	key := ackKey(missionID, seq)

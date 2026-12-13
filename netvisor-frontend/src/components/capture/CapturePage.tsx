@@ -6,6 +6,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import {
+  CaptureApiError,
   createMission,
   fetchCaptureAgents,
   fetchMission,
@@ -17,6 +18,7 @@ import type {
   MissionCreateRequest,
   MissionOut,
   MissionTaskIn,
+  PreFlightIssue,
 } from "@/types/capture.types";
 import { AppHeader } from "@/components/auth/AppHeader";
 import {
@@ -33,17 +35,17 @@ import {
 } from "@/components/capture/capture-status";
 import { isTerminalMissionState } from "@/lib/mission-topology";
 import { useAuthStore } from "@/stores/auth.store";
+import { useConfigStore } from "@/stores/config.store";
 import { useI18n } from "@/i18n";
 import { Loader2, Radio, X } from "lucide-react";
 
 /**
- * Mission duration cap. The deployment's capture_max_mission_duration_sec
- * is not exposed via /api/config, so the FE caps at the spec default
- * (design decision #22: 15 min) — the backend re-validates either way.
+ * Duration dropdown candidates (minutes), filtered to the deployment's
+ * configured cap (GET /api/config maxMissionDurationSec — read from the
+ * config store, 900 fallback for older backends). The backend
+ * re-validates either way.
  */
-const MAX_DURATION_SEC = 900;
-/** Dropdown choices (minutes), filtered to the deployment cap. */
-const DURATION_MINUTES = [1, 2, 5, 10, 15, 30].filter((m) => m * 60 <= MAX_DURATION_SEC);
+const DURATION_CANDIDATES_MIN = [1, 2, 5, 10, 15, 30, 45, 60];
 
 interface CapturePageProps {
   onHome: () => void;
@@ -67,6 +69,21 @@ export function CapturePage({
 }: CapturePageProps) {
   const user = useAuthStore((s) => s.user);
   const { t } = useI18n();
+  // Mission caps served by GET /api/config (900/10 fallbacks for older
+  // backends) — the composer renders its limits from these.
+  const maxMissionDurationSec = useConfigStore((s) => s.maxMissionDurationSec);
+  const maxHostsPerMission = useConfigStore((s) => s.maxHostsPerMission);
+
+  /** Dropdown choices (minutes) filtered to the deployment cap. A
+   *  degenerate cap below one minute offers the cap itself so the
+   *  dropdown is never empty and the selected value never exceeds it. */
+  const durationCandidates = DURATION_CANDIDATES_MIN.filter(
+    (m) => m * 60 <= maxMissionDurationSec,
+  );
+  const durationOptions =
+    durationCandidates.length > 0
+      ? durationCandidates
+      : [maxMissionDurationSec / 60];
 
   // ── Agents (registry) ────────────────────────────────────────
   const [agents, setAgents] = useState<CaptureAgentOut[]>([]);
@@ -92,9 +109,12 @@ export function CapturePage({
   const [hostsInput, setHostsInput] = useState("");
   const [hostsError, setHostsError] = useState<"invalid" | "mixedFamily" | null>(null);
   const [reason, setReason] = useState("");
-  const [durationSec, setDurationSec] = useState(DURATION_MINUTES[DURATION_MINUTES.length - 1] * 60);
+  const [durationSec, setDurationSec] = useState(durationOptions[durationOptions.length - 1] * 60);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  /** Per-host pre-flight failures of the last create attempt (the 400
+   *  detail list) — dismissible panel; null = show nothing. */
+  const [preFlightIssues, setPreFlightIssues] = useState<PreFlightIssue[] | null>(null);
 
   // ── Detail view (open mission) ───────────────────────────────
   const [detailMission, setDetailMission] = useState<MissionOut | null>(null);
@@ -211,9 +231,21 @@ export function CapturePage({
    *  re-evaluates the gate automatically. */
   const hasActiveMission = missions.some((m) => isMissionStoppable(m.state));
 
+  /**
+   * Mission-level hosts cap (GET /api/config maxHostsPerMission; 10
+   * fallback for older backends). The backend re-validates with the same
+   * cap (plain-detail 400) — the composer blocks the obvious overshoot
+   * before the request and names the limit.
+   */
+  const hostsCapExceeded = composedTasks.length > maxHostsPerMission;
+  const hostsCapMessage = t("captureHostsCapExceeded")
+    .replace("{n}", String(maxHostsPerMission))
+    .replace("{m}", String(composedTasks.length));
+
   const canSubmit =
     !submitting &&
     !hasActiveMission &&
+    !hostsCapExceeded &&
     reason.trim().length > 0 &&
     hostsError == null &&
     composedTasks.length > 0;
@@ -222,6 +254,7 @@ export function CapturePage({
     if (!canSubmit) return;
     setSubmitting(true);
     setSubmitError(null);
+    setPreFlightIssues(null);
     const body: MissionCreateRequest = {
       reason: reason.trim(),
       duration_sec: durationSec,
@@ -233,7 +266,15 @@ export function CapturePage({
       setDetailMission(mission);
       void loadMissions();
     } catch (e) {
-      setSubmitError((e as Error).message);
+      // Per-host pre-flight 400 (issue #16): the detail was the
+      // {agent_cn, reason} list — render the per-host failure panel
+      // instead of the generic error. Plain-string 400s (mission-level
+      // validation) keep the existing message display.
+      if (e instanceof CaptureApiError && e.issues && e.issues.length > 0) {
+        setPreFlightIssues(e.issues);
+      } else {
+        setSubmitError((e as Error).message);
+      }
     } finally {
       setSubmitting(false);
     }
@@ -262,6 +303,43 @@ export function CapturePage({
     setDetailError(null);
     window.scrollTo({ top: 0, behavior: "smooth" });
   }, []);
+
+  /**
+   * Armed → running progression (issue #28): the SSE stream carries no
+   * per-task states, so while the open mission is in its start phase
+   * (non-terminal, at least one task still pending/starting) the mission
+   * detail endpoint is re-fetched quietly every 2s and the per-host
+   * chips advance live. Polling stops once every task is running or
+   * terminal — the stream then owns the live view again.
+   */
+  const detailId = detailMission?.id ?? null;
+  const detailInStartPhase =
+    detailMission != null &&
+    !isTerminalMissionState(detailMission.state) &&
+    detailMission.tasks.some(
+      (task) => task.state === "pending" || task.state === "starting",
+    );
+
+  useEffect(() => {
+    if (!detailId || !detailInStartPhase) return;
+    let failures = 0;
+    const timer = window.setInterval(() => {
+      fetchMission(detailId)
+        .then((fresh) => {
+          failures = 0;
+          setDetailMission((prev) => (prev?.id === fresh.id ? fresh : prev));
+          setMissions((prev) => prev.map((m) => (m.id === fresh.id ? fresh : m)));
+        })
+        .catch(() => {
+          // Quiet: transient failures retry on the next tick; after three
+          // in a row the polling stops (the stream/refresh paths recover
+          // the final state anyway).
+          failures += 1;
+          if (failures >= 3) window.clearInterval(timer);
+        });
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [detailId, detailInStartPhase]);
 
   const stopOne = async (missionId: string) => {
     if (!confirm(t("captureStopConfirm"))) return;
@@ -373,6 +451,9 @@ export function CapturePage({
               </button>
             </div>
           </div>
+          {hostsCapExceeded && (
+            <p className="mb-2 text-[11px] text-rose-400">{hostsCapMessage}</p>
+          )}
           <div className="space-y-2">
             {agents.map((agent) => (
               <AgentCard
@@ -435,7 +516,7 @@ export function CapturePage({
             onChange={(e) => setDurationSec(Number(e.target.value))}
             className="w-full rounded-lg bg-zinc-800 border border-zinc-700 px-3 py-2 text-sm text-zinc-200 outline-none focus:border-blue-500"
           >
-            {DURATION_MINUTES.map((m) => (
+            {durationOptions.map((m) => (
               <option key={m} value={m * 60}>
                 {t("captureDurationMinutes").replace("{n}", String(m))}
               </option>
@@ -444,7 +525,7 @@ export function CapturePage({
           <p className="text-[11px] text-zinc-600 mt-1">
             {t("captureDurationMax").replace(
               "{n}",
-              String(MAX_DURATION_SEC / 60),
+              String(maxMissionDurationSec / 60),
             )}
           </p>
         </div>
@@ -460,9 +541,11 @@ export function CapturePage({
             title={
               hasActiveMission
                 ? t("captureBusyHint")
-                : canSubmit
-                  ? t("captureStart")
-                  : t("captureSelectAgent")
+                : hostsCapExceeded
+                  ? hostsCapMessage
+                  : canSubmit
+                    ? t("captureStart")
+                    : t("captureSelectAgent")
             }
             className={
               canSubmit
@@ -474,6 +557,34 @@ export function CapturePage({
             {submitting ? t("captureStarting") : t("captureStart")}
           </button>
         </div>
+        {/* Per-host pre-flight failures (issue #16): the create call was
+            hard-blocked — name every host and why, dismissible. */}
+        {preFlightIssues && preFlightIssues.length > 0 && (
+          <div className="bg-rose-950/90 border border-rose-800 text-rose-300 rounded-lg px-4 py-3 text-sm space-y-2">
+            <div className="flex items-start justify-between gap-3">
+              <p className="font-medium">{t("capturePreflightTitle")}</p>
+              <button
+                type="button"
+                onClick={() => setPreFlightIssues(null)}
+                title={t("dismiss")}
+                className="text-rose-400 hover:text-rose-200 transition-colors"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <ul className="space-y-1">
+              {preFlightIssues.map((issue, index) => (
+                <li key={`${issue.agent_cn}:${index}`} className="flex flex-wrap gap-x-2">
+                  <span className="font-mono text-xs text-zinc-200">
+                    {issue.agent_cn}
+                  </span>
+                  <span className="text-rose-200/90">{issue.reason}</span>
+                </li>
+              ))}
+            </ul>
+            <p className="text-xs text-rose-400/80">{t("capturePreflightHint")}</p>
+          </div>
+        )}
         {submitError && (
           <div className="bg-rose-950/90 border border-rose-800 text-rose-300 rounded-lg px-4 py-2 text-sm">
             {t("captureErrorCreate")}: {submitError}

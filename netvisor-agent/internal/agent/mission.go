@@ -65,6 +65,12 @@ type Mission struct {
 
 	buf *buffer.Buffer
 
+	// Two-phase synchronized start (issue #16): closed exactly once when
+	// the mission_release frame arrives — the signal that opens the
+	// packet sources. Until then the mission is PREPARED only.
+	releaseCh   chan struct{}
+	releaseOnce sync.Once
+
 	mu            sync.Mutex
 	state         MissionState
 	endState      string // stop reason / terminal detail
@@ -74,6 +80,12 @@ type Mission struct {
 	chunksDropped uint64
 	packets       uint64
 	bytes         int64
+}
+
+// release signals the prepared mission to open its capture (idempotent:
+// a duplicate mission_release is a no-op).
+func (ms *Mission) release() {
+	ms.releaseOnce.Do(func() { close(ms.releaseCh) })
 }
 
 // cancel records the stop reason (first one wins) and cancels the context.
@@ -231,21 +243,28 @@ func (a *Agent) offer(m protocol.Mission, nvCN string) {
 	a.missions[ms.id] = ms
 	a.active++
 	a.mu.Unlock()
-	go a.runMission(ms)
+	// Two-phase synchronized start (issue #16): the mission is PREPARED
+	// here (filter + buffer built, nothing opened). The capture opens
+	// only when NV's mission_release frame arrives — supervisePrepared
+	// owns the wait, the release-timeout abort and the slot.
+	go a.supervisePrepared(ms)
 }
 
-// newMission builds the mission runtime object.
+// newMission builds the mission runtime object. In the two-phase flow
+// this IS the preparation step: filter + buffer exist, but NO packet
+// source is opened until the release signal fires (issue #16).
 func (a *Agent) newMission(m protocol.Mission) *Mission {
 	p := m.Payload
 	ctx, cancelF := context.WithCancel(context.Background())
 	ms := &Mission{
-		id:      p.MissionID,
-		payload: p,
-		filter:  captureFilterFrom(p.Filter, a.d.Cfg.ListenPort()),
-		agent:   a,
-		ctx:     ctx,
-		cancelF: cancelF,
-		state:   StateStarting,
+		id:        p.MissionID,
+		payload:   p,
+		filter:    captureFilterFrom(p.Filter, a.d.Cfg.ListenPort()),
+		agent:     a,
+		ctx:       ctx,
+		cancelF:   cancelF,
+		state:     StateStarting,
+		releaseCh: make(chan struct{}),
 	}
 	ms.buf = buffer.New(a.d.Cfg.BufferBytes, a.d.Cfg.MaxRetries, func(c buffer.Chunk, reason string) {
 		a.d.Audit.Log("chunk_drop", p.MissionID,
@@ -320,6 +339,99 @@ func (a *Agent) chunkerOptions(p protocol.MissionPayload) chunker.Options {
 	}
 }
 
+// finalStateFor maps a mission's stop reason onto its terminal state
+// (the shared mapping of runMission's supervisor and the armed-mission
+// paths — one table so the two can never drift).
+func finalStateFor(reason string) MissionState {
+	switch reason {
+	case "window_end", "size_cap", "agent_shutdown":
+		return StateCompleted
+	case "stopped":
+		return StateStopped
+	case "orphaned":
+		return StateOrphaned
+	}
+	return StateFailed
+}
+
+// abortBeforeCapture converges an armed mission to its terminal path when
+// its context is ALREADY cancelled at the moment the capture would open —
+// the stop+release select race (issue #16 review): if mission_stop (or an
+// agent shutdown / orphan) and mission_release are both select-ready,
+// Go may pick the release branch, and opening packet sources under a
+// cancelled context would let the capture "blink open" before converging
+// to stopped. The same guard covers the source-opening loop itself (a
+// stop landing mid-open closes what was opened). Reports the terminal
+// state from the recorded cancel reason. Returns true when the mission
+// was aborted here (the caller must NOT open the capture).
+func (a *Agent) abortBeforeCapture(ms *Mission, opened []PacketSource) bool {
+	if ms.ctx.Err() == nil {
+		return false
+	}
+	for _, s := range opened {
+		_ = s.Close()
+	}
+	reason := ms.cancelReason()
+	a.d.Audit.Log("mission_aborted_before_capture", ms.id,
+		fmt.Sprintf("mission already %q when the capture would open; sources stay closed", reason))
+	a.finishMission(ms, finalStateFor(reason), reason)
+	return true
+}
+
+// supervisePrepared owns an ACCEPTED-but-not-yet-released mission
+// (two-phase synchronized start, issue #16): it holds the agent's
+// concurrency slot, waits for NV's mission_release, and on release hands
+// over to runMission (which opens the packet sources and streams). Three
+// exits:
+//
+//   - release: the normal path — the capture opens; the effective window
+//     starts at RELEASE (runMission computes end = min(release + cap,
+//     window_end), so the arm delay shortens the capture but never
+//     extends it past the signed window_end);
+//   - release timeout (ArmTimeoutSeconds + ReleaseGraceSeconds after the
+//     accept): NV's release never arrived (NV died/restarted, or the
+//     mission failed its arm phase) — the agent aborts the prepared
+//     mission itself: audit mission_release_timeout, the buffer is still
+//     empty so nothing is lost, the slot is freed, and NV is told via the
+//     terminal status/complete frames (its task slot frees even though
+//     the mission never captured);
+//   - mission context cancelled (mission_stop while armed, agent
+//     shutdown, agent-level orphan): reported like any terminal mission.
+//
+// The keepalive watchdog does NOT run during the arm phase (it is owned
+// by runMission); the release timeout is the arm-phase safety net.
+func (a *Agent) supervisePrepared(ms *Mission) {
+	defer func() {
+		a.mu.Lock()
+		if a.active > 0 {
+			a.active--
+		}
+		a.mu.Unlock()
+	}()
+	timeout := time.Duration(a.d.Cfg.ArmTimeoutSeconds+a.d.Cfg.ReleaseGraceSeconds) * time.Second
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-ms.releaseCh:
+		// The release won the select — but a stop/shutdown may have
+		// cancelled the context in the same instant (both select cases
+		// ready; Go picks randomly). Never open the capture under a
+		// cancelled context (issue #16 review).
+		if a.abortBeforeCapture(ms, nil) {
+			return
+		}
+		a.d.Audit.Log("mission_released", ms.id, "release received; opening capture")
+		a.runMission(ms)
+	case <-timer.C:
+		a.d.Audit.Log("mission_release_timeout", ms.id,
+			fmt.Sprintf("no release within %s; aborting the prepared mission (buffer empty, nothing lost)", timeout))
+		a.finishMission(ms, StateFailed, "mission_release_timeout")
+	case <-ms.ctx.Done():
+		reason := ms.cancelReason()
+		a.finishMission(ms, finalStateFor(reason), reason)
+	}
+}
+
 // runMission executes the capture: opens interfaces, feeds the chunker,
 // delivers chunks (ack-then-delete, max_retries) and enforces hard caps.
 //
@@ -328,14 +440,11 @@ func (a *Agent) chunkerOptions(p protocol.MissionPayload) chunker.Options {
 // reconnects — and trips only when no frames arrive from NV for
 // missed_pings heartbeat intervals. Connection handlers only FEED it (they
 // refresh the agent's last-seen timestamp); they do not own it.
+//
+// runMission runs ONLY after the release (two-phase start, issue #16):
+// supervisePrepared owns the concurrency slot for the whole mission
+// lifetime (armed + capturing) and frees it when this returns.
 func (a *Agent) runMission(ms *Mission) {
-	defer func() {
-		a.mu.Lock()
-		if a.active > 0 {
-			a.active--
-		}
-		a.mu.Unlock()
-	}()
 	p := ms.payload
 	a.d.Audit.Log("mission_start", ms.id, fmt.Sprintf("interfaces=%v", p.Interfaces))
 
@@ -373,6 +482,13 @@ func (a *Agent) runMission(ms *Mission) {
 		}
 	}
 	for _, name := range p.Interfaces {
+		// Race guard (issue #16 review): a stop/shutdown that landed
+		// between the release select and this open — or mid-open — must
+		// not blink the capture open under a cancelled context. Close
+		// whatever was opened and converge to the terminal path.
+		if a.abortBeforeCapture(ms, sources) {
+			return
+		}
 		var prog []capture.Insn
 		if !ms.filter.CaptureAll || ms.filter.SelfPort > 0 {
 			prog, err = capture.Compile(ms.filter, a.d.Cfg.Snaplen)
@@ -396,6 +512,12 @@ func (a *Agent) runMission(ms *Mission) {
 			a.d.Audit.Log("bpf_attach_degraded", ms.id, "iface="+name+": "+err.Error())
 		}
 		sources = append(sources, src)
+	}
+	// Same guard after the LAST open: the context may have been cancelled
+	// while the final source opened — never report running under a
+	// cancelled context.
+	if a.abortBeforeCapture(ms, sources) {
+		return
 	}
 	ms.setState(StateRunning)
 	a.sendStatus(ms, "capture started")
@@ -515,16 +637,7 @@ func (a *Agent) runMission(ms *Mission) {
 	<-wdDone // watchdog exits with the mission's terminal state
 
 	reason := ms.cancelReason()
-	final := StateFailed
-	switch reason {
-	case "window_end", "size_cap", "agent_shutdown":
-		final = StateCompleted
-	case "stopped":
-		final = StateStopped
-	case "orphaned":
-		final = StateOrphaned
-	}
-	a.finishMission(ms, final, reason)
+	a.finishMission(ms, finalStateFor(reason), reason)
 }
 
 // deliverLoop sends chunks and manages the retry buffer.

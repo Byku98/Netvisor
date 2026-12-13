@@ -32,4 +32,12 @@ def get_app_config():
         # GA4 Measurement ID (env-gated, demo-only by policy). Empty string
         # = analytics OFF — the FE loads gtag.js only when non-empty.
         "ga4MeasurementId": settings.ga4_measurement_id or "",
+        # Live-capture mission caps (single source of truth:
+        # NETVISOR_CAPTURE_* env) — the mission composer renders its
+        # duration/host/byte limits from these instead of hardcoding.
+        "maxMissionDurationSec": settings.capture_max_mission_duration_sec,
+        "maxHostsPerMission": settings.capture_max_hosts_per_mission,
+        # The PER-MISSION byte budget that splits evenly across the
+        # mission's hosts (issue #29).
+        "maxMissionBytes": settings.capture_max_mission_bytes_total,
     }

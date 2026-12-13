@@ -101,6 +101,14 @@ func (a *Agent) handleConn(ctx context.Context, conn net.Conn) {
 			}
 			a.stopMission(m.MissionID)
 
+		case protocol.FrameMissionRelease:
+			var m protocol.MissionRelease
+			if err := json.Unmarshal(payload, &m); err != nil {
+				a.sendError("bad_request", "mission_release: "+err.Error())
+				return
+			}
+			a.releaseMission(m.MissionID)
+
 		case protocol.FrameChunkAck:
 			var m protocol.ChunkAck
 			if err := json.Unmarshal(payload, &m); err != nil {

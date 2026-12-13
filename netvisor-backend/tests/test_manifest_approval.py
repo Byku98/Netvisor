@@ -99,14 +99,16 @@ class TestManifestApprovalEndpoint:
         _make_agent(db, cn)
         _, token = user
 
-        # The motivating bug: BEFORE approval, mission validation refuses.
+        # The motivating bug: BEFORE approval, mission validation refuses
+        # (the pre-flight reason list carries the per-host reason, issue
+        # #16; the manifest check fires before the online check).
         before = client.post(
             "/api/capture/missions",
             json=_mission_body(cn, ports=[443]),
             cookies=_auth_cookie(token),
         )
         assert before.status_code == 400
-        assert "has no approved manifest" in before.json()["detail"]
+        assert "has no approved manifest" in before.json()["detail"][0]["reason"]
 
         resp = _put_manifest(client, token, cn, dict(MANIFEST_BODY))
         assert resp.status_code == 200
@@ -141,7 +143,13 @@ class TestManifestApprovalEndpoint:
         )
         assert listed["approved_manifest"] == manifest
 
-        # Mission validation now passes for a task whose ports are approved.
+        # Mission validation now passes for a task whose ports are
+        # approved. The create-time pre-flight (issue #16) also requires
+        # the agent to be ONLINE — approval is not a connection, so the
+        # agent's first connection is simulated here (the hello/probe
+        # path marks it online in production).
+        agent_registry.mark_online(db, cn)
+        db.commit()
         created = client.post(
             "/api/capture/missions",
             json=_mission_body(cn, ports=[443]),
@@ -172,7 +180,9 @@ class TestManifestApprovalEndpoint:
             cookies=_auth_cookie(token),
         )
         assert refused.status_code == 400
-        assert refused.json()["detail"] == f"port 9999 not approved for agent {cn}"
+        assert refused.json()["detail"] == [
+            {"agent_cn": cn, "reason": f"port 9999 not approved for agent {cn}"}
+        ]
 
     def test_unfiltered_capture_still_refused_after_approval(
         self, client, db, user, monkeypatch
@@ -196,9 +206,12 @@ class TestManifestApprovalEndpoint:
             cookies=_auth_cookie(token),
         )
         assert refused.status_code == 400
-        assert refused.json()["detail"] == (
-            f"unfiltered capture not allowed for agent {cn}"
-        )
+        assert refused.json()["detail"] == [
+            {
+                "agent_cn": cn,
+                "reason": f"unfiltered capture not allowed for agent {cn}",
+            }
+        ]
 
     def test_audit_row_records_approver_and_manifest(self, client, db, user):
         cn = _unique_cn()
@@ -266,6 +279,10 @@ class TestManifestApprovalEndpoint:
         stored = resp.json()["approved_manifest"]["approved_ports"]
         assert stored == [443]
         assert all(isinstance(port, int) for port in stored)
+        # The pre-flight's online requirement (issue #16): the agent's
+        # first connection is simulated before the mission create.
+        agent_registry.mark_online(db, cn)
+        db.commit()
         created = client.post(
             "/api/capture/missions",
             json=_mission_body(cn, ports=[443]),
