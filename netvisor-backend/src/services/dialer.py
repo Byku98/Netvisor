@@ -23,6 +23,25 @@ without a live connection it dials, and the fresh connection picks up
 pending offers automatically after hello (_pending_offers) — no queue
 handoff is needed either way.
 
+Two-phase synchronized start (issue #16): notify_mission_created also
+opens the mission's ARM PHASE in the in-memory arm registry
+(services/arm_registry.py — accepted CN set + a creation-anchored
+capture_arm_timeout_sec timer; no DB schema change). Agents accept and
+PREPARE but do not open packet sources; when every host has settled its
+arm phase (accepted, or refused — settled negatively) the dialer sends
+mission_release (frame 0x16, mTLS-authenticated, not signed —
+PROTOCOL.md §3b) to each accepted host's LIVE connection, and at the arm
+timeout the partial-arm policy fires instead (release the armed hosts,
+fail the rest with detail "did not arm within {N}s"; zero armed hosts
+fail the whole mission). Armed = accepted AND a fully established
+connection at the release moment — an accepted host whose connection is
+gone is not released. The release is one-shot: a failed send is logged
+and covered by the agent's own release-timeout abort (the prepared
+mission is aborted cleanly with audit mission_release_timeout); a
+mission that goes terminal before its release moment drops the arm
+entry, and a dialer restart during the arm phase degrades to the orphan
+sweep (in-memory bookkeeping, accepted cost).
+
 Reconnect semantics (PROTOCOL.md sections 2/5): one active NV connection
 per agent. On (re)connect NV re-sends ONLY pending offers (task state
 "pending" on a dispatchable mission — "pending", or "running" while other
@@ -146,6 +165,7 @@ from src.services import (
     mission_protocol,
     mission_service,
 )
+from src.services.arm_registry import ARM_REGISTRY
 
 log = get_logger("dialer")
 
@@ -616,7 +636,22 @@ def _pending_offers(cn: str) -> list[tuple[str, dict]]:
             .all()
         )
         dispatch: list[tuple[str, dict]] = []
+        armed: set[str] = set()
         for task, mission, owner in rows:
+            if mission.id not in armed:
+                armed.add(mission.id)
+                # Two-phase start (issue #16): the arm phase is normally
+                # registered at mission creation (notify_mission_created).
+                # It is IN-MEMORY, so a dialer reset / backend restart
+                # loses it — the recovery re-kick that dispatches the
+                # stranded offer re-opens the arm phase here, with the
+                # timer anchored at THIS dispatch (the creation-time
+                # anchor is unrecoverable). Without this, an offer
+                # dispatched after a restart would be accepted by the
+                # agent and then never released (the accept records
+                # nothing, all-settled never fires) — the task would sit
+                # in "starting" until the orphan sweep reaps it.
+                _ensure_arm_phase(mission)
             payload = mission_protocol.build_mission_payload(
                 task.filter_json,
                 mission_id=mission.id,
@@ -749,6 +784,201 @@ def _revert_unsent_offers(cn: str, mission_ids: list[str]) -> None:
     )
     for mission_id, state in published:
         mission_live.publish_status(mission_id, state)
+
+
+# ── Two-phase synchronized start: the arm phase (issue #16) ────────────
+#
+# Flow (PROTOCOL.md §3b, frozen decisions #1/#3/#4/#5): NV offers to every
+# host (unchanged dispatch); each agent ACCEPTS and PREPARES (filter +
+# buffer) but does NOT open packet sources; when every task has settled its
+# arm phase — accepted, or refused (settled negatively: a refused host can
+# never arm, so waiting for the arm timeout would only delay the healthy
+# hosts' release for no benefit) — NV sends mission_release to the armed
+# agents and they open capture. At capture_arm_timeout_sec (timer anchored
+# at mission CREATION) the partial-arm policy fires instead: release the
+# armed ones, fail the rest with detail "did not arm within {N}s"; zero
+# armed hosts fail the whole mission.
+#
+# Bookkeeping is the in-memory ARM_REGISTRY (arm_registry.py; no DB schema
+# change). The release moment is claimed exactly once (released flag under
+# the registry lock) so the all-settled trigger and the arm-timeout timer
+# can never both fire.
+
+
+def _maybe_arm_release(mission_id: str, cn: str) -> None:
+    """Record a processed mission_accept on the arm registry and, when it
+    settled the last outstanding host, trigger the release. Called from the
+    accept handler's worker thread AFTER its DB commit; never blocks (the
+    release itself is scheduled onto the dialer loop fire-and-forget)."""
+    try:
+        if not ARM_REGISTRY.record_accept(mission_id, cn):
+            return
+    except Exception:
+        log.exception("arm-phase accept recording failed for mission %s", mission_id)
+        return
+    log.info(
+        "mission %s fully armed (agent %s was last): scheduling release",
+        mission_id,
+        cn,
+    )
+    _schedule_release(mission_id, "all_armed")
+
+
+def _maybe_arm_settle_refused(mission_id: str, cn: str) -> None:
+    """Record a processed mission_refuse on the arm registry: the host can
+    never arm, so its arm phase is settled NEGATIVELY — when the remaining
+    hosts have all accepted, the release fires without waiting for the arm
+    timeout (the timeout would release exactly the same set, just later).
+    Never raises."""
+    try:
+        if not ARM_REGISTRY.record_refuse(mission_id, cn):
+            return
+    except Exception:
+        log.exception("arm-phase refuse recording failed for mission %s", mission_id)
+        return
+    log.info(
+        "mission %s arm phase settled by a refusal (agent %s): scheduling "
+        "release for the armed hosts",
+        mission_id,
+        cn,
+    )
+    _schedule_release(mission_id, "all_settled_refused")
+
+
+def _schedule_release(mission_id: str, cause: str) -> None:
+    """Fire-and-forget release trigger from a frame-handler worker thread.
+    Never raises: a failed schedule leaves the mission armed until the arm
+    timeout (whose own failure path degrades to the orphan sweep)."""
+    try:
+        dialer = _get_dialer()
+    except Exception:
+        log.exception("dialer unavailable; cannot release mission %s", mission_id)
+        return
+    dialer.schedule_release(mission_id, cause)
+
+
+def _ensure_arm_phase(mission: CaptureMission) -> None:
+    """Lazy arm-phase (re-)registration at dispatch time (see the
+    _pending_offers comment for WHY). No-op while the entry exists;
+    idempotent under concurrent dispatches (register returns None for the
+    loser). Never raises."""
+    try:
+        if ARM_REGISTRY.get(mission.id) is not None:
+            return
+        cns = list(dict.fromkeys(task.agent_cn for task in mission.tasks))
+        _get_dialer().register_arm_phase(mission.id, cns)
+    except Exception:
+        log.exception(
+            "arm-phase re-registration failed for mission %s", mission.id
+        )
+
+
+@_serialized
+def _prepare_mission_release(
+    mission_id: str,
+    accepted: frozenset[str],
+    live: list[str],
+    cause: str,
+    arm_timeout: int,
+) -> dict:
+    """The release moment's DB bookkeeping (runs on a to_thread worker,
+    under the mission-state lock like every aggregate-computing mutator).
+
+    - tasks whose agent has a LIVE connection at this moment are RELEASE
+      candidates (their mission_released audit row is written here — the
+      release DECISION moment; a send that fails afterwards is logged and
+      covered by the agent's own release-timeout abort, see the dialer's
+      release-send note);
+    - every OTHER non-terminal, non-stopping task is NOT armed (never
+      accepted, or accepted but connectionless at this moment — the
+      documented reading: armed = accepted AND connection live at release
+      time) and fails with detail "did not arm within {N}s";
+    - "stopping" tasks (a user stop in flight) are left to the stop flow
+      (frozen decision #5: no release to hosts that never accepted, and a
+      stopping host is not failed by the arm policy either);
+    - terminal tasks (refused earlier, already settled) are untouched.
+
+    When nothing is released (zero armed) every touched task fails, the
+    aggregate settles to "failed" and the mission finalizes (no capture
+    data — finalized without a session, the standard empty path).
+
+    Returns {"release": [cn...], "failed": [cn...]}.
+    """
+    detail_text = f"did not arm within {arm_timeout}s"
+    with _db_session() as db:
+        mission = db.query(CaptureMission).filter_by(id=mission_id).first()
+        if mission is None:
+            ARM_REGISTRY.drop(mission_id)
+            return {"release": [], "failed": []}
+        if mission.state in mission_service.TERMINAL_TASK_STATES:
+            # Terminal before the release moment (a stop, refusals, agent
+            # frames won the race): nothing to release, nothing to fail.
+            ARM_REGISTRY.drop(mission_id)
+            return {"release": [], "failed": []}
+        release: list[str] = []
+        failed: list[str] = []
+        for task in mission.tasks:
+            if (
+                task.state in mission_service.TERMINAL_TASK_STATES
+                or task.state == mission_service.STOPPING_TASK_STATE
+            ):
+                continue
+            if task.agent_cn in live:
+                release.append(task.agent_cn)
+                capture_audit.record_audit(
+                    db,
+                    "mission_released",
+                    mission_id=mission.id,
+                    agent_cn=task.agent_cn,
+                    detail={"cause": cause},
+                )
+                continue
+            task.state = "failed"
+            stats = dict(task.agent_stats or {})
+            stats["detail"] = detail_text
+            task.agent_stats = stats
+            capture_audit.record_audit(
+                db,
+                "mission_arm_timeout",
+                mission_id=mission.id,
+                agent_cn=task.agent_cn,
+                detail={
+                    "accepted": task.agent_cn in accepted,
+                    "timeout_sec": arm_timeout,
+                    "cause": cause,
+                },
+            )
+            failed.append(task.agent_cn)
+        if failed:
+            mission_service.settle_mission(mission)
+        db.commit()
+        state = mission.state
+        session_id = _finalize_if_terminal(mission) if failed else None
+    if failed:
+        mission_live.publish_status(
+            mission_id,
+            state,
+            f"did not arm within {arm_timeout}s: {', '.join(failed)}",
+        )
+        if session_id:
+            mission_live.publish_status(
+                mission_id, state, f"session {session_id}"
+            )
+        log.warning(
+            "mission %s arm timeout (%s): failed %s, releasing %s",
+            mission_id,
+            cause,
+            ", ".join(failed) or "-",
+            ", ".join(release) or "-",
+        )
+    else:
+        log.info(
+            "mission %s release (%s): releasing %s",
+            mission_id,
+            cause,
+            ", ".join(release),
+        )
+    return {"release": release, "failed": failed}
 
 
 def _pending_stops(cn: str) -> list[str]:
@@ -926,6 +1156,10 @@ def _handle_mission_accept(cn: str, mission_id) -> None:
             # not move anything.
             mission_live.publish_status(mission.id, mission.state)
         log.info("mission %s accepted by agent %s", mission.id, cn)
+        # Two-phase start: the agent PREPARED (it does not open capture
+        # before the release frame). Recording the accept may settle the
+        # arm phase and trigger the release (fire-and-forget).
+        _maybe_arm_release(mission.id, cn)
 
 
 @_serialized
@@ -977,6 +1211,14 @@ def _handle_mission_refuse(cn: str, mission_id, code, detail) -> None:
             code,
             f" -> {finalize_detail}" if finalize_detail else "",
         )
+        # Two-phase start: a refusal settles the host's arm phase
+        # negatively (it can never arm); when the remaining hosts have all
+        # accepted this releases them without waiting for the arm timeout.
+        # A mission that went terminal here drops its arm entry outright.
+        if mission.state in mission_service.TERMINAL_TASK_STATES:
+            ARM_REGISTRY.drop(mission.id)
+        else:
+            _maybe_arm_settle_refused(mission.id, cn)
 
 
 @_serialized
@@ -1095,6 +1337,11 @@ def _handle_mission_status(cn: str, mission_id, message: dict) -> None:
             state,
             f" -> {finalize_detail}" if finalize_detail else "",
         )
+        # Two-phase start bookkeeping: a mission that went terminal before
+        # its release moment (a stop confirmation, an orphaned task) must
+        # drop its arm entry so the pending arm timer no-ops.
+        if mission.state in mission_service.TERMINAL_TASK_STATES:
+            ARM_REGISTRY.drop(mission.id)
 
 
 @_serialized
@@ -1184,6 +1431,10 @@ def _handle_mission_complete(cn: str, mission_id, message: dict) -> None:
             state,
             f" -> {finalize_detail}" if finalize_detail else "",
         )
+        # Two-phase start bookkeeping: same terminal-before-release drop
+        # as the status handler above.
+        if mission.state in mission_service.TERMINAL_TASK_STATES:
+            ARM_REGISTRY.drop(mission.id)
 
 
 # ── Connection handler ─────────────────────────────────────────────────
@@ -1715,6 +1966,33 @@ class AgentConnection:
             {"type": "mission_stop", "mission_id": mission_id},
         )
 
+    def session_ready(self) -> bool:
+        """True when this connection can carry a direct NV->agent frame
+        right now: the handshake is complete AND the fresh-connection
+        dispatch has finished (the _session_live window). The release
+        plan consults this BEFORE deciding a host is armed — armed =
+        accepted AND connection live at release time (issue #16)."""
+        return self._writer is not None and self._session_live
+
+    async def send_mission_release(self, mission_id: str) -> None:
+        """Send one mission_release on the live connection (two-phase
+        start, PROTOCOL.md §3b): the agent opens its packet sources on
+        receipt and answers with its first mission_status frame.
+
+        Unlike send_mission_stop this RAISES when the session is not
+        fully established — a release has NO retry path (the arm phase is
+        one-shot; re-releasing after a lost send would start captures on
+        an unknown schedule), so the caller logs the failure and the
+        agent's own release-timeout abort is the documented safety net
+        (the prepared mission is aborted cleanly, buffer still empty)."""
+        if self._writer is None or not self._session_live:
+            raise RuntimeError(f"no fully established session for agent {self.cn}")
+        await self._send_json(
+            self._writer,
+            frame_codec.MISSION_RELEASE,
+            mission_protocol.build_mission_release(mission_id),
+        )
+
     async def send_pending_offers(self) -> None:
         """Dispatch this agent's pending offers DIRECTLY on the live
         connection — the mirror of the fresh-connection dispatch in
@@ -1943,6 +2221,7 @@ class DialerThread:
     def shutdown(self) -> None:
         """Cancel all connection tasks and stop the loop (tests only)."""
         capture_lifecycle.stop_orphan_sweeper()
+        ARM_REGISTRY.clear()  # arm-timeout timers die with the entries
         if self._loop_is_running():
             try:
                 asyncio.run_coroutine_threadsafe(self._cancel_all(), self._loop).result(
@@ -2004,6 +2283,146 @@ class DialerThread:
                 )
             return
         await self._ensure(cn)
+
+    # -- two-phase synchronized start (issue #16): arm phase + release --
+
+    def register_arm_phase(self, mission_id: str, cns: list[str]) -> None:
+        """Open the arm phase for a freshly created mission (called from
+        the sync notify path BEFORE the offers are dispatched — an accept
+        can only arrive after its offer): the registry entry plus the
+        arm-timeout timer on the dialer loop (frozen decision #3: the
+        timer is anchored at mission CREATION). Never raises."""
+        try:
+            entry = ARM_REGISTRY.register(mission_id, cns)
+            if entry is None:
+                return  # already registered (one notify per create)
+            if not self._loop_is_running():
+                log.error(
+                    "dialer loop not running; no arm timer for mission %s",
+                    mission_id,
+                )
+                ARM_REGISTRY.drop(mission_id)
+                return
+            future = asyncio.run_coroutine_threadsafe(
+                self._arm_timer(mission_id), self._loop
+            )
+            ARM_REGISTRY.attach_timer(mission_id, future)
+        except Exception:
+            log.exception("arm-phase registration failed for mission %s", mission_id)
+
+    def schedule_release(self, mission_id: str, cause: str) -> None:
+        """Fire-and-forget release trigger (the all-settled path, called
+        from a frame-handler worker thread): schedules _execute_release on
+        the loop. Never raises, never blocks."""
+        if not self._loop_is_running():
+            log.error(
+                "dialer loop not running; cannot release mission %s", mission_id
+            )
+            return
+        asyncio.run_coroutine_threadsafe(
+            self._execute_release(mission_id, cause=cause), self._loop
+        )
+
+    async def _arm_timer(self, mission_id: str) -> None:
+        """The arm-phase timeout (frozen decisions #3/#4): after
+        capture_arm_timeout_sec the partial-arm policy fires — release the
+        armed hosts, fail the rest. Sleeps on the loop; cancelled by the
+        registry drop (all-settled release, terminal mission, dialer
+        reset), and harmless when it wakes on a consumed entry (the claim
+        inside _execute_release returns None)."""
+        try:
+            await asyncio.sleep(max(1, settings.capture_arm_timeout_sec))
+        except asyncio.CancelledError:
+            return
+        await self._execute_release(mission_id, cause="timeout")
+
+    def _release_plan(self, accepted: frozenset[str]) -> tuple[list[str], list[str]]:
+        """Split the accepted CNs into (live, not_live) at the release
+        moment — loop-thread only, like all _connections access. Documented
+        reading (issue #16): armed = accepted AND a fully established
+        connection at release time; an accepted host whose connection is
+        gone is NOT released and fails with the arm-timeout detail."""
+        live: list[str] = []
+        not_live: list[str] = []
+        for cn in sorted(accepted):
+            entry = self._connections.get(cn)
+            if (
+                entry is not None
+                and not entry.task.done()
+                and entry.conn.session_ready()
+            ):
+                live.append(cn)
+            else:
+                not_live.append(cn)
+        return live, not_live
+
+    async def _execute_release(self, mission_id: str, *, cause: str) -> None:
+        """The release moment (all-settled or arm timeout). Claims the
+        release exactly once in the registry, probes liveness on the loop,
+        runs the DB bookkeeping on a worker (fail the not-armed tasks,
+        audit), then sends mission_release to each live host in sorted CN
+        order (deterministic). Never raises (fire-and-forget callers)."""
+        try:
+            accepted = ARM_REGISTRY.claim_release(mission_id)
+            if accepted is None:
+                return  # already released, terminal, or the entry is gone
+            live, not_live = self._release_plan(accepted)
+            if not_live:
+                log.warning(
+                    "mission %s release (%s): %d accepted host(s) without a "
+                    "live connection at release time: %s",
+                    mission_id,
+                    cause,
+                    len(not_live),
+                    ", ".join(not_live),
+                )
+            arm_timeout = max(1, settings.capture_arm_timeout_sec)
+            plan = await asyncio.to_thread(
+                _prepare_mission_release,
+                mission_id,
+                accepted,
+                live,
+                cause,
+                arm_timeout,
+            )
+            for cn in plan["release"]:
+                entry = self._connections.get(cn)
+                conn = (
+                    entry.conn
+                    if entry is not None and not entry.task.done()
+                    else None
+                )
+                if conn is None:
+                    log.warning(
+                        "mission %s: release for agent %s skipped (connection "
+                        "gone between plan and send); the agent's own "
+                        "release-timeout abort is the safety net",
+                        mission_id,
+                        cn,
+                    )
+                    continue
+                try:
+                    await conn.send_mission_release(mission_id)
+                except Exception:
+                    # Release-send-failure semantics (documented, issue
+                    # #16): the release is one-shot — no retry, no revert.
+                    # The task keeps its state; the agent's own
+                    # release-timeout aborts the prepared mission cleanly
+                    # (audit mission_release_timeout, empty buffer) and its
+                    # terminal frames free NV's task slot; if the agent is
+                    # gone for good, the orphan sweep reaps the task.
+                    log.exception(
+                        "mission %s: release send to agent %s failed",
+                        mission_id,
+                        cn,
+                    )
+            # The release decision is made — the arm entry has no purpose
+            # left (no re-release, no re-arm).
+            ARM_REGISTRY.drop(mission_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("mission release for %s failed", mission_id)
 
     # -- agent liveness probe (runs on this loop) --
 
@@ -2137,6 +2556,12 @@ class DialerThread:
             probe.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await probe
+        # Arm-phase timers: cancel + give the loop a tick to process the
+        # cancellations so no sleeping timer task is still pending when
+        # the loop closes (no "Task was destroyed but it is pending").
+        for future in ARM_REGISTRY.timer_futures():
+            future.cancel()
+        await asyncio.sleep(0)
         for entry in list(self._connections.values()):
             entry.task.cancel()
         await asyncio.gather(
@@ -2187,6 +2612,9 @@ def reset_dialer() -> None:
         instance, _DIALER = _DIALER, None
     if instance is not None:
         instance.shutdown()
+    # Belt and braces: a registry whose dialer was never constructed (or
+    # an instance lost between the two steps) must not leak arm entries.
+    ARM_REGISTRY.clear()
 
 
 def _mission_dial_targets(mission_id: str) -> list[str]:
@@ -2217,6 +2645,10 @@ def notify_mission_created(mission_id: str) -> None:
     """Dispatch the pending offers of this mission's agents (called from
     the sync route context after commit).
 
+    Two-phase start (issue #16): the arm phase is registered BEFORE the
+    offers go out (the arm-timeout timer is anchored at mission creation)
+    so the accepts that follow can trigger the release.
+
     For each agent CN: direct dispatch on the live connection when one
     exists (the offer goes out immediately — the frozen user story is
     mission -> live graph assembling without waiting for a reconnect),
@@ -2226,7 +2658,9 @@ def notify_mission_created(mission_id: str) -> None:
     """
     try:
         dialer = _get_dialer()
-        for cn in _mission_dial_targets(mission_id):
+        cns = _mission_dial_targets(mission_id)
+        dialer.register_arm_phase(mission_id, cns)
+        for cn in cns:
             dialer.deliver_offers(cn)
     except Exception:
         log.exception("mission %s dispatch failed", mission_id)

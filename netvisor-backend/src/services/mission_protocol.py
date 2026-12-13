@@ -102,6 +102,20 @@ def build_mission_envelope(payload: dict) -> dict:
     }
 
 
+def build_mission_release(mission_id: str) -> dict:
+    """The mission_release frame payload (PROTOCOL.md §3b, issue #16):
+    NV -> agent AFTER the arm phase — "open your packet sources now".
+
+    mTLS-authenticated but deliberately NOT ed25519-signed: the signed
+    offer already authorized the mission's window and limits; the release
+    only picks the start moment, and the connection's peer-CN check
+    (netvisor-mission-service) authenticates the sender. The agent answers
+    nothing on the wire — its first mission_status frame (running) is the
+    confirmation that the capture opened.
+    """
+    return {"type": "mission_release", "mission_id": mission_id}
+
+
 def _key_id() -> str:
     """nv-ed25519-<12 hex of sha256(raw 32-byte public key)>."""
     raw_public = base64.b64decode(capture_ca.get_signing_public_key_base64())

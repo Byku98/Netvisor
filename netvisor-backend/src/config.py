@@ -172,6 +172,16 @@ class Settings(BaseSettings):
     # (owned by the dialer thread lifecycle). Tests disable it via env to
     # drive the sweep deterministically; production leaves it on.
     capture_orphan_sweep_enabled: bool = True
+    # Two-phase synchronized mission start (issue #16, frozen decisions
+    # #3/#5): the arm-phase timer, anchored at mission CREATION. NV offers
+    # to every host; agents accept + prepare WITHOUT opening packet
+    # sources; when every task has settled its arm phase (accepted, or
+    # refused — settled negatively) NV sends mission_release, and at THIS
+    # timeout the partial-arm policy fires instead (release the armed
+    # hosts, fail the rest with "did not arm within {N}s"). Kept well
+    # below the orphan threshold (300 s) so the sweep never interferes
+    # with the arm phase.
+    capture_arm_timeout_sec: int = 60
     # Periodic agent liveness probe (rides on the dialer thread
     # lifecycle): every N seconds every registered agent WITHOUT a live
     # mission connection and WITHOUT a dispatchable pending offer gets

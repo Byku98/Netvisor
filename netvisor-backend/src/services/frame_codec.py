@@ -29,6 +29,11 @@ MISSION_REFUSE = 0x12
 MISSION_STOP = 0x13
 MISSION_STATUS = 0x14
 MISSION_COMPLETE = 0x15
+# Two-phase synchronized start (issue #16): NV -> agent after the arm
+# phase; the agent opens its packet sources on receipt. mTLS-authenticated
+# but NOT ed25519-signed (the signed offer already authorized the
+# mission's window/limits; the release only picks the start moment).
+MISSION_RELEASE = 0x16
 CHUNK = 0x20
 CHUNK_ACK = 0x21
 ERROR = 0x30

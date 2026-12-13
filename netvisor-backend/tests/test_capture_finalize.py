@@ -389,13 +389,15 @@ class TestHappyPathFinalization:
             assert resp.json()["tasks"][0]["detail"]["packets"] == 3
 
             # ONE audit row per transition on the happy path: the accept
-            # confirms the (already "starting") task, and the agent's
-            # post-accept status(running) frame is the REAL
-            # starting -> running promotion — audited exactly once.
+            # confirms the (already "starting") task, the release follows
+            # the arm phase (issue #16), and the agent's post-release
+            # status(running) frame is the REAL starting -> running
+            # promotion — audited exactly once.
             assert _audit_actions(mission_id) == [
                 "mission_created",
                 "mission_offered",
                 "mission_accepted",
+                "mission_released",
                 "mission_status",
                 "mission_complete",
                 "mission_finalized",
@@ -798,14 +800,16 @@ class TestGracefulStopFinalization:
             topo = client.get(f"/api/sessions/{session_row.id}").json()
             assert topo["stats"] == expected.model_dump()["stats"]
 
-            # Audit: the post-accept status(running) promotion, the stop
-            # request, AND its confirmation (the status(stopped) frame is
-            # a REAL transition: stopping -> stopped, recorded with the
+            # Audit: the release (arm phase, issue #16), the post-release
+            # status(running) promotion, the stop request, AND its
+            # confirmation (the status(stopped) frame is a REAL
+            # transition: stopping -> stopped, recorded with the
             # user-stop provenance), then finalized.
             assert _audit_actions(mission_id) == [
                 "mission_created",
                 "mission_offered",
                 "mission_accepted",
+                "mission_released",
                 "mission_status",
                 "mission_stop_requested",
                 "mission_status",

@@ -53,6 +53,7 @@ from src.services import (
     mission_service,
 )
 from src.services import dialer as dialer_module
+from src.services.arm_registry import ARM_REGISTRY
 from src.services.capture_ca import CaptureCAError
 
 
@@ -161,6 +162,8 @@ class FakeAgent:
         chunk_bodies: dict[int, bytes] | None = None,
         complete_stats: dict | None = None,
         unknown_stop: bool = False,
+        two_phase: bool = True,
+        never_accept: bool = False,
     ):
         self.cn = cn
         self.protocol = protocol
@@ -216,6 +219,17 @@ class FakeAgent:
         # mirror the protocol example). Used by the finalization tests to
         # produce matching / mismatching / dropped-counter scenarios.
         self.complete_stats = complete_stats or {}
+        # Two-phase start (issue #16): True (default) mirrors the REAL
+        # agent — accept PREPARES (no status frame, capture closed) and
+        # only mission_release opens it. False reproduces the retired
+        # single-phase behaviour (accept -> immediate status(running)).
+        self.two_phase = two_phase
+        # never_accept=True: verify + record the offer but never answer it
+        # (no accept, no refuse) — the arm-phase straggler for the
+        # partial-arm/zero-armed timeout tests.
+        self.never_accept = never_accept
+        # Mission ids this double has accepted but not yet released.
+        self.armed: set[str] = set()
         self.received: list[dict] = []
         self.received_times: list[float] = []  # monotonic, aligned with received
         self.received_types: list[int] = []
@@ -519,59 +533,30 @@ class FakeAgent:
                     },
                 )
                 return
+            if self.never_accept:
+                # Straggler simulation (two-phase start tests): the offer
+                # is verified and recorded, but NEVER answered — the NV
+                # arm phase must time out for this host.
+                return
             await self._send(
                 writer,
                 frame_codec.MISSION_ACCEPT,
                 {"type": "mission_accept", "mission_id": mission_id},
             )
-            await self._send(
-                writer,
-                frame_codec.MISSION_STATUS,
-                {
-                    "type": "mission_status",
-                    "mission_id": mission_id,
-                    "state": "running",
-                    "detail": "capture started",
-                },
-            )
-            if self.bogus_starting:
-                await self._send(
-                    writer,
-                    frame_codec.MISSION_STATUS,
-                    {
-                        "type": "mission_status",
-                        "mission_id": mission_id,
-                        "state": "starting",
-                        "detail": "bogus downgrade",
-                    },
-                )
-            if self.chunk_after_accept:
-                await self._send_chunk(writer, mission_id, 0)
-            for seq in self.chunk_plan or []:
-                await self._send_chunk(writer, mission_id, seq)
-            if self.chunk_malformed:
-                await self._send_malformed_chunk(writer, mission_id)
-            if self.chunk_interval is not None:
-                self._tasks.append(
-                    asyncio.create_task(self._stream_chunks(writer, mission_id))
-                )
-            if self.auto_complete:
-                complete = {
-                    "type": "mission_complete",
-                    "mission_id": mission_id,
-                    "state": "completed",
-                    "detail": "window_end",
-                    "packets": 3,
-                    "bytes": 120,
-                    "chunks_sent": 1,
-                    "chunks_dropped": 0,
-                }
-                complete.update(self.complete_stats)
-                await self._send(
-                    writer,
-                    frame_codec.MISSION_COMPLETE,
-                    complete,
-                )
+            # Two-phase start (issue #16): the agent PREPARES on accept and
+            # does NOT open capture until mission_release arrives — the
+            # status(running) frame and everything that follows move to the
+            # release branch below.
+            self.armed.add(mission_id)
+            if not self.two_phase:
+                await self._post_accept(writer, mission_id)
+        elif frame_type == frame_codec.MISSION_RELEASE:
+            mission_id = message.get("mission_id")
+            if mission_id in self.armed:
+                self.armed.discard(mission_id)
+                await self._post_accept(writer, mission_id)
+            # A release for a mission this double never accepted: recorded
+            # only (no response).
         elif frame_type == frame_codec.MISSION_STOP:
             if self.unknown_stop:
                 # Agent restarted: the mission is unknown to it -> a
@@ -608,6 +593,62 @@ class FakeAgent:
                 },
             )
         # ERROR / unknown types: recorded only, no response.
+
+    async def _post_accept(
+        self, writer: asyncio.StreamWriter, mission_id: str
+    ) -> None:
+        """The post-accept (i.e. post-release in the two-phase default)
+        sequence: status(running) first — the REAL starting -> running
+        transition — then the optional bogus-downgrade / chunk-stream /
+        auto-complete payloads driven by the constructor flags."""
+        await self._send(
+            writer,
+            frame_codec.MISSION_STATUS,
+            {
+                "type": "mission_status",
+                "mission_id": mission_id,
+                "state": "running",
+                "detail": "capture started",
+            },
+        )
+        if self.bogus_starting:
+            await self._send(
+                writer,
+                frame_codec.MISSION_STATUS,
+                {
+                    "type": "mission_status",
+                    "mission_id": mission_id,
+                    "state": "starting",
+                    "detail": "bogus downgrade",
+                },
+            )
+        if self.chunk_after_accept:
+            await self._send_chunk(writer, mission_id, 0)
+        for seq in self.chunk_plan or []:
+            await self._send_chunk(writer, mission_id, seq)
+        if self.chunk_malformed:
+            await self._send_malformed_chunk(writer, mission_id)
+        if self.chunk_interval is not None:
+            self._tasks.append(
+                asyncio.create_task(self._stream_chunks(writer, mission_id))
+            )
+        if self.auto_complete:
+            complete = {
+                "type": "mission_complete",
+                "mission_id": mission_id,
+                "state": "completed",
+                "detail": "window_end",
+                "packets": 3,
+                "bytes": 120,
+                "chunks_sent": 1,
+                "chunks_dropped": 0,
+            }
+            complete.update(self.complete_stats)
+            await self._send(
+                writer,
+                frame_codec.MISSION_COMPLETE,
+                complete,
+            )
 
     async def _send(self, writer: asyncio.StreamWriter, frame_type: int, message: dict) -> None:
         writer.write(frame_codec.encode_frame(frame_type, _json_bytes(message)))
@@ -711,7 +752,10 @@ def _chunk_acks(agent) -> list[dict]:
 
 
 def _make_dial_agent(db, cn: str, port: int) -> None:
-    """Registry row pointing at the fake agent's listener."""
+    """Registry row pointing at the fake agent's listener, marked ONLINE:
+    the create-mission pre-flight (issue #16, frozen decision #6)
+    hard-blocks missions to non-online agents, and the FakeAgent IS
+    listening."""
     agent_registry.upsert_agent(db, cn, listen_addr="127.0.0.1", listen_port=port)
     agent = agent_registry.get_agent(db, cn)
     agent.approved_manifest = {
@@ -719,6 +763,7 @@ def _make_dial_agent(db, cn: str, port: int) -> None:
         "allow_unfiltered_capture": False,
     }
     agent.capabilities = None  # replaced by the hello's capability sheet
+    agent_registry.mark_online(db, cn)
     db.commit()
 
 
@@ -990,10 +1035,13 @@ class TestHello:
         with FakeAgent(cn) as agent:
             _make_dial_agent(db, cn, agent.port)
             dialer_module._get_dialer().ensure_agent_connection(cn)
+            # _make_dial_agent pre-marks the row online (the pre-flight
+            # requires online agents), so the HELLO's marks are proven by
+            # the capability sheet + last_seen landing, not by the status.
             wait_until(
-                lambda: _agent_row(cn).status == "online",
+                lambda: (_agent_row(cn).capabilities or {}).get("protocol") == 1,
                 timeout=15,
-                message="agent never marked online",
+                message="agent hello never landed (no capability sheet)",
             )
             sheet = _agent_row(cn).capabilities
             assert sheet["protocol"] == 1
@@ -1462,8 +1510,13 @@ class TestPendingOffers:
 
         # Host 1's fresh connection: the dispatch flips its task to
         # "starting" (with the audit row) and the offer is returned.
+        # Direct dispatches also (re-)open the in-memory arm phase
+        # (issue #16); these unit tests pin the dispatch/revert mechanics
+        # in isolation (no live connection a release could reach), so the
+        # arm entry is dropped right after each direct dispatch.
         dispatch = dialer_module._pending_offers(cn1)
         assert [mission_id for mission_id, _envelope in dispatch] == [mission.id]
+        ARM_REGISTRY.drop(mission.id)
         assert dispatch[0][1]["payload"]["mission_id"] == mission.id
 
         # Host 1 ACCEPTS: settle_mission recomputes the aggregate —
@@ -1510,6 +1563,7 @@ class TestPendingOffers:
 
         first = dialer_module._pending_offers(cn)
         assert [m for m, _envelope in first] == [mission.id]
+        ARM_REGISTRY.drop(mission.id)  # arm phase out of scope here (issue #16)
 
         # A fresh reconnect BEFORE the accept: the task is "starting"
         # (claimed by the first dispatch) — nothing to offer again.
@@ -1696,8 +1750,13 @@ class TestMissionStateSerialization:
         mission = self._make_mission(db, owner, {cn: "pending"})
 
         # Dispatch: the task flips to "starting" with its mission_offered
-        # audit row, committed BEFORE the offer frame goes out.
+        # audit row, committed BEFORE the offer frame goes out. The arm
+        # phase opened by the direct dispatch is dropped: this test pins
+        # the #19 revert race in isolation (no live connection a release
+        # could reach — the release machinery has its own suite,
+        # test_capture_arm_release.py).
         assert [m for m, _env in dialer_module._pending_offers(cn)] == [mission.id]
+        ARM_REGISTRY.drop(mission.id)
 
         # The envelope reached the agent despite the failed send and its
         # accept was processed first (idempotent starting->starting,
@@ -1729,6 +1788,7 @@ class TestMissionStateSerialization:
         mission = self._make_mission(db, owner, {cn1: "pending", cn2: "pending"})
         assert [m for m, _env in dialer_module._pending_offers(cn1)] == [mission.id]
         assert [m for m, _env in dialer_module._pending_offers(cn2)] == [mission.id]
+        ARM_REGISTRY.drop(mission.id)  # arm phase out of scope here (issue #16)
 
         # cn1 accepted (aggregate "running"); cn2's offer never made it
         # onto the wire and was never answered.
@@ -1769,6 +1829,7 @@ class TestMissionStateSerialization:
         mission = self._make_mission(db, owner, {cn1: "pending", cn2: "pending"})
         assert [m for m, _env in dialer_module._pending_offers(cn1)] == [mission.id]
         assert [m for m, _env in dialer_module._pending_offers(cn2)] == [mission.id]
+        ARM_REGISTRY.drop(mission.id)  # arm phase out of scope here (issue #16)
 
         # cn1 captured and completed; the aggregate stays "running" only
         # because cn2's task is still "starting".
