@@ -183,8 +183,13 @@ class Settings(BaseSettings):
     # needs it (issue #23); for such agents without a live connection the
     # sweep re-kicks the mission dispatch itself, so an offer stranded by
     # a backend restart is recovered on the next sweep. Agents still in
-    # status "unknown" (CSR issued, never connected) are excluded — "not
-    # yet installed" must not read as "down". <= 0 disables the probe
+    # status "unknown" (CSR issued, never connected) are probed too, but
+    # a failed probe leaves them "unknown" ("not yet installed" must not
+    # read as "down" — the offline write carries a status guard) while a
+    # valid hello flips them online: the automatic unknown->online
+    # transition (issue #15 — without it an installed agent could never
+    # leave "unknown", because the UI blocks dispatch to non-online
+    # agents). <= 0 disables the probe
     # entirely (tests disable it via env, mirroring
     # capture_orphan_sweep_enabled).
     capture_agent_probe_interval_sec: int = 30

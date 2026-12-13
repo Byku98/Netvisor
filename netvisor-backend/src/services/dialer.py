@@ -55,19 +55,24 @@ Liveness probe: run() reconnects ONLY while the agent holds active
 tasks, so an IDLE agent (no pending/running missions) has no connection
 at all and would stay "offline" forever after its last session ended.
 DialerThread therefore sweeps every registered agent that has no live
-connection, no dispatchable pending offer and is not still "unknown"
-(never connected — a not-yet-installed agent must not be misrepresented
-as down) each capture_agent_probe_interval_sec (<= 0 disables): one
+connection and no dispatchable pending offer — INCLUDING agents still
+in status "unknown" (issue #15: without a probe the only
+unknown->online transition is a real hello on a mission/stop dispatch
+dial, which the UI's dispatch-to-online-only gating prevents, so a
+freshly enrolled agent could never leave "unknown" without manual DB
+surgery) — each capture_agent_probe_interval_sec (<= 0 disables): one
 mTLS connection per agent, handshake validated exactly like a real dial
 (same CA trust + NV client cert, peer CN check, hello rules — the shared
 _verify_peer_identity/_hello_violation helpers), then closed. A probe
 never dispatches offers, claims tasks or pings; success marks the agent
-online (+ capability sheet refresh), any failure marks it offline — and
-that offline write is CONDITIONAL at the DB level (_probe_mark_offline:
-only when last_seen_at is NULL or <= the probe's start timestamp), so a
-connection that dialed while the probe was in flight can never be
-superseded by a stale offline mark (a mission dispatch's own mark_online
-must win).
+online (+ capability sheet refresh) — the automatic unknown->online
+transition — while any failure marks the agent offline via a write that
+is CONDITIONAL at the DB level (_probe_mark_offline): the status must
+not be "unknown" (a failed probe must not flip a not-yet-installed
+agent to "offline" — "not deployed yet" is not "down") and last_seen_at
+must be NULL or <= the probe's start timestamp, so a connection that
+dialed while the probe was in flight can never be superseded by a stale
+offline mark (a mission dispatch's own mark_online must win).
 
 Why the probe skips agents with a live connection or a pending offer
 (issue #23): the agent accepts exactly ONE NV connection, so a probe
@@ -354,28 +359,26 @@ def _get_agent_endpoint(cn: str) -> tuple[str, int] | None:
 
 def _agent_probe_targets() -> list[tuple[str, str, int]]:
     """(cn, listen_addr, listen_port) of every registered agent that has
-    a listen endpoint and is NOT "unknown" — the liveness probe's
-    candidate set (one query per sweep instead of one per agent).
+    a listen endpoint — the liveness probe's candidate set (one query
+    per sweep instead of one per agent).
 
     Agents in status "unknown" (the value agent_registry.upsert_agent
-    creates rows with) are deliberately EXCLUDED: unknown means the CSR
-    was issued but the agent has NEVER connected, so a failed probe
-    would flip a not-yet-installed agent to "offline" and misrepresent
-    "not deployed yet" as "down". The agent becomes a probe target
-    automatically once its first real connection marks it online — from
-    then on the probe keeps its status truthful.
+    creates rows with) ARE included (issue #15): a valid probe hello
+    marks them online — the automatic unknown->online transition an
+    installed agent needs, because the only other one is a real hello on
+    a mission/stop dispatch dial and the UI blocks dispatch to
+    non-online agents (deadlock: a freshly enrolled agent stayed
+    "unknown" until someone edited the DB). A FAILED probe must not
+    misrepresent "not yet installed" as "down" though: the offline write
+    carries a status guard (_probe_mark_offline) that keeps the
+    "unknown" status — the not-yet-installed distinction survives.
     """
     with _db_session() as db:
         rows = db.query(CaptureAgent).all()
         return [
             (agent.cn, agent.listen_addr, agent.listen_port)
             for agent in rows
-            if agent.listen_addr
-            and agent.listen_port
-            # "unknown" = never connected (agent_registry.upsert_agent's
-            # initial status): probing would erase the not-yet-installed
-            # distinction — see the docstring.
-            and agent.status != "unknown"
+            if agent.listen_addr and agent.listen_port
         ]
 
 
@@ -406,17 +409,28 @@ def _probe_mark_offline(cn: str, probe_started_at: datetime) -> bool:
     its handshake and commit _hello_online; the probe's offline write
     committing LAST would leave a stale "offline" over a live agent.
 
-    The guard therefore lives in the UPDATE ITSELF — one statement,
-    atomic under SQLite's write serialization: the row is marked offline
-    ONLY when last_seen_at IS NULL or <= probe_started_at (the timestamp
-    _probe_agent captured BEFORE the probe connection was opened). Any
-    real connection attaching after the probe started either
+    The guards therefore live in the UPDATE ITSELF — one statement,
+    atomic under SQLite's write serialization. Two conditions must hold
+    for the row to be marked offline:
 
-    (a) committed its _hello_online / last_seen refresh BEFORE this
-        write runs -> last_seen_at > probe_started_at -> the UPDATE
-        matches nothing -> the write is SKIPPED (info log; the live
-        connection owns the status), or
-    (b) commits AFTER -> its online write is the final state and wins.
+    - status != "unknown" (issue #15): unknown means the CSR was issued
+      but the agent has NEVER connected (agent_registry.upsert_agent's
+      initial status) — a failed probe of a not-yet-installed agent must
+      not misrepresent "not deployed yet" as "down", so the write is
+      skipped and the row keeps its "unknown" status (last_seen
+      untouched). The unknown->online transition belongs exclusively to
+      a validated hello (_hello_online), from the probe or from a
+      mission dial alike.
+
+    - last_seen_at IS NULL or <= probe_started_at (the timestamp
+      _probe_agent captured BEFORE the probe connection was opened). Any
+      real connection attaching after the probe started either
+
+      (a) committed its _hello_online / last_seen refresh BEFORE this
+          write runs -> last_seen_at > probe_started_at -> the UPDATE
+          matches nothing -> the write is SKIPPED (info log; the live
+          connection owns the status), or
+      (b) commits AFTER -> its online write is the final state and wins.
 
     Chunk frames and the session loop's periodic last_seen flush
     (LAST_SEEN_FLUSH_SEC) keep a LIVE session's last_seen fresh, so a
@@ -430,15 +444,20 @@ def _probe_mark_offline(cn: str, probe_started_at: datetime) -> bool:
     never mixed in Python).
 
     Returns True when the offline mark was written, False when skipped
-    (a fresher last_seen exists) or when the row is gone (agent deleted
-    — no-op, like _mark_offline, whose connection-handler semantics this
-    helper deliberately does NOT touch).
+    (the agent is still "unknown", a fresher last_seen exists) or when
+    the row is gone (agent deleted — no-op, like _mark_offline, whose
+    connection-handler semantics this helper deliberately does NOT
+    touch).
     """
     with _db_session() as db:
         updated = (
             db.query(CaptureAgent)
             .filter(
                 CaptureAgent.cn == cn,
+                # A failed probe must not flip a not-yet-installed agent
+                # to "offline": "not deployed yet" is not "down" (issue
+                # #15). See the docstring's status-guard paragraph.
+                CaptureAgent.status != "unknown",
                 or_(
                     CaptureAgent.last_seen_at.is_(None),
                     CaptureAgent.last_seen_at <= probe_started_at,
@@ -449,13 +468,20 @@ def _probe_mark_offline(cn: str, probe_started_at: datetime) -> bool:
         db.commit()
     if updated:
         return True
-    # Rowcount 0: a fresher last_seen superseded the probe, or the agent
-    # row was deleted while the probe ran — distinguish for the log only
-    # (the skip decision itself already happened inside the UPDATE).
+    # Rowcount 0: the agent is still "unknown", a fresher last_seen
+    # superseded the probe, or the agent row was deleted while the probe
+    # ran — distinguish for the log only (the skip decision itself
+    # already happened inside the UPDATE).
     with _db_session() as db:
-        row = db.query(CaptureAgent.cn).filter_by(cn=cn).first()
+        row = db.query(CaptureAgent.cn, CaptureAgent.status).filter_by(cn=cn).first()
     if row is None:
         log.info("probe offline mark for agent %s skipped: agent row gone", cn)
+    elif row.status == "unknown":
+        log.info(
+            "probe offline mark for agent %s skipped: agent never connected "
+            "(status unknown stays: not-yet-installed is not down)",
+            cn,
+        )
     else:
         log.info(
             "probe offline mark for agent %s skipped: superseded by a live "
@@ -2050,10 +2076,13 @@ class DialerThread:
 
     async def _probe_agent(self, cn: str, host: str, port: int) -> None:
         """Probe one agent and apply the status bookkeeping: a valid
-        hello marks it ONLINE (+ capability sheet refresh), any probe
-        failure marks it OFFLINE via _probe_mark_offline — whose DB-level
-        last_seen guard (not this loop-thread check) is what guarantees
-        the status of a connection that attached mid-probe cannot be
+        hello marks it ONLINE (+ capability sheet refresh — the automatic
+        unknown->online transition, issue #15), any probe failure marks
+        an agent that has connected at least once OFFLINE via
+        _probe_mark_offline — whose DB-level guards (status != "unknown"
+        and the last_seen comparison, not this loop-thread check) are
+        what keep a not-yet-installed agent "unknown" and guarantee the
+        status of a connection that attached mid-probe cannot be
         superseded by a stale offline mark."""
         # Reference time for the offline guard: captured BEFORE the probe
         # connection is opened, so any connection activity committed after
