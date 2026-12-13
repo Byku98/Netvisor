@@ -112,8 +112,15 @@ def _make_agent(
     listen: bool = True,
     manifest: dict | None = DEFAULT_MANIFEST,
     capabilities: dict | None = DEFAULT_CAPABILITIES,
+    online: bool = True,
 ):
-    """Register an agent row directly (CSR flow bypassed for brevity)."""
+    """Register an agent row directly (CSR flow bypassed for brevity).
+
+    online=True (default) marks the agent ONLINE: the create-mission
+    pre-flight (issue #16, frozen decision #6) hard-blocks missions to
+    non-online agents, so every test that expects a mission to be
+    CREATED targets an online agent; tests that exercise the pre-flight
+    failure pass online=False (or omit the row entirely)."""
     if listen:
         agent_registry.upsert_agent(db, cn, listen_addr="10.0.0.5", listen_port=9443)
     else:
@@ -121,6 +128,8 @@ def _make_agent(
     agent = agent_registry.get_agent(db, cn)
     agent.approved_manifest = manifest
     agent.capabilities = capabilities
+    if online:
+        agent_registry.mark_online(db, cn)
     db.commit()
     return agent
 
@@ -168,6 +177,16 @@ def _make_user(db):
     db.add(u)
     db.commit()
     return u, create_access_token(u.id)
+
+
+def _assert_pre_flight(resp, cn: str, reason_fragment: str) -> None:
+    """The create-mission pre-flight 400 shape (issue #16, frozen
+    decision #6): a per-host reason list with exactly this host's
+    failure."""
+    assert resp.status_code == 400
+    detail = resp.json()["detail"]
+    assert isinstance(detail, list), detail
+    assert detail == [{"agent_cn": cn, "reason": reason_fragment}]
 
 
 # ── Create endpoint ────────────────────────────────────────────────────
@@ -277,13 +296,14 @@ class TestCreateMissionValidation:
 
     def test_400_unknown_agent(self, client, db, user):
         _, token = user
+        ghost = _unique_cn("ghost")
         resp = client.post(
             "/api/capture/missions",
-            json=_mission_body(_unique_cn("ghost")),
+            json=_mission_body(ghost),
             cookies=_auth_cookie(token),
         )
         assert resp.status_code == 400
-        assert resp.json()["detail"].startswith("unknown agent CN=")
+        _assert_pre_flight(resp, ghost, f"unknown agent CN={ghost}")
 
     def test_400_agent_without_listen_endpoint(self, client, db, user):
         cn = _unique_cn()
@@ -292,8 +312,7 @@ class TestCreateMissionValidation:
         resp = client.post(
             "/api/capture/missions", json=_mission_body(cn), cookies=_auth_cookie(token)
         )
-        assert resp.status_code == 400
-        assert resp.json()["detail"] == f"agent {cn} has no listen endpoint"
+        _assert_pre_flight(resp, cn, f"agent {cn} has no listen endpoint")
 
     def test_400_agent_without_manifest(self, client, db, user):
         cn = _unique_cn()
@@ -302,8 +321,7 @@ class TestCreateMissionValidation:
         resp = client.post(
             "/api/capture/missions", json=_mission_body(cn), cookies=_auth_cookie(token)
         )
-        assert resp.status_code == 400
-        assert resp.json()["detail"] == f"agent {cn} has no approved manifest"
+        _assert_pre_flight(resp, cn, f"agent {cn} has no approved manifest")
 
     def test_400_empty_ports_derived_capture_all_without_permission(
         self, client, db, user
@@ -319,8 +337,9 @@ class TestCreateMissionValidation:
             json=_mission_body(cn, ports=None),
             cookies=_auth_cookie(token),
         )
-        assert resp.status_code == 400
-        assert resp.json()["detail"] == f"unfiltered capture not allowed for agent {cn}"
+        _assert_pre_flight(
+            resp, cn, f"unfiltered capture not allowed for agent {cn}"
+        )
 
     def test_201_empty_selection_captures_everything(self, client, db, user):
         # v1.14.3: EMPTY selection = capture everything — no interfaces,
@@ -373,8 +392,7 @@ class TestCreateMissionValidation:
             json=_mission_body(cn, ports=[22]),
             cookies=_auth_cookie(token),
         )
-        assert resp.status_code == 400
-        assert resp.json()["detail"] == f"port 22 not approved for agent {cn}"
+        _assert_pre_flight(resp, cn, f"port 22 not approved for agent {cn}")
 
     def test_400_capture_all_without_manifest_permission(self, client, db, user):
         cn = _unique_cn()
@@ -385,8 +403,9 @@ class TestCreateMissionValidation:
             json=_mission_body(cn, ports=None, capture_all=True),
             cookies=_auth_cookie(token),
         )
-        assert resp.status_code == 400
-        assert resp.json()["detail"] == f"unfiltered capture not allowed for agent {cn}"
+        _assert_pre_flight(
+            resp, cn, f"unfiltered capture not allowed for agent {cn}"
+        )
 
     def test_400_mixed_address_family_hosts(self, client, db, user):
         cn = _unique_cn()
@@ -397,8 +416,7 @@ class TestCreateMissionValidation:
             json=_mission_body(cn, hosts=["10.0.0.5", "fd00::5"]),
             cookies=_auth_cookie(token),
         )
-        assert resp.status_code == 400
-        assert resp.json()["detail"] == "filter hosts must be a single address family"
+        _assert_pre_flight(resp, cn, "filter hosts must be a single address family")
 
     def test_400_cidr_host_rejected(self, client, db, user):
         cn = _unique_cn()
@@ -410,7 +428,7 @@ class TestCreateMissionValidation:
             cookies=_auth_cookie(token),
         )
         assert resp.status_code == 400
-        assert "not a bare IP address" in resp.json()["detail"]
+        assert "not a bare IP address" in resp.json()["detail"][0]["reason"]
 
     def test_400_interface_not_reported(self, client, db, user):
         cn = _unique_cn()
@@ -421,8 +439,7 @@ class TestCreateMissionValidation:
             json=_mission_body(cn, interfaces=["eth1"]),
             cookies=_auth_cookie(token),
         )
-        assert resp.status_code == 400
-        assert resp.json()["detail"] == f"interface eth1 not reported by agent {cn}"
+        _assert_pre_flight(resp, cn, f"interface eth1 not reported by agent {cn}")
 
     def test_400_agent_without_capabilities_rejects_interfaces(self, client, db, user):
         cn = _unique_cn()
@@ -434,7 +451,10 @@ class TestCreateMissionValidation:
             cookies=_auth_cookie(token),
         )
         assert resp.status_code == 400
-        assert f"interface eth0 not reported by agent {cn}" in resp.json()["detail"]
+        assert (
+            f"interface eth0 not reported by agent {cn}"
+            in resp.json()["detail"][0]["reason"]
+        )
 
     def test_400_duplicate_agent_cn(self, client, db, user):
         cn = _unique_cn()
@@ -456,6 +476,105 @@ class TestCreateMissionValidation:
             cookies=_auth_cookie(token),
         )
         assert resp.status_code == 422
+
+
+class TestPreFlight:
+    """The create-mission pre-flight hard block (issue #16, frozen
+    decision #6): agent status must be "online" per task, failures come
+    back as a per-host reason list."""
+
+    def test_400_agent_not_online(self, client, db, user):
+        cn = _unique_cn()
+        _make_agent(db, cn, online=False)
+        _, token = user
+        resp = client.post(
+            "/api/capture/missions", json=_mission_body(cn), cookies=_auth_cookie(token)
+        )
+        _assert_pre_flight(resp, cn, "agent not online (status: unknown)")
+
+    def test_400_offline_agent(self, client, db, user):
+        cn = _unique_cn()
+        _make_agent(db, cn, online=False)
+        agent_registry.mark_offline(db, cn)
+        db.commit()
+        _, token = user
+        resp = client.post(
+            "/api/capture/missions", json=_mission_body(cn), cookies=_auth_cookie(token)
+        )
+        _assert_pre_flight(resp, cn, "agent not online (status: offline)")
+
+    def test_400_collects_every_failing_host(self, client, db, user):
+        """The reason list covers ALL failing hosts in task order (the UI
+        shows each host's own reason)."""
+        cn_offline = _unique_cn()
+        _make_agent(db, cn_offline, online=False)
+        ghost = _unique_cn("ghost")
+        _, token = user
+        reason = f"multi-host pre-flight {uuid.uuid4().hex[:8]}"
+        body = {
+            "reason": reason,
+            "tasks": [
+                {"agent_cn": cn_offline, "filter": {"proto": "tcp", "ports": [443]}},
+                {"agent_cn": ghost, "filter": {"proto": "tcp", "ports": [443]}},
+            ],
+        }
+        resp = client.post(
+            "/api/capture/missions", json=body, cookies=_auth_cookie(token)
+        )
+        assert resp.status_code == 400
+        detail = resp.json()["detail"]
+        assert detail == [
+            {"agent_cn": cn_offline, "reason": "agent not online (status: unknown)"},
+            {"agent_cn": ghost, "reason": f"unknown agent CN={ghost}"},
+        ]
+        # Nothing was written (the reason is unique to this test — the
+        # suite shares one DB).
+        assert (
+            db.query(CaptureMission).filter_by(reason=reason).first() is None
+        )
+
+    def test_400_hosts_cap_exceeded(self, client, db, user, monkeypatch):
+        """capture_max_hosts_per_mission (issue #29, frozen decision #7)
+        is a mission-level 400 with a plain string detail."""
+        monkeypatch.setattr(settings, "capture_max_hosts_per_mission", 2)
+        cn_a, cn_b, cn_c = _unique_cn(), _unique_cn(), _unique_cn()
+        _make_agent(db, cn_a)
+        _make_agent(db, cn_b)
+        _make_agent(db, cn_c)
+        _, token = user
+        body = {
+            "reason": "too many hosts",
+            "tasks": [
+                {"agent_cn": cn, "filter": {"proto": "tcp", "ports": [443]}}
+                for cn in (cn_a, cn_b, cn_c)
+            ],
+        }
+        resp = client.post(
+            "/api/capture/missions", json=body, cookies=_auth_cookie(token)
+        )
+        assert resp.status_code == 400
+        assert resp.json()["detail"] == (
+            "mission exceeds capture_max_hosts_per_mission=2 (got 3 tasks)"
+        )
+
+    def test_201_at_hosts_cap(self, client, db, user, monkeypatch):
+        monkeypatch.setattr(settings, "capture_max_hosts_per_mission", 2)
+        cn_a, cn_b = _unique_cn(), _unique_cn()
+        _make_agent(db, cn_a)
+        _make_agent(db, cn_b)
+        _, token = user
+        body = {
+            "reason": "at the cap",
+            "tasks": [
+                {"agent_cn": cn, "filter": {"proto": "tcp", "ports": [443]}}
+                for cn in (cn_a, cn_b)
+            ],
+        }
+        resp = client.post(
+            "/api/capture/missions", json=body, cookies=_auth_cookie(token)
+        )
+        assert resp.status_code == 201
+        assert len(resp.json()["tasks"]) == 2
 
 
 class TestConcurrencyCap:
@@ -896,7 +1015,10 @@ class TestListCaptureAgents:
         self, client, db, user
     ):
         cn = _unique_cn()
-        _make_agent(db, cn)
+        # The list endpoint's serialization contract is pinned on a row
+        # that NEVER connected: not online (the create-mission pre-flight
+        # would reject it anyway) and no last_seen yet.
+        _make_agent(db, cn, online=False)
         _, token = user
         resp = client.get("/api/capture/agents", cookies=_auth_cookie(token))
         assert resp.status_code == 200
@@ -928,10 +1050,10 @@ class TestListCaptureAgents:
         cn_off_b = f"z-off-b-{uuid.uuid4().hex[:8]}"
         _make_agent(db, cn_online)
         agent_registry.mark_online(db, cn_online)  # dialer's own liveness path
-        _make_agent(db, cn_unknown)  # never connected -> unknown
-        _make_agent(db, cn_off_a)
+        _make_agent(db, cn_unknown, online=False)  # never connected -> unknown
+        _make_agent(db, cn_off_a, online=False)
         agent_registry.mark_offline(db, cn_off_a)
-        _make_agent(db, cn_off_b)
+        _make_agent(db, cn_off_b, online=False)
         agent_registry.mark_offline(db, cn_off_b)
         db.commit()
         _, token = user
@@ -954,7 +1076,9 @@ class TestListCaptureAgents:
 
     def test_agent_without_capability_sheet_serializes_null(self, client, db, user):
         cn = _unique_cn()
-        _make_agent(db, cn, capabilities=None)  # registered, never hello'd
+        # registered, never hello'd (and never online: the pre-flight
+        # would hard-block a mission to it)
+        _make_agent(db, cn, capabilities=None, online=False)
         _, token = user
         resp = client.get("/api/capture/agents", cookies=_auth_cookie(token))
         assert resp.status_code == 200
@@ -1194,6 +1318,57 @@ class TestMissionProtocol:
         # filter always carries it so the agent's manifest gate applies.
         assert payload["filter"] == {"proto": "any", "capture_all": True}
         assert b'"filter":{"proto":"any","capture_all":true}' in canonical
+
+    def test_build_payload_max_bytes_splits_mission_budget(
+        self, capture_env, monkeypatch
+    ):
+        """Per-host max_bytes = min(per-agent cap, total budget //
+        host_count) — issue #29, frozen decision #7. Defaults: 10 hosts
+        get 30 MiB each out of the 300 MiB budget; a single host keeps
+        the historical per-agent cap (host_count defaults to 1)."""
+        monkeypatch.setattr(settings, "capture_max_mission_bytes", 100 * 1024 * 1024)
+        monkeypatch.setattr(
+            settings, "capture_max_mission_bytes_total", 300 * 1024 * 1024
+        )
+        kwargs = dict(
+            mission_id="m",
+            host="host-a",
+            owner="alice",
+            reason="r",
+            interfaces=["eth0"],
+            duration_sec=60,
+        )
+        payload = mission_protocol.build_mission_payload(
+            {"proto": "tcp", "ports": [443], "capture_all": False},
+            host_count=10,
+            **kwargs,
+        )
+        # 10 hosts -> 30 MiB each (the spec's example with defaults).
+        assert payload["max_bytes"] == 30 * 1024 * 1024
+        # Single host: the per-agent cap is the min() and stays the
+        # historical value.
+        payload = mission_protocol.build_mission_payload(
+            {"proto": "tcp", "ports": [443], "capture_all": False},
+            **kwargs,
+        )
+        assert payload["max_bytes"] == 100 * 1024 * 1024
+        # The per-agent cap remains the CEILING: a budget slice above it
+        # (2 hosts x 150 MiB) is clamped back to 100 MiB.
+        payload = mission_protocol.build_mission_payload(
+            {"proto": "tcp", "ports": [443], "capture_all": False},
+            host_count=2,
+            **kwargs,
+        )
+        assert payload["max_bytes"] == 100 * 1024 * 1024
+        # A total budget BELOW the per-agent cap wins the min().
+        monkeypatch.setattr(
+            settings, "capture_max_mission_bytes_total", 50 * 1024 * 1024
+        )
+        payload = mission_protocol.build_mission_payload(
+            {"proto": "tcp", "ports": [443], "capture_all": False},
+            **kwargs,
+        )
+        assert payload["max_bytes"] == 50 * 1024 * 1024
 
     def test_build_payload_null_interfaces_with_ports(self, capture_env, monkeypatch):
         """interfaces null + explicit ports: interfaces stays null (all

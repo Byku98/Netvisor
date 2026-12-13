@@ -1325,7 +1325,15 @@ class TestReconnect:
             assert task_state(mission_a) == "running"
 
         # Between cycles: agent1 is GONE — a mission created while nothing
-        # can be sent stays PENDING (it could not be delivered live).
+        # can be sent stays PENDING (it could not be delivered live). The
+        # create-time pre-flight (issue #16) requires the agent row to
+        # read "online", so the row is marked online first (the liveness
+        # probe / a hello does exactly that in production when the agent
+        # comes back): the CONNECTION is still gone, which is the state
+        # under test here.
+        with SessionLocal() as session:
+            agent_registry.mark_online(session, cn)
+            session.commit()
         mission_e = create_mission()
         assert task_state(mission_e) == "pending"
 

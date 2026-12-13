@@ -473,6 +473,36 @@ def test_registry_tracks_expected_hosts(dialer_env, db, user, client):
         assert ARM_REGISTRY.get(mission_id) is None
 
 
+# ── Per-mission byte budget on the wire (#29) ─────────────────────────
+
+
+def test_offer_max_bytes_splits_mission_budget(
+    dialer_env, db, user, client, monkeypatch
+):
+    """The OFFER carries each host's slice of the mission's byte budget
+    (issue #29, frozen decision #7): a 2-host mission offers
+    min(per-agent cap, total // 2) per host — here 150 MiB / 2 = 75 MiB,
+    below the 100 MiB per-agent ceiling."""
+    monkeypatch.setattr(settings, "capture_max_mission_bytes", 100 * 1024 * 1024)
+    monkeypatch.setattr(settings, "capture_max_mission_bytes_total", 150 * 1024 * 1024)
+    _, token = user
+    cn_a, cn_b = _unique_cn("agent-aaa"), _unique_cn("agent-zzz")
+    with FakeAgent(cn_a) as agent_a, FakeAgent(cn_b) as agent_b:
+        _make_online_dial_agent(db, cn_a, agent_a.port)
+        _make_online_dial_agent(db, cn_b, agent_b.port)
+        resp = client.post(
+            "/api/capture/missions",
+            json=_multi_body(cn_a, cn_b),
+            cookies=_auth_cookie(token),
+        )
+        assert resp.status_code == 201
+        wait_task_state(cn_a, "running")
+        for agent in (agent_a, agent_b):
+            offers = [m for m in agent.received if m.get("type") == "mission"]
+            assert len(offers) == 1
+            assert offers[0]["payload"]["max_bytes"] == 75 * 1024 * 1024
+
+
 # ── Deterministic single-host release (ordering sanity) ───────────────
 
 

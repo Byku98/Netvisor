@@ -24,3 +24,11 @@ class AppConfigResponse(BaseModel):
     # operator's public demo deployment). Empty string = analytics OFF;
     # the FE loads gtag.js only when this is non-empty.
     ga4MeasurementId: str
+    # Live-capture mission caps (issue #16/#29, frozen decision #7) — the
+    # composer reads them instead of hardcoding (the duration dropdown
+    # hardcoded 900 before). maxMissionBytes is the PER-MISSION byte
+    # budget that splits evenly across the mission's hosts (the per-host
+    # offer max_bytes = min(per-agent cap, budget // host_count)).
+    maxMissionDurationSec: int
+    maxHostsPerMission: int
+    maxMissionBytes: int

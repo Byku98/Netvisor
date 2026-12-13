@@ -660,6 +660,9 @@ def _pending_offers(cn: str) -> list[tuple[str, dict]]:
                 reason=mission.reason,
                 interfaces=task.interfaces,
                 duration_sec=mission.requested_duration_sec,
+                # The per-host slice of the mission's byte budget (#29):
+                # one task per host, so the task count IS the host count.
+                host_count=len(mission.tasks),
             )
             envelope = mission_protocol.build_mission_envelope(payload)
             task.state = mission_service.STARTING_TASK_STATE
