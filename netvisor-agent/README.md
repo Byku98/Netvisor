@@ -129,6 +129,8 @@ overrides on top. Reference template: `deploy/ansible/templates/agent.json.j2`.
 | `max_mission_seconds` | `900` | hard duration cap (15 min) |
 | `max_mission_bytes` | `104857600` | hard size cap (100 MiB uncompressed pcap) |
 | `max_concurrent_missions` | `2` | parallel missions per agent |
+| `arm_timeout_seconds` | `60` | release-timeout base (two-phase start; mirror NV's `capture_arm_timeout_sec`) |
+| `release_grace_seconds` | `30` | added to the base: a mission accepted but never released aborts after base + grace |
 | `heartbeat_interval_seconds` | `5` | expected NV ping cadence |
 | `missed_pings` | `3` | watchdog trip threshold (~15 s) |
 
