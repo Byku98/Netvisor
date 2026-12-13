@@ -67,6 +67,13 @@ Prioritized task list for NetVisor Frontend. Work on `fix/`, `ux/`, `feat/` or
 >    (ex-"Show on Graph"), readability pass, packet-info formatting,
 >    sidebar/packet-detail appearance, drill-down states
 > 5. **P3 — Bigger/deferred**: packet decryption, graph export, responsive, vitest
+> 6b. **NEW 2026-12-13 — Wave-2 UI work from the multi-host campaign
+>    (GitHub parent #8):** per-host armed/ready state + pre-flight
+>    readiness surfacing in the mission composer (#28) and the
+>    N-host backpressure create-time surfacing (#29) — both
+>    `needs-triage`, blocked until the Wave-1 backend fixes (#9 #10
+>    #11) land and the two-phase-start spec round happens. Track in
+>    the GitHub Project "NetVisor roadmap" (users/Byku98/projects/1).
 > 6. ~~NEXT SESSION — MAJOR new feature announced by the user~~ —
 >    RESOLVED 2026-12-02: **LIVE CAPTURE AGENTS** (design grilled +
 >    specced, APPROVED AND FROZEN — user confirmed "perfect"; canonical

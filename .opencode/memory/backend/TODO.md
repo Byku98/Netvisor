@@ -94,9 +94,25 @@ Prioritized task list for NetVisor Backend.
 >    BPF JA-in-K, k8s DB persistence, OAuth-optional, AF_NETLINK,
 >    stop reliability.** **UPDATE 2026-12-08: agent liveness probe
 >    (30 s) SHIPPED — merged 67192f6, deployed + live-verified on the
->    minipc; idle agents now show truthful online/offline.** Follow-ups
->    in "Capture follow-ups" below.** Full
->    checklist in the "Priority 1 — LIVE CAPTURE
+>    minipc; idle agents now show truthful online/offline.**
+>    **UPDATE 2026-12-13 — MULTI-HOST RELIABILITY CAMPAIGN opened
+>    (GitHub parent #8, pinned; children #9–#29; milestone
+>    "Wave 1 — multi-host hotfix image"):** validated corporate-POC
+>    bug report (11 agents, 2026-12-10) — offer race #9, settlement
+>    race + sweep blind spot + no-op stop #10 (granular: #19 #20 #21),
+>    offline-flip + probe conflict #11 (granular: #22 #23), stdout
+>    logs #12, ansible role #13 (granular: #24 #25 #26 #27),
+>    manifest-approval API #14, unknown-agent path #15. Wave 2
+>    ("Wave 2 — synchronized capture start"): two-phase start +
+>    pre-flight #16 (granular: #28 #29), streaming finalize #17,
+>    self-traffic exclusion #18. **HARD CONSTRAINT: the next image
+>    must carry real fixes for #9 + #10 minimum before the corporate
+>    side redeploys** (their in-container hotfix is disposable).
+>    Roadmap mirrors: GitHub Project "NetVisor roadmap"
+>    (users/Byku98/projects/1) with Area/Wave/Target fields +
+>    milestones; upkeep rule now in AGENTS.md ("Upkeep on shipped
+>    functionality"). Follow-ups in "Capture follow-ups" below.**
+>    Full checklist in the "Priority 1 — LIVE CAPTURE
 >    AGENTS" section below
 > 10. **P3 — Deployment-infra cleanup backlog** (home k3s cluster —
 >    see the "Deployment infra" section below)
