@@ -13,6 +13,42 @@ and never interpret a "disappeared feature" as lost work before checking
 `git branch --show-current`.
 ---
 
+## 2026-12-13 — Wave-2 FE slice (#28) shipped LOCALLY + Export action + `ux/capture-host-selection` MERGED (rides the big orchestrator session: Wave 1 + v1.15.0 released + Wave 2 local)
+
+> Orchestrator session (FE-relevant slice). The full campaign story —
+> GitHub issues #8–#31, the v1.15.0 release, the Wave-2 backend —
+> lives in the BE session log, same date.
+
+**Done:**
+
+- **`ux/capture-host-selection` MERGED (`34f64b4`)** — closes the
+  2026-12-09 story: review gate ran (two rounds, PASS-WITH-NOTES),
+  squash-merged, and the local cluster was REDEPLOYED on the merged
+  main image (the "cluster runs an unmerged branch image" warning is
+  resolved; byte-verified via the served asset hash).
+- **Export action in My Sessions rows** — rides the backend
+  session-export merge `5ab81ba` (`GET /api/sessions/{id}/export`,
+  owner-only 404 semantics). User tested locally ("works great").
+- **#28 pre-flight + armed-state UI (`6fc19fb`, LOCAL ONLY)** — with
+  the two-phase synchronized start backend (#16/#29): pre-flight
+  panel with per-host reasons, Armed/awaiting-start labeling, caps
+  consumption (hosts 10, per-task max_bytes from `/api/config`).
+  FE gates green (tsc + build). NOT pushed — Wave 2 stays local until
+  the user decides.
+
+**Open / next:**
+
+- **Manifest-approval UI affordance still OPEN** — the API shipped
+  (#14, `cfcd8c9`: `PUT /api/capture/agents/{cn}/manifest`) but the
+  FE has no surface for viewing/approving an agent's manifest yet.
+- Branch state: main @ `6fc19fb`, 3 commits ahead of origin/main —
+  push held per user instruction; the next release (v1.16.0) carries
+  the FE slice + a rebuilt agent binary.
+- Post-completion mission flow: still NEEDS USER THINKING (2026-12-08
+  item below, unchanged).
+
+---
+
 ## 2026-12-09 — PER-HOST CAPTURE SELECTION on `ux/capture-host-selection` (STILL UNMERGED) — live-verified on the cluster, user approved
 
 > Feature session (orchestrator). User need: choose WHICH hosts

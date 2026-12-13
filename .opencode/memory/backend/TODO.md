@@ -112,6 +112,25 @@ Prioritized task list for NetVisor Backend.
 >    (users/Byku98/projects/1) with Area/Wave/Target fields +
 >    milestones; upkeep rule now in AGENTS.md ("Upkeep on shipped
 >    functionality"). Follow-ups in "Capture follow-ups" below.**
+>    **UPDATE 2026-12-13 (evening) — WAVE 1 ALL MERGED + RELEASED
+>    v1.15.0; WAVE 2 ALL MERGED LOCALLY (NOT pushed — user
+>    instruction):** Wave 1 CLOSED #9, #10 (via #19 #20 #21), #12,
+>    #13 (via #24–#27), #14, #15, #22, #23 (umbrella #11 left OPEN);
+>    suite 549→588. v1.15.0 tagged → pipeline green → pack sent to
+>    the minipc (netvisor-deploy-pack-all-2026-12-13-1711.zip +
+>    -1901 re-send; image digest ea0bdfa7; cluster verified
+>    /api/config = 1.15.0). Wave 2 CLOSED #17 (6f945ba streaming
+>    finalize, OOM root cause — 89.1 MiB merged → 12.9% peak),
+>    #18 (406742b agent self-traffic exclusion at both layers),
+>    #16+#28+#29 (6fc19fb two-phase synchronized start: MISSION_RELEASE
+>    0x16, ONE arm phase per mission, pre-flight hard block, caps).
+>    Backend suite 615 ×2 green. **main @ 6fc19fb = 3 commits AHEAD
+>    of origin/main — push HELD for user OK; next release = v1.16.0
+>    + a new pack with the REBUILT agent binary** (agents
+>    self-identify via the v1.16.0 tag). Follow-up issues filed:
+>    #31 (log rotation on the logs PVC), #30 (writer.drain() without
+>    timeout in send_pending_offers). Full story: BE SESSION_LOG
+>    2026-12-13.
 >    Full checklist in the "Priority 1 — LIVE CAPTURE
 >    AGENTS" section below
 > 10. **P3 — Deployment-infra cleanup backlog** (home k3s cluster —
@@ -395,6 +414,12 @@ Prioritized task list for NetVisor Backend.
 > ⚠️ **Branch state:** main @ `418617e` is 3 commits AHEAD of
 > origin/main — push PENDING USER OK (binding rule: warn + wait
 > before push touching prod/demo).
+
+> **UPDATE 2026-12-13 — two follow-up issues filed from the campaign
+> review rounds (both OPEN):** **#31** — logging: no rotation on
+> `/app/logs/netvisor.log` (unbounded growth on the 1Gi logs PVC);
+> **#30** — dialer: `send_pending_offers` awaits `writer.drain()`
+> without a timeout (a stalled peer can hang the probe sweep).
 
 - [ ] **Session-name dedup edge (review flag 2026-12-07, waived for
   merge):** a reason ending in a date-tag-like suffix ("Report

@@ -68,12 +68,20 @@ Prioritized task list for NetVisor Frontend. Work on `fix/`, `ux/`, `feat/` or
 >    sidebar/packet-detail appearance, drill-down states
 > 5. **P3 — Bigger/deferred**: packet decryption, graph export, responsive, vitest
 > 6b. **NEW 2026-12-13 — Wave-2 UI work from the multi-host campaign
->    (GitHub parent #8):** per-host armed/ready state + pre-flight
->    readiness surfacing in the mission composer (#28) and the
->    N-host backpressure create-time surfacing (#29) — both
->    `needs-triage`, blocked until the Wave-1 backend fixes (#9 #10
->    #11) land and the two-phase-start spec round happens. Track in
->    the GitHub Project "NetVisor roadmap" (users/Byku98/projects/1).
+>    (GitHub parent #8) — ✅ DONE 2026-12-13 (LOCAL ONLY, NOT pushed):**
+>    #28 per-host armed/ready state + pre-flight readiness surfacing
+>    in the mission composer + #29 N-host backpressure create-time
+>    surfacing shipped WITH the two-phase synchronized start backend
+>    (merge `6fc19fb`: pre-flight panel with per-host reasons,
+>    Armed/awaiting-start labeling, caps consumption from
+>    `/api/config`). The Wave-1 backend fixes are merged AND RELEASED
+>    (v1.15.0). **main @ `6fc19fb` is 3 commits ahead of origin —
+>    push + the v1.16.0 release are pending user OK** (the release
+>    also carries a rebuilt agent binary). NEW OPEN ITEM from the
+>    same campaign: **manifest-approval UI affordance** — the API
+>    shipped (#14, `cfcd8c9`, `PUT /api/capture/agents/{cn}/manifest`)
+>    but the FE has no surface for viewing/approving an agent's
+>    manifest yet.
 > 6. ~~NEXT SESSION — MAJOR new feature announced by the user~~ —
 >    RESOLVED 2026-12-02: **LIVE CAPTURE AGENTS** (design grilled +
 >    specced, APPROVED AND FROZEN — user confirmed "perfect"; canonical

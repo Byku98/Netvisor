@@ -3,6 +3,163 @@
 Running log of work sessions for the NetVisor backend.
 Read this file at the start of every session for context.
 
+## 2026-12-13 — MULTI-HOST CAMPAIGN: Wave 1 shipped + RELEASED v1.15.0; Wave 2 ALL MERGED LOCALLY (main @ `6fc19fb`, 3 commits ahead of origin — push HELD for user OK)
+
+> Orchestrator session. One massive session: session export →
+> capture-host-selection merge → corporate bug report → GitHub
+> campaign → Wave 1 (all merged) → v1.15.0 release + pack → Wave 2
+> (all merged, LOCAL ONLY per user instruction).
+
+**Theme 1 — Session export (MERGED `5ab81ba`, `feat/session-pcap-export`):**
+backend `GET /api/sessions/{id}/export` — owner-only with
+no-existence-leak 404 semantics (decision #21; the initial 403 design
+was caught by the review gate and fixed). FE Export action in My
+Sessions rows + api-contract sync. User tested locally ("works
+great"). +9 tests.
+
+**Theme 2 — Capture host selection MERGED (`34f64b4`,
+`ux/capture-host-selection`):** closes the 2026-12-09 FE story.
+Review-gated (two rounds, PASS-WITH-NOTES), squash-merged, local
+cluster redeployed and byte-verified via the served asset hash.
+
+**Theme 3 — Corporate bug report → Wave 1 (ALL MERGED + RELEASED):**
+
+- Bug report fetched from the minipc hub
+  (`/home/minime/transfer/bug-evidence/NETVISOR-BUG-REPORT.md`, the
+  corporate 11-agent POC, 2026-12-10). Every claim validated against
+  the code (explorer verdicts): offer race CONFIRMED; settle race
+  PARTIAL (structural guard absence + sweep blind spot confirmed;
+  SQLite locking softens the stuck-forever mechanism); N-host OOM
+  chain all confirmed; 6 smaller findings (two worse than reported).
+- GitHub campaign: parent **#8** (pinned) + children **#9–#29**;
+  `ready-for-agent` label created; milestones "Wave 1 — multi-host
+  hotfix image" / "Wave 2 — synchronized capture start"; blocking
+  edges; GitHub Project "NetVisor roadmap"
+  (users/Byku98/projects/1) with Area/Wave/Target fields. Required a
+  CLASSIC PAT (fine-grained PATs do not support Projects V2); one-shot
+  via `GH_TOKEN`; duplicates from failed first attempts cleaned.
+- Wave 1 merges: #9 offer race (`9a081db`); #10 epic = #19
+  serialization + revert-race-safety (`be256eb`) + #20 sweep heal
+  (`ff5e68f`) + #21 stop force-settle (`704e667`); #22 busy-refusal
+  no offline flip (`138ab66`); #23 probe skips mission-reachable
+  agents + sweep re-dispatches stranded offers (`c5c1d94`); #12
+  stdout logging + logs PVC (`875f083`); #13/#24–#27 ansible role
+  deployability (`5907d66` — the review gate caught a BLOCKING
+  systemd end-of-line-comment defect that would have failed unit
+  activation); #14 manifest-approval API (`cfcd8c9`); #15 unknown
+  agents probe→online (`8ba1e5a`). Suite 549→588. Every branch
+  two-axis review-gated; findings folded in-commit (incl. the export
+  403→404). Note: umbrella **#11 stays OPEN** (granular fixes #22/#23
+  shipped).
+
+**Theme 4 — v1.15.0 RELEASED:** version bump + CHANGELOG (`4d3010f`);
+upkeep round — README + diagrams, the multi-host dispatch diagram's
+races flipped to FIXED (`0a92247`); pack README upgraded (v1.15.0
+notes + manifest-approval instructions + a full worked 3-agent
+Ansible deployment example + a 9-step cluster acceptance test list,
+step 8 = the multi-host regression test) (`3ea1501`, re-sent as
+`8a59e2d`). Pushed main, TAGGED v1.15.0 → release pipeline GREEN
+(gates, GitHub Release, Docker build+smoke+push, FTP demo deploy,
+prod smoke). Cluster redeployed and verified `/api/config`
+version=1.15.0. Packs sent to the minipc:
+`netvisor-deploy-pack-all-2026-12-13-1711.zip` + a README-improved
+re-send `-1901.zip`; image digest `ea0bdfa7`.
+⚠️ **User TODOs:** demo host needs `NETVISOR_LOG_STDOUT=false` in
+`/backend/.env` (panel env does NOT reach Passenger on that host;
+user created .env + restarted — demo verified 1.15.0 + health ok;
+the remote SSH verify timed out); **revoke the classic PAT**
+(`ghp_m9…`, used for the project setup).
+
+**Theme 5 — Wave 2 (ALL MERGED LOCALLY, NOT pushed/released per user
+instruction):**
+
+- Frozen spec:
+  `.opencode/memory/backend/plans/2026-12-13-wave2-synchronized-capture.md`
+  (9 settled decisions from a grilling round: release-frame
+  mechanism, release-armed-on-timeout, hard-block pre-flight, caps
+  enabled, order #17→#18→#16).
+- **#17 streaming finalize (`6f945ba`):** no full-size in-RAM
+  artifact in finalize (mergecap/scapy-heapq streaming merge,
+  temp-slot + atomic promote into pcapstore, `parser.iter_pcap`
+  folded into parity-guarded mission_live primitives); memory pin
+  89.1 MiB merged → **12.9% peak** (old ≥200%). Review-found parity
+  divergences aligned (self-traffic protocol counts, TTL tie
+  ordering) + the guard test proven to bite. Suite 594.
+- **#18 self-traffic exclusion (`406742b`):** agent-side port-based
+  exclusion at BOTH layers (hand-compiled BPF incl. `capture_all`;
+  userspace matcher before the CaptureAll short-circuit); signed
+  protocol payload untouched; `config.Validate` rejects `:0` /
+  named-port listen_addrs (spec-review-found hole); PROTOCOL.md now
+  states "the agent never captures its own transport". Go 85 subtests
+  green.
+- **#16+#28+#29 two-phase synchronized start (`6fc19fb`, 8 commits +
+  FE slice):** new MISSION_RELEASE frame 0x16 (mTLS-authenticated,
+  not signed); agent prepares on accept / opens on release /
+  release-timeout abort at arm+30 s; NV arm timeout 60 s with
+  partial-arm release + distinct "did not arm within {N}s" detail;
+  ONE arm phase per mission lifetime enforced by registry tombstones
+  + the all-pending re-arm gate (spec review returned FAIL on the
+  re-open hazard — fixed with a deterministic reproduction test);
+  pre-flight hard block with per-host reason list; caps (hosts 10,
+  per-task max_bytes = min(100 MiB, 300 MiB/hosts), `/api/config`
+  caps fields); FE pre-flight panel + Armed/awaiting-start labeling
+  + caps consumption. Verification: backend 615 passed ×2, Go all
+  packages + vet + cross-compile, FE tsc+build green. Issues
+  #16/#28/#29 closed.
+
+**Gotchas (new this session):**
+
+- `git commit --no-edit` after `merge --squash` produces "Squashed
+  commit of the following" messages — write real messages. Two sloppy
+  ones landed; the Wave-2 spec merge `08575be` remains in main
+  history.
+- Checkout switches carry UNCOMMITTED subagent WIP across branches —
+  two collisions this session (the #22 fix briefly inside a docs
+  commit; #17's WIP traveling to main). RULE: verify `git status`
+  before ANY checkout when subagents share the checkout; the recovery
+  pattern (reset --soft + restore --staged + recommit) worked both
+  times.
+- PowerShell `fc` is Format-Custom, not file-compare — use
+  `git hash-object` for byte-identity.
+- PowerShell re-encoding corrupted a UTF-8 test file (box-drawing
+  mojibake) — patch files with `python io.open(utf-8)`, NEVER
+  Get-Content|Set-Content.
+- The "project-viz hourly refresh" automation
+  (`aut_23d77f649001znj3ionOCa0dVT`, PAUSED 2026-12-13) was
+  overwriting the GitHub-native DIAGRAMS.md with old HTML-renderer
+  output — resume it only after its renderer is updated to the
+  current project-viz version.
+- A fine-grained PAT cannot use GitHub Projects V2 — classic PAT with
+  repo+project scopes, one-shot via `GH_TOKEN` env.
+
+**Branch state:** main @ `6fc19fb` = origin/main (`8a59e2d`) + 3
+commits (`6f945ba` #17, `406742b` #18, `6fc19fb` #16+#28+#29) — **NOT
+pushed, PER USER INSTRUCTION**; Wave 2 stays local until the user
+decides (next release would be v1.16.0 + a new pack with the rebuilt
+agent binary). Branch lifecycle convention CHANGED (AGENTS.md
+`54b867a`): push work branches to origin at creation, DELETE the
+local branch after squash-merge (replaces archive-renaming; 138
+archive branches deleted, all verified merged). AGENTS.md also gained
+the binding "Upkeep on shipped functionality" rule (README/diagrams/
+api-contract/issues/project/memory must agree every push round). Two
+stray `bb/` branches remain (cleanup candidate).
+
+**Next:**
+
+1. User decision → push main + release v1.16.0 + new pack (rebuilt
+   agent binary; agents self-identify via the v1.16.0 tag).
+2. User TODOs: SSH-verify the demo `.env` NETVISOR_LOG_STDOUT fix
+   (timed out this session); revoke the classic PAT.
+3. Follow-up issues filed: **#31** (no log rotation on
+   `/app/logs/netvisor.log` — unbounded growth on the 1Gi logs PVC)
+   and **#30** (`send_pending_offers` awaits `writer.drain()` without
+   a timeout — a stalled peer can hang the probe sweep). Both OPEN.
+4. Wave-2 residual notes: same-second simultaneity is best-effort.
+   GitHub Project item statuses may need a board pass (closes were
+   made via `gh`; the board fields were not re-checked).
+
+---
+
 ## 2026-12-09 — STAGE-3 DEPLOY PACK SHIPPED (merge `418617e`) + 2 real deploy bugs fixed first (`930bc46`, `1512fbd`); host-naming ground truth settled
 
 > Orchestrator session. Three themes: the stage-3 deployment pack
