@@ -314,7 +314,8 @@ export function FilterSummary({ filter }: { filter: MissionFilter }) {
   return <span>{parts.length > 0 ? parts.join(" · ") : "—"}</span>;
 }
 
-/** Agent-reported per-host record: closing counters and/or refusal. */
+/** Agent-reported per-host record: closing counters, refusal and/or a
+ *  plain dialer note (e.g. the arm-phase failure "did not arm within {N}s"). */
 export function TaskDetailRows({ detail }: { detail: MissionTaskDetail }) {
   const { t } = useI18n();
   const rows = COUNTER_LABELS.filter((c) => typeof detail[c.key] === "number").map(
@@ -330,7 +331,11 @@ export function TaskDetailRows({ detail }: { detail: MissionTaskDetail }) {
     typeof detail.refuse_code === "string" && detail.refuse_code.length > 0
       ? { code: detail.refuse_code, detail: detail.refuse_detail }
       : null;
-  if (rows.length === 0 && !refuse) return null;
+  const note =
+    typeof detail.detail === "string" && detail.detail.length > 0
+      ? detail.detail
+      : null;
+  if (rows.length === 0 && !refuse && !note) return null;
   return (
     <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px]">
       {rows.map((r) => (
@@ -346,6 +351,7 @@ export function TaskDetailRows({ detail }: { detail: MissionTaskDetail }) {
             : ""}
         </span>
       )}
+      {note && <span className="text-zinc-500">{note}</span>}
     </div>
   );
 }

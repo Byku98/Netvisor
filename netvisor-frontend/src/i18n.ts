@@ -331,6 +331,10 @@ const dict = {
     captureSelectAgent:
       "Select at least one online host and add a capture name to start the mission.",
     captureErrorCreate: "Could not start the mission",
+    captureHostsCapExceeded:
+      "Mission limit: at most {n} hosts per mission ({m} selected) — deselect some hosts to start.",
+    capturePreflightTitle: "Some hosts cannot start this capture",
+    capturePreflightHint: "Resolve the issues below and start the mission again.",
     capturePleaseSignIn: "Sign in to start and manage capture missions.",
     captureMissionsTitle: "Your missions",
     captureLoadingMissions: "Loading missions...",
@@ -379,7 +383,7 @@ const dict = {
     counterBytesUncompressed: "Uncompressed",
     counterRefuseCode: "Refused",
     missionStatePending: "Pending",
-    missionStateStarting: "Starting",
+    missionStateStarting: "Armed / awaiting start",
     missionStateRunning: "Running",
     missionStateStopping: "Stopping",
     missionStateCompleted: "Completed",
@@ -700,6 +704,10 @@ const dict = {
     captureSelectAgent:
       "Wybierz co najmniej jednego hosta online i podaj nazwę przechwytywania, aby rozpocząć misję.",
     captureErrorCreate: "Nie udało się rozpocząć misji",
+    captureHostsCapExceeded:
+      "Limit misji: maksymalnie {n} hostów na misję (wybrano {m}) — odznacz część hostów, aby rozpocząć.",
+    capturePreflightTitle: "Niektóre hosty nie mogą rozpocząć tego przechwytywania",
+    capturePreflightHint: "Rozwiąż poniższe problemy i ponownie rozpocznij misję.",
     capturePleaseSignIn:
       "Zaloguj się, aby rozpoczynać misje przechwytywania i zarządzać nimi.",
     captureMissionsTitle: "Twoje misje",
@@ -749,7 +757,7 @@ const dict = {
     counterBytesUncompressed: "Rozpakowane",
     counterRefuseCode: "Odrzucone",
     missionStatePending: "Oczekuje",
-    missionStateStarting: "Uruchamianie",
+    missionStateStarting: "Uzbrojony / oczekuje na start",
     missionStateRunning: "Aktywna",
     missionStateStopping: "Zatrzymywanie",
     missionStateCompleted: "Zakończona",

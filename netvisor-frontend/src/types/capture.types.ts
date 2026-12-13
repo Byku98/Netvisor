@@ -69,6 +69,9 @@ export interface MissionTaskDetail {
   chunks_dropped?: number;
   refuse_code?: string;
   refuse_detail?: string;
+  /** Plain agent/dialer note alongside the counters — e.g. the arm-phase
+   *  failure record "did not arm within {N}s" (issue #16). */
+  detail?: string;
   [key: string]: unknown;
 }
 
@@ -80,6 +83,29 @@ export interface MissionTaskOut {
   filter_json: MissionFilter;
   interfaces?: string[] | null;
   detail?: MissionTaskDetail | null;
+}
+
+/**
+ * One per-host failure of the create-mission pre-flight (backend
+ * schemas.capture.PreFlightIssue, issue #16): when any task fails the
+ * create-time hard block, POST /api/capture/missions answers 400 with a
+ * LIST of these as the error detail. Mission-level failures (bad
+ * reason/duration, duplicate CNs, hosts cap) keep plain string details.
+ */
+export interface PreFlightIssue {
+  agent_cn: string;
+  reason: string;
+}
+
+/**
+ * Live-capture mission caps served by GET /api/config (issue #16/#29).
+ * All fields optional: older backends omit them and the config store
+ * keeps the backend's shipped defaults as fallbacks.
+ */
+export interface MissionCapsConfig {
+  maxMissionDurationSec?: number;
+  maxHostsPerMission?: number;
+  maxMissionBytes?: number;
 }
 
 /** One mission as returned by the mission API (backend MissionOut). */
@@ -95,6 +121,9 @@ export interface MissionOut {
   bundled_bytes: number;
   /** Id of the standard session the mission finalized into (null until then). */
   session_id?: string | null;
+  /** The finalized session's ACTUAL display filename (dedupe suffix
+   *  included); null while unfinalized. */
+  session_filename?: string | null;
   tasks: MissionTaskOut[];
 }
 
