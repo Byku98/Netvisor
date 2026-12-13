@@ -87,6 +87,11 @@ running version is visible at `/api/config`) before switching compose files.
   typically 999) or writes will fail; named volumes don't have this problem.
 - **Non-root** — the app runs as the unprivileged `netvisor` user; only the
   volume paths and `/app/logs` are writable.
+- **Logging** — logs stream to **stdout** by default (`docker logs` works out
+  of the box) and are also written to `/app/logs` inside the container.
+  `NETVISOR_LOG_STDOUT=false` turns the stdout stream off — only needed on
+  hosts where stdout is not a real log surface (e.g. shared hosting, see
+  [docs/DEPLOY_SHARED_HOSTING.md](docs/DEPLOY_SHARED_HOSTING.md) §4).
 - **Healthcheck** — built in: the container polls `GET /health`; status shows
   in `docker ps` as `(healthy)`.
 - **Architecture** — images are published for `linux/amd64` only.
@@ -150,7 +155,7 @@ What's inside (`kubectl apply -f` order):
 |---|---|
 | `00-namespace.yaml` | dedicated `netvisor` namespace |
 | `10-secret.yaml` | JWT secret + capture deploy token (+ optional AI encryption key, Google client ID) |
-| `20-pvc.yaml` | `netvisor-db` (1Gi, SQLite) + `netvisor-captures` (5Gi, PCAPs + store + topology) — same split as Docker |
+| `20-pvc.yaml` | `netvisor-db` (1Gi, SQLite) + `netvisor-captures` (5Gi, PCAPs + store + topology) + `netvisor-capture-ca` (1Gi, CA + mission-signing material) + `netvisor-logs` (1Gi, `/app/logs`) — same split as Docker |
 | `30-deployment.yaml` | the app; env from the Secret; **auto-DB-migrations at startup** (no init container needed) |
 | `40-service.yaml` | NodePort 30081, one port serves UI + API (same origin - no CORS) |
 | `50-ingress.yaml` | nginx class (adjustable), TLS placeholder for cert-manager |
@@ -167,6 +172,11 @@ What's inside (`kubectl apply -f` order):
 - The `FORWARDED_ALLOW_IPS=0.0.0.0/0` env is pre-set: behind an in-cluster
   ingress, proxy headers come from pod-network IPs, and HTTPS
   (`X-Forwarded-Proto`) is what makes login cookies `Secure`.
+- **Logging** — logs stream to **stdout** by default, so `kubectl logs` works
+  out of the box; they are also written to `/app/logs`, persisted on the
+  `netvisor-logs` PVC for retention/forensics across pod restarts. The
+  `NETVISOR_LOG_STDOUT=false` escape hatch exists for hosts where stdout is
+  not a real log surface — not needed in Kubernetes.
 
 ---
 
@@ -343,6 +353,14 @@ NetVisor can also capture **live traffic** through a small agent deployed on
 target hosts — missions are signed (ed25519) and dispatched over mTLS; agent
 enrollment uses `/api/agents/csr` authenticated with the Bearer **capture
 deploy token** (see the Kubernetes secret setup above).
+
+**Agent status is fully automatic** — no manual refresh or restart needed:
+online agents are probed every 30 s, a freshly installed agent comes
+**online within one sweep**, and not-yet-installed agents stay **unknown**
+(they are never shown as down). Before an agent can run missions it needs an
+**approved manifest** (allowlisted ports + interfaces) — approvable via
+`PUT /api/capture/agents/{cn}/manifest` (any logged-in user; a UI affordance
+is pending).
 
 - ✅ **Per-host mission composer** — each agent renders as a slim row with an
   include checkbox: **no hosts are selected by default**, and only **online**

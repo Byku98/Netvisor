@@ -37,7 +37,7 @@ Edit the JSON, then regenerate with this project's `project-viz` renderer.
 
 ## 1. Scope &amp; implementation
 
-*v1.14.7 content: per-host capture selection + session export shipped; multi-host mission races found in the 11-agent POC — fixes planned; AIA (analyze node/stream) still planned*
+*v1.15.0: multi-host reliability wave shipped — races fixed; agent status fully automatic (unknown → online within a sweep); agents need an approved manifest (API) before missions; remaining planned: #16/#17/#18 (two-phase start, streaming finalize, self-traffic exclusion); AIA (analyze node/stream) still planned*
 
 ![Scope &amp; implementation](svg/01-scope-implementation.svg)
 <details><summary>Mermaid source</summary>
@@ -51,7 +51,7 @@ flowchart TB
     direction LR
     UP["PCAP upload<br/>multi-file · dedup · rename"]
     AGT["Capture agent binary<br/>Go · stdlib-only · signed missions"]
-    MS["Mission service<br/>CA · registry · CSR · ingest · SSE"]
+    MS["Mission service<br/>CA · registry · CSR · manifest approval<br/>ingest · SSE"]
     CUI["Capture page UI<br/>missions · live graph"]
   end
   subgraph S2["Analysis"]
@@ -336,7 +336,7 @@ flowchart TB
 
 ## 10. Process: live capture end-to-end
 
-*end-to-end verified at small scale on the live minipc (65-packet SSH mission -&gt; session); the 11-host POC found the offer-race + settle-race + OOM issues — fixes planned (see the multi-host dispatch diagram)*
+*end-to-end verified at small scale on the live minipc (65-packet SSH mission -&gt; session); the 11-host POC found the offer-race + settle-race + OOM issues — offer/settle races fixed in v1.15.0, OOM fixes (#16/#17) still planned (see the multi-host dispatch diagram)*
 
 ![Process: live capture end-to-end](svg/10-live-capture-end-to-end.svg)
 <details><summary>Mermaid source</summary>
@@ -409,7 +409,7 @@ flowchart TB
 
 ## 12. Process: mission stop &amp; known gaps (live findings)
 
-*stop-semantics + sweep-criteria fixes are now part of the planned multi-host fix wave — see 'Process: multi-host mission dispatch (POC findings)'*
+*stop-semantics + sweep-criteria fixes shipped in v1.15.0 (stop force-settle #21, sweep heal #20) — see 'Process: multi-host mission dispatch (POC findings)'*
 
 ![Process: mission stop &amp; known gaps (live findings)](svg/12-mission-stop-known-gaps.svg)
 <details><summary>Mermaid source</summary>
@@ -442,7 +442,7 @@ flowchart TB
 
 ## 13. Process: multi-host mission dispatch (POC findings)
 
-*validated against dialer.py + POC evidence 2026-12-10; fixes planned, not yet merged*
+*validated against dialer.py + POC evidence 2026-12-10 · fixes merged 2026-12-13 on main (v1.15.0): offer race #9, settle race #19 + sweep heal #20 + stop force-settle #21; two-phase synchronized start (#16) and streaming finalize (#17) remain planned*
 
 ![Process: multi-host mission dispatch (POC findings)](svg/13-multi-host-mission-dispatch.svg)
 <details><summary>Mermaid source</summary>
@@ -456,20 +456,20 @@ flowchart TB
   CMP --> DIAL["Offers dispatched<br/>per agent connection"]
   DIAL -->|"first agent accepts"| R1{{"RACE 1 — offer race:<br/>first accept flips mission to running"}}
   R1 -->|"later hello"| NOOFF["No offer found —<br/>pending tasks stranded"]
-  NOOFF --> FIX1["Planned: pending_offers accepts<br/>mission state pending + running"]
+  NOOFF --> FIX1["FIXED: pending_offers accepts<br/>mission state pending + running"]
 
   ST(["Operator presses STOP"]) --> SET["Stop / settle path"]
   SET --> R2{{"RACE 2 — concurrent stop<br/>confirmations settle on stale reads"}}
-  R2 --> FIX2["Planned: serialize<br/>frame handlers"]
-  R2 --> FIX3["Planned: re-settle<br/>after commit"]
-  R2 --> FIX4["Planned: orphan sweep covers<br/>non-terminal missions with<br/>all-terminal tasks"]
+  R2 --> FIX2["FIXED: serialize<br/>frame handlers"]
+  R2 --> FIX3["FIXED: re-settle<br/>after commit"]
+  R2 --> FIX4["FIXED: orphan sweep heals<br/>non-terminal missions with<br/>all-terminal tasks"]
 
   DIAL -->|"11 hosts · unfiltered"| OOM["N-host start + backend OOM<br/>under unfiltered capture"]
   OOM --> FIX5["Planned: two-phase synchronized start<br/>+ memory streaming"]
 
   class OP,ST ext
-  class CMP,DIAL,R1,NOOFF,SET,R2,OOM impl
-  class FIX1,FIX2,FIX3,FIX4,FIX5 planned
+  class CMP,DIAL,R1,NOOFF,SET,R2,OOM,FIX1,FIX2,FIX3,FIX4 impl
+  class FIX5 planned
 ```
 </details>
 
