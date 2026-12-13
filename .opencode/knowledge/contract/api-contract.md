@@ -112,6 +112,30 @@ consumed by the FE capture page):
   `approved_manifest` is the stored allowlist (`{approved_ports,
   approved_interfaces?, allow_unfiltered_capture}`) or null. 401
   without a valid JWT. No secrets are ever included.
+- `PUT /api/capture/agents/{cn}/manifest` — approve (upsert) the agent's
+  allowlist manifest; the ONLY write path for
+  `CaptureAgent.approved_manifest` (issue #14: mission validation reads
+  it, nothing wrote it — a fresh agent could only become capture-ready
+  via a manual DB edit). Body `{approved_ports: [int],
+  approved_interfaces: [str], notes?: str}` — the exact shape mission
+  validation consumes (approved_ports MUST be ints: `_validate_filter`
+  checks plain membership against the task filter's int ports).
+  Validation mirrors the agent's own allowlist loader
+  (netvisor-agent/internal/allowlist): ports 1-65535, no duplicates,
+  non-empty unique interface names; both lists stored SORTED; sane caps
+  (64 ports / 32 interfaces / 500-char notes); extra body keys are
+  forbidden (a typo'd key fails loudly instead of approving an empty
+  allowlist). `allow_unfiltered_capture` is NOT accepted — the endpoint
+  always stores False (conservative default; unfiltered capture stays a
+  deploy-time decision on the agent's own manifest file). The body
+  REPLACES the whole stored manifest (full upsert, not a merge).
+  Auth: JWT cookie, same audience as the agents list — ANY logged-in
+  user may approve (deliberate PoC semantics: no admin role exists,
+  single-operator deployment). 200 CaptureAgentOut (the updated agent,
+  same shape as the list rows); 404 unknown CN; 401 unauthenticated;
+  422 invalid body. Audit row `manifest_approved` (actor_user_id +
+  detail.approved_by = approver's username, detail.approved_manifest =
+  what was stored).
 
 Owner-scoped mission API (JWT cookie; decision #21 strict per-user
 ownership — foreign or missing ids answer 404, no existence leak):
@@ -236,7 +260,9 @@ per-host tasks, never flipped directly):
   agent_chunks_dropped (when the agent reports chunks_dropped > 0),
   mission_orphaned, mission_finalized (with session_id),
   mission_finalize_failed (retryable failures),
-  capture_artifacts_pruned (retention), plus chunk-level rows
+  capture_artifacts_pruned (retention), manifest_approved (agent
+  allowlist approval via PUT /api/capture/agents/{cn}/manifest),
+  plus chunk-level rows
   (chunk_duplicate, chunk_malformed, chunk_unknown_mission,
   chunk_apply_failed). Counter mismatches (agent chunks_sent vs chunks
   NV stored) log a warning and NEVER block finalization.

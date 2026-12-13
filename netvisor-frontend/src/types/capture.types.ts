@@ -198,6 +198,7 @@ export interface ApprovedManifest {
   approved_ports?: number[];
   allow_unfiltered_capture?: boolean;
   approved_interfaces?: string[];
+  notes?: string;
 }
 
 /** One registered capture agent (registry row + capability sheet). */

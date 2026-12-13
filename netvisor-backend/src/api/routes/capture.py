@@ -14,6 +14,9 @@ Two audiences share this router:
 - Agent list (GET /capture/agents): same JWT audience, serving the
   registered agents (capability sheet + approved manifest + connection
   state) to the FE capture page.
+- Agent manifest approval (PUT /capture/agents/{cn}/manifest): same JWT
+  audience — upserts the agent's allowlist manifest (the ONLY write path
+  for approved_manifest; issue #14) and audits `manifest_approved`.
 
 SSE live stream — GET /capture/missions/{mission_id}/stream (slice 3
 milestone B; event payloads as consumed by the frontend, one merged
@@ -69,6 +72,7 @@ from src.logging import get_logger
 from src.schemas.capture import (
     AgentCsrRequest,
     AgentCsrResponse,
+    AgentManifestRequest,
     CaptureAgentOut,
     MissionCreateRequest,
     MissionOut,
@@ -233,6 +237,66 @@ def list_capture_agents(
     agents = db.query(CaptureAgent).all()
     agents.sort(key=lambda agent: (agent.status != "online", agent.cn))
     return [agent_to_dict(agent) for agent in agents]
+
+
+# ── Agent manifest approval (owner-scoped, JWT cookie) ─────────────────
+
+
+@router.put("/capture/agents/{cn}/manifest", response_model=CaptureAgentOut)
+def approve_agent_manifest(
+    cn: str,
+    body: AgentManifestRequest,
+    db: DbSession = Depends(get_db),
+    current_user: User = Depends(require_auth),
+) -> dict:
+    """Approve (upsert) a capture agent's allowlist manifest.
+
+    Writes CaptureAgent.approved_manifest — the exact object mission
+    validation consumes (mission_service._validate_task: task filter
+    ports must be members of approved_ports; unfiltered capture stays
+    gated by allow_unfiltered_capture, which this endpoint ALWAYS stores
+    as False — conservative PoC default, unfiltered capture remains a
+    deploy-time decision on the agent's own allowlist file).
+
+    AUTH NOTE (deliberate PoC semantics): this repo has no admin role
+    and the deployment is single-operator — any logged-in user may
+    approve a manifest, same JWT cookie audience as the agent list and
+    mission API.
+
+    404 for an unknown CN. The body REPLACES the whole stored manifest
+    (full upsert, not a merge — re-approving resets
+    allow_unfiltered_capture to False). A `manifest_approved` audit row
+    is appended with the approver's identity.
+    """
+    agent = db.query(CaptureAgent).filter(CaptureAgent.cn == cn).first()
+    if agent is None:
+        raise HTTPException(status_code=404, detail="Capture agent not found")
+    manifest: dict = {
+        # Already validated/sorted by AgentManifestRequest (ints, unique,
+        # 1-65535) — the exact shape mission validation's membership
+        # checks and the FE ApprovedManifest type expect.
+        "approved_ports": body.approved_ports,
+        "approved_interfaces": body.approved_interfaces,
+        "allow_unfiltered_capture": False,
+    }
+    if body.notes is not None:
+        manifest["notes"] = body.notes
+    agent.approved_manifest = manifest
+    capture_audit.record_audit(
+        db,
+        "manifest_approved",
+        actor_user_id=current_user.id,
+        agent_cn=cn,
+        detail={
+            "approved_by": current_user.username,
+            "approved_manifest": manifest,
+        },
+    )
+    db.commit()
+    log.info("Manifest approved for agent CN=%s by user %s", cn, current_user.username)
+    # Same response shape as the agents list endpoint (attributes refresh
+    # from the committed row — proves what actually persisted).
+    return agent_to_dict(agent)
 
 
 # ── Mission API (owner-scoped, JWT cookie) ─────────────────────────────
