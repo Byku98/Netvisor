@@ -15,12 +15,19 @@ NETVISOR_PACKET_SOURCE is forced to "scapy" like the other parser tests
 """
 
 import gzip
+import io
+import json
 import logging
+import struct
+import tempfile
+import tracemalloc
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from scapy.all import IP, UDP, Ether, PcapReader, Raw
+from scapy.utils import PcapWriter
 
 # Reuse the TLS loopback FakeAgent + helpers from the dialer suite (the
 # same harness the real agent traffic runs through). The dialer_env
@@ -33,7 +40,12 @@ from test_capture_dialer import (  # noqa: E402
     wait_task_state,
     wait_until,
 )
-from test_mission_live import _BASE_TS, Flow, _chunk_gz  # noqa: E402
+from test_mission_live import (  # noqa: E402
+    _BASE_TS,
+    _MAC_GENERIC,
+    Flow,
+    _chunk_gz,
+)
 
 from src.config import settings
 from src.db.engine import SessionLocal
@@ -52,12 +64,13 @@ from src.services import (
     capture_lifecycle,
     chunk_ingest,
     mission_live,
+    pcap_merge,
     pcap_store,
 )
 from src.services import (
     dialer as dialer_module,
 )
-from src.services.parser import parse_pcap_bytes
+from src.services.parser import parse_pcap, parse_pcap_bytes
 from src.services.topology import build_topology
 
 # Host vocabulary: A<->B then B<->C flows, strictly increasing timestamps
@@ -1521,3 +1534,389 @@ class TestRetentionSweep:
             pruned = capture_lifecycle.sweep_capture_artifacts(db)
         assert pruned["files_removed"] == 0
         assert list((settings.capture_chunks_dir / mission_id).glob("**/*.pcap.gz"))
+
+
+# ── Streaming finalize (issue #17: the OOM root cause) ──────────────────
+
+
+# Classic pcap global header (little endian, linktype 1 = Ethernet) for
+# the raw struct-packed big chunks below (scapy's PcapWriter is far too
+# slow for the CI-scaled ~90 MiB mission the memory pin needs).
+_PCAP_GLOBAL_HEADER = struct.pack("<IHHiiii", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1)
+
+
+def _big_chunk_gz(
+    frames: list[tuple[str, str, int]], base_ts: float, step: float = 0.01
+) -> bytes:
+    """A gzipped classic pcap carrying one REAL-size UDP/IP frame per
+    (src_ip, dst_ip, payload_len) tuple, built with raw struct packing
+    (byte-deterministic; explicit per-packet timestamps)."""
+    blocks = [_PCAP_GLOBAL_HEADER]
+    ts = base_ts
+    for src_ip, dst_ip, payload_len in frames:
+        frame = (
+            b"\xaa\xbb\xcc\x00\x00\x01" + b"\xaa\xbb\xcc\x00\x00\x02" + b"\x08\x00"
+            + struct.pack(
+                "!BBHHHBBH4s4s",
+                0x45,
+                0,
+                20 + 8 + payload_len,
+                1,
+                0x4000,
+                64,
+                17,
+                0,
+                bytes(int(part) for part in src_ip.split(".")),
+                bytes(int(part) for part in dst_ip.split(".")),
+            )
+            + struct.pack("!HHHH", 50000, 443, 8 + payload_len, 0)
+            + bytes(payload_len)
+        )
+        blocks.append(
+            struct.pack(
+                "<IIII", int(ts), int((ts % 1) * 1_000_000), len(frame), len(frame)
+            )
+        )
+        blocks.append(frame)
+        ts += step
+    return gzip.compress(b"".join(blocks), 1)
+
+
+def _ttl_chunk_gz(
+    frames: list[tuple[str, str, int]], base_ts: float
+) -> bytes:
+    """A gzipped classic pcap with one UDP frame per (src_ip, dst_ip, ttl)
+    — explicit per-packet TTLs, for the majority-TTL tie fixture (the
+    generic MAC carries no OUI signal, so the TTL rule alone classifies
+    the source)."""
+    buf = io.BytesIO()
+    writer = PcapWriter(buf, linktype=1, sync=True)
+    ts = base_ts
+    for src_ip, dst_ip, ttl in frames:
+        pkt = (
+            Ether(src=_MAC_GENERIC, dst=_MAC_GENERIC)
+            / IP(src=src_ip, dst=dst_ip, ttl=ttl)
+            / UDP(sport=51000, dport=9090)
+            / Raw(b"payload")
+        )
+        pkt.time = ts
+        writer.write(pkt)
+        ts += 0.1
+    writer.flush()
+    return gzip.compress(buf.getvalue(), mtime=0)
+
+
+def _make_mission_agents(
+    owner_id: str, agent_cns: list[str], *, task_state: str = "completed"
+) -> str:
+    """A mission with one task per given agent CN, all in the same
+    (terminal by default) state — the multi-host shape the streaming
+    finalize tests need."""
+    with SessionLocal() as session:
+        mission = CaptureMission(
+            owner_user_id=owner_id,
+            reason="streaming finalize test",
+            state=task_state,
+        )
+        session.add(mission)
+        session.flush()
+        for cn in agent_cns:
+            session.add(
+                CaptureMissionTask(
+                    mission_id=mission.id,
+                    agent_cn=cn,
+                    filter_json={
+                        "proto": "tcp",
+                        "ports": [443],
+                        "capture_all": False,
+                    },
+                    state=task_state,
+                )
+            )
+        session.commit()
+        return mission.id
+
+
+def _legacy_finalize_topology(bodies: list[tuple[str, int, bytes]]):
+    """The PRE-streaming finalize pipeline, kept test-side as the parity
+    reference (issue #17): decompress the chunks, merge them with the
+    same merge_pcaps entry point, read the whole merged capture into
+    RAM, parse it to a full packet list and build_topology over it. The
+    streaming session must be indistinguishable from this output."""
+    with tempfile.TemporaryDirectory() as tmp_name:
+        inputs = []
+        for agent_cn, seq, gz in bodies:  # (agent_cn, seq) merge order
+            temp = Path(tmp_name) / f"{agent_cn}-{seq:08d}.pcap"
+            temp.write_bytes(gzip.decompress(gz))
+            inputs.append(temp)
+        if len(inputs) == 1:
+            merged_bytes = inputs[0].read_bytes()
+        else:
+            out = Path(tmp_name) / "merged.pcapng"
+            pcap_merge.merge_pcaps(inputs, out)
+            merged_bytes = out.read_bytes()
+        packets = parse_pcap_bytes(merged_bytes)
+    return build_topology(packets, "expected")
+
+
+class TestStreamingFinalize:
+    def test_finalize_memory_stays_far_below_merged_size(
+        self, finalize_env, user
+    ):
+        """THE regression pin for the POC OOM (issue #17): a large
+        synthetic mission (3 agents x 15 ~2 MiB chunks ≈ 90 MiB merged)
+        finalized under tracemalloc peaks far below the merged size. The
+        pre-streaming pipeline held the FULL merged capture
+        (merged_bytes = out.read_bytes()) PLUS the complete parsed packet
+        list (each entry keeping its frame bytes) — several times the
+        capture in RAM, which OOM-killed the 1 Gi pod."""
+        u, _ = user
+        agents = [_unique_cn() for _ in range(3)]
+        mission_id = _make_mission_agents(u.id, agents)
+        hosts = ("10.200.0.5", "10.200.0.9", "10.200.0.7")
+        chunk_count = 15
+        packets_per_chunk = 256
+        payload_len = 8032  # ~2 MiB of pcap per chunk after record headers
+        for agent_index, cn in enumerate(agents):
+            for seq in range(chunk_count):
+                base = _BASE_TS + agent_index * 0.001 + seq * 100.0
+                frames = [
+                    (
+                        hosts[(i + agent_index) % 3],
+                        hosts[(i + agent_index + 1) % 3],
+                        payload_len,
+                    )
+                    for i in range(packets_per_chunk)
+                ]
+                _store_chunk(mission_id, cn, seq, _big_chunk_gz(frames, base))
+
+        tracemalloc.start()
+        try:
+            outcome = capture_lifecycle.finalize_mission(mission_id)
+            current, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert outcome["status"] == "finalized"
+        assert outcome["session_id"]
+
+        row = _sessions_for_mission(mission_id)[0]
+        merged_path = Path(row.pcap_path)
+        assert merged_path.exists()
+        merged_bytes = merged_path.stat().st_size
+        # The pin is meaningful only if the mission really is large.
+        assert merged_bytes >= 50 * 1024 * 1024
+        # Peak Python allocation must stay FAR below the merged size (the
+        # old pipeline peaked at merged_bytes + the full packet list).
+        assert peak < merged_bytes * 0.25, (
+            f"finalize peaked at {peak} bytes "
+            f"({peak / merged_bytes:.1%} of the {merged_bytes}-byte merged capture)"
+        )
+        # The session is complete: every packet of every chunk counted.
+        assert row.total_packets == chunk_count * packets_per_chunk * len(agents)
+        assert row.file_checksum == capture_lifecycle._sha256_file(merged_path)
+
+    def test_streaming_finalize_matches_legacy_pipeline(
+        self, finalize_env, user
+    ):
+        """Parity: the streaming session's topology equals the
+        PRE-streaming pipeline's output (reference kept test-side,
+        _legacy_finalize_topology) for the same chunks — including the
+        cross-agent timestamp interleaving the chronological merge
+        produces."""
+        u, _ = user
+        cn_a, cn_b = _unique_cn(), _unique_cn()
+        mission_id = _make_mission_agents(u.id, [cn_a, cn_b])
+        bodies = [
+            (cn_a, 0, _chunk_gz([F_A_B] * 2)),
+            (cn_a, 1, _chunk_gz([F_B_C] * 3, base_ts=_BASE_TS + 1.0)),
+            (cn_b, 0, _chunk_gz([F_A_C], base_ts=_BASE_TS + 0.5)),
+            (cn_b, 1, _chunk_gz([Flow("10.0.0.7", "10.0.0.5")], base_ts=_BASE_TS + 1.5)),
+        ]
+        for cn, seq, gz in bodies:
+            _store_chunk(mission_id, cn, seq, gz)
+
+        outcome = capture_lifecycle.finalize_mission(mission_id)
+        assert outcome["status"] == "finalized"
+        row = _sessions_for_mission(mission_id)[0]
+
+        expected = _legacy_finalize_topology(bodies).model_dump()
+        doc = json.loads(Path(row.topology_json_path).read_text(encoding="utf-8"))
+        assert _sorted_elements(doc["elements"]) == _sorted_elements(
+            expected["elements"]
+        )
+        assert doc["stats"] == expected["stats"]
+
+    def test_real_fixture_capture_finalizes_streaming(
+        self, finalize_env, user, client
+    ):
+        """Engine check on REAL capture data (test_drop.pcapng, issue #17):
+        the fixture re-encoded as two classic-pcap chunks (PROTOCOL.md §7)
+        finalizes through the streaming pipeline into exactly the topology
+        build_topology produces for the same bytes, and the session's
+        packet table (served from the stored blob per query — never an
+        in-memory packet list) holds every fixture packet."""
+        from conftest import require_fixture_pcap
+
+        u, _ = user
+        cn = _unique_cn()
+        mission_id = _make_mission_agents(u.id, [cn])
+        fixture = require_fixture_pcap()
+        with PcapReader(str(fixture)) as reader:
+            fixture_packets = list(reader)
+        assert len(fixture_packets) >= 4  # a real capture, not a trivial one
+
+        # Two chunks: even-indexed packets, then odd-indexed ones.
+        chunks = [fixture_packets[0::2], fixture_packets[1::2]]
+        for seq, chunk_packets in enumerate(chunks):
+            buf = io.BytesIO()
+            writer = PcapWriter(buf, linktype=1, sync=True)
+            for pkt in chunk_packets:
+                writer.write(pkt)
+            writer.flush()
+            _store_chunk(mission_id, cn, seq, gzip.compress(buf.getvalue(), mtime=0))
+
+        outcome = capture_lifecycle.finalize_mission(mission_id)
+        assert outcome["status"] == "finalized"
+        row = _sessions_for_mission(mission_id)[0]
+
+        expected = build_topology(parse_pcap_bytes(fixture.read_bytes()), "expected")
+        doc = json.loads(Path(row.topology_json_path).read_text(encoding="utf-8"))
+        expected_dict = expected.model_dump()
+        assert _sorted_elements(doc["elements"]) == _sorted_elements(
+            expected_dict["elements"]
+        )
+        assert doc["stats"] == expected_dict["stats"]
+        assert doc["stats"]["totalPackets"] == len(fixture_packets)
+
+        # The finalized session is browsable with the standard tooling:
+        # the packet table is served from the stored blob per query.
+        resp = client.get(f"/api/sessions/{row.id}/packets")
+        assert resp.status_code == 200
+        assert resp.json()["total"] == len(fixture_packets)
+
+    def test_streaming_finalize_parity_self_traffic_and_ttl_ties(
+        self, finalize_env, user
+    ):
+        """Parity on the two shapes the 2026-12-13 standards review found
+        divergent between the streamed fold (mission_live primitives) and
+        the reference build_topology engine:
+
+        (a) SELF-TRAFFIC (the host talking to itself on a captured port,
+        here DNS/53): build_topology skips the packet before the protocol
+        counter (topology.py's `continue` path), so stats.protocols must
+        not list its protocol — while still counting it in
+        totalPackets/totalBytes/node stats like the reference does;
+
+        (b) TIED MAJORITY TTL ordered 128-first: classify_all (the build
+        engine) keeps packet-order ttl_values, so the first-seen value
+        wins the Counter tie and a tied 128/64 host classifies "client";
+        the streamed classification must keep first-seen order too (no
+        pre-sort — a sort made the same host classify "unknown")."""
+        u, _ = user
+        cn_a, cn_b = _unique_cn(), _unique_cn()
+        mission_id = _make_mission_agents(u.id, [cn_a, cn_b])
+        self_flow = Flow("10.0.0.5", "10.0.0.5", dport=53)  # self-traffic: DNS
+        bodies = [
+            (cn_a, 0, _chunk_gz([F_A_B, F_A_B])),
+            (cn_a, 1, _chunk_gz([self_flow], base_ts=_BASE_TS + 1.0)),
+            (
+                cn_b,
+                0,
+                _ttl_chunk_gz(
+                    [("10.0.0.8", "10.0.0.5", 128), ("10.0.0.8", "10.0.0.5", 64)],
+                    base_ts=_BASE_TS + 0.5,
+                ),
+            ),
+        ]
+        for cn, seq, gz in bodies:
+            _store_chunk(mission_id, cn, seq, gz)
+
+        outcome = capture_lifecycle.finalize_mission(mission_id)
+        assert outcome["status"] == "finalized"
+        row = _sessions_for_mission(mission_id)[0]
+
+        expected = _legacy_finalize_topology(bodies).model_dump()
+        doc = json.loads(Path(row.topology_json_path).read_text(encoding="utf-8"))
+        # (a) the self-traffic DNS packet is excluded from protocol counts
+        # (but present in totals: 2 + 2 UDP + 1 self = 5 packets).
+        assert doc["stats"]["protocols"] == {"UDP": 4}
+        assert "DNS" not in doc["stats"]["protocols"]
+        assert doc["stats"]["totalPackets"] == 5
+        # (b) the tied-TTL host classifies from FIRST-SEEN ttl order
+        # (128 first -> majority 128 -> "client"), matching the reference.
+        nodes = {n["data"]["id"]: n["data"] for n in doc["elements"]["nodes"]}
+        expected_nodes = {
+            n["data"]["id"]: n["data"] for n in expected["elements"]["nodes"]
+        }
+        assert nodes["10.0.0.8"]["type"] == expected_nodes["10.0.0.8"]["type"]
+        assert nodes["10.0.0.8"]["type"] == "client"
+        # Full-document parity: everything else aggregates identically.
+        assert _sorted_elements(doc["elements"]) == _sorted_elements(
+            expected["elements"]
+        )
+        assert doc["stats"] == expected["stats"]
+
+    def test_single_chunk_finalize_keeps_original_bytes(
+        self, finalize_env, user
+    ):
+        """Single-chunk semantics unchanged (same rule as single-file
+        uploads): the stored blob is a byte-identical copy of the
+        decompressed chunk in its original .pcap format — now streamed
+        through the pcap store's temp slot instead of a full read into
+        RAM (issue #17)."""
+        u, _ = user
+        cn = _unique_cn()
+        mission_id = _make_mission(u.id, cn)
+        gz = _chunk_gz([F_A_B, F_B_C])
+        raw = gzip.decompress(gz)
+        _store_chunk(mission_id, cn, 0, gz)
+
+        outcome = capture_lifecycle.finalize_mission(mission_id)
+        assert outcome["status"] == "finalized"
+        row = _sessions_for_mission(mission_id)[0]
+        assert row.pcap_path.endswith(".pcap")
+        assert Path(row.pcap_path).read_bytes() == raw
+
+        expected = build_topology(parse_pcap_bytes(raw), "expected")
+        doc = json.loads(Path(row.topology_json_path).read_text(encoding="utf-8"))
+        assert _sorted_elements(doc["elements"]) == _sorted_elements(
+            expected.model_dump()["elements"]
+        )
+        assert doc["stats"] == expected.model_dump()["stats"]
+
+    def test_forced_scapy_fallback_streams_and_finalizes(
+        self, finalize_env, user, monkeypatch
+    ):
+        """No mergecap (shared hosting): the STREAMING scapy fallback
+        merge produces a valid capture the parser can read and a session
+        whose topology matches the legacy pipeline for the same chunks."""
+        monkeypatch.setattr(pcap_merge, "find_mergecap", lambda: None)
+        u, _ = user
+        cn_a, cn_b = _unique_cn(), _unique_cn()
+        mission_id = _make_mission_agents(u.id, [cn_a, cn_b])
+        bodies = [
+            (cn_a, 0, _chunk_gz([F_A_B] * 2)),
+            (cn_a, 1, _chunk_gz([F_A_C] * 2, base_ts=_BASE_TS + 1.0)),
+            (cn_b, 0, _chunk_gz([F_B_C], base_ts=_BASE_TS + 0.5)),
+            (cn_b, 1, _chunk_gz([Flow("10.0.0.7", "10.0.0.5")], base_ts=_BASE_TS + 1.5)),
+        ]
+        for cn, seq, gz in bodies:
+            _store_chunk(mission_id, cn, seq, gz)
+
+        outcome = capture_lifecycle.finalize_mission(mission_id)
+        assert outcome["status"] == "finalized"
+        finalized = _audit_rows(mission_id, "mission_finalized")
+        assert len(finalized) == 1
+        assert finalized[0].detail["merge_method"] == "scapy"
+
+        row = _sessions_for_mission(mission_id)[0]
+        # The merged fallback output is a valid capture for the parser.
+        packets = parse_pcap(Path(row.pcap_path))
+        assert len(packets) == 6
+
+        expected = _legacy_finalize_topology(bodies).model_dump()
+        doc = json.loads(Path(row.topology_json_path).read_text(encoding="utf-8"))
+        assert _sorted_elements(doc["elements"]) == _sorted_elements(
+            expected["elements"]
+        )
+        assert doc["stats"] == expected["stats"]

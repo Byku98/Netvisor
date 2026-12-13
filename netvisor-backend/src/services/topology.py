@@ -52,7 +52,7 @@ def build_topology(
                 endTime="",
             ),
         )
-        _save_topology_json(topology, session_id)
+        save_topology_json(topology, session_id)
         return topology
 
     # --- Aggregate per-node ---
@@ -160,12 +160,16 @@ def build_topology(
         stats=stats,
     )
 
-    _save_topology_json(topology, session_id)
+    save_topology_json(topology, session_id)
     return topology
 
 
-def _save_topology_json(topology: TopologyResponse, session_id: str) -> Path:
-    """Save topology as JSON file to disk. Returns the file path."""
+def save_topology_json(topology: TopologyResponse, session_id: str) -> Path:
+    """Save topology as JSON file to disk. Returns the file path.
+
+    Public so non-upload pipelines that already hold a built TopologyResponse
+    (the mission finalize streaming path, capture_lifecycle) persist the
+    exact same cache file format build_topology writes."""
     topo_path = settings.topology_dir / f"{session_id}.json"
     with open(topo_path, "w", encoding="utf-8") as f:
         json.dump(topology.model_dump(), f, indent=2)

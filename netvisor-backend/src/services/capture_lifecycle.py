@@ -12,6 +12,13 @@ chronological multi-PCAP merge the upload route uses (services/pcap_merge:
 mergecap, scapy fallback), and turned into a session via the standard
 creation path — parse (services.parser), topology (services.topology),
 content-addressed blob (services.pcap_store), a row in the sessions table.
+The whole assembly is STREAMED (issue #17): chunks decompress to temp
+files, the merge writes a temp file inside the pcap store, the merged
+file is hashed, parsed and aggregate-built by streaming, and then
+atomically renamed onto its content-addressed blob path — no full-size
+capture is ever held in RAM (the pre-streaming pipeline read the whole
+merged file and built the whole packet list, which OOM-killed the
+finalize pod on large multi-host missions).
 The session is therefore browsable with ALL existing tooling (packet
 table, filters, AI) for free; sessions.capture_meta carries the mission
 provenance (mission id, reason, owner, agent hosts, filters, counters).
@@ -71,6 +78,7 @@ across threads, and commits where it writes.
 import gzip
 import hashlib
 import re
+import shutil
 import tempfile
 import threading
 import time
@@ -95,6 +103,7 @@ from src.db.models import (
     Session as SessionModel,
 )
 from src.logging import get_logger
+from src.schemas.topology import CytoscapeElements, SessionStats, TopologyResponse
 from src.services import (
     capture_audit,
     chunk_ingest,
@@ -104,9 +113,9 @@ from src.services import (
 )
 from src.services.chunk_ingest import safe_component
 from src.services.mission_protocol import rfc3339_utc
-from src.services.parser import parse_pcap_bytes
+from src.services.parser import iter_pcap
 from src.services.pcap_merge import merge_pcaps
-from src.services.topology import build_topology
+from src.services.topology import save_topology_json
 
 log = get_logger("capture_lifecycle")
 
@@ -147,7 +156,13 @@ FINALIZE_RETRY_BACKOFF_SEC = 600.0
 
 @dataclass
 class MergedCapture:
-    """The assembled capture of one mission (pure build step)."""
+    """The assembled capture of one mission (pure build step).
+
+    Everything large lives ON DISK (``merged_path`` — the merged capture
+    file, streamed into the pcap store's temp slot) or in the bounded
+    per-host aggregate (``state``): no full-size capture is ever held in
+    RAM (issue #17).
+    """
 
     mission_id: str
     # "missing" (mission row gone) | "empty" (zero stored chunks) |
@@ -156,10 +171,42 @@ class MergedCapture:
     chunk_count: int = 0  # stored chunk rows found
     merged_count: int = 0  # chunk files actually merged
     skipped: list[dict] = field(default_factory=list)  # unreadable chunks
-    merged_bytes: bytes | None = None
+    # Session id for the finalized session — generated up front because it
+    # also names the merge temp file (pcap_store.merge_tmp_path); None when
+    # there is no capture data (missing/empty/unusable outcomes).
+    session_id: str | None = None
+    # The merged capture ON DISK (pcap store temp slot). Renamed onto the
+    # content-addressed blob path at claim time (atomic, same volume);
+    # never read fully into RAM.
+    merged_path: Path | None = None
+    checksum: str = ""  # sha256 hex of the merged file (streamed, 64 KiB)
     ext: str = ".pcapng"  # ".pcap" single chunk, ".pcapng" merged output
     method: str = ""  # "single" | "mergecap" | "scapy"
-    packets: list | None = None  # parsed merged capture (None when no data)
+    # Streaming topology aggregate (MissionGraphState folded packet by
+    # packet with apply_packets — the parity-guarded primitives
+    # mission_live uses for the live graph). None when no data.
+    state: mission_live.MissionGraphState | None = None
+
+    def discard_temp(self) -> None:
+        """Remove the merge temp file. A no-op after a successful claim
+        (promotion renamed it onto the blob path); missing_ok keeps the
+        cleanup idempotent for every failure path."""
+        if self.merged_path is not None:
+            self.merged_path.unlink(missing_ok=True)
+
+
+# Chunk size for streaming reads of the merged capture (sha256) — the
+# merged file is hashed block by block, never read_bytes() (issue #17).
+_HASH_CHUNK_BYTES = 64 * 1024
+
+
+def _sha256_file(path: Path) -> str:
+    """SHA256 hex of a file, read in 64 KiB chunks (streaming)."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(_HASH_CHUNK_BYTES), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def _build_merged_capture(mission_id: str) -> MergedCapture:
@@ -167,12 +214,18 @@ def _build_merged_capture(mission_id: str) -> MergedCapture:
     ordered per agent (agent_cn, seq — PROTOCOL.md §4) and merged across
     agents with the upload route's chronological merge.
 
-    Chunk files that no longer decompress are skipped and recorded (the
-    apply loop already folded them in as empty and audited them; the merge
-    must not be blocked by one corrupt file). With a single chunk the
-    decompressed classic pcap is used as-is (same rule as single-file
-    uploads: original bytes, original format). Parsing happens here, off
-    the finalize transaction, so the DB claim window stays short.
+    STREAMED (issue #17): chunk files that no longer decompress are
+    skipped and recorded (the apply loop already folded them in as empty
+    and audited them; the merge must not be blocked by one corrupt
+    file). The merge/copy output goes straight into the pcap store's
+    temp slot, is hashed in 64 KiB blocks, and is parsed as a STREAM
+    (services.parser.iter_pcap) folding every packet into a
+    MissionGraphState via apply_packets — the same aggregation
+    build_topology performs, without ever holding the packet list. With
+    a single chunk the decompressed classic pcap is copied as-is (same
+    rule as single-file uploads: original bytes, original format).
+    Parsing happens here, off the finalize transaction, so the DB claim
+    window stays short.
     """
     with SessionLocal() as db:
         exists = db.query(CaptureMission.id).filter_by(id=mission_id).first()
@@ -218,28 +271,39 @@ def _build_merged_capture(mission_id: str) -> MergedCapture:
                 skipped=skipped,
             )
 
-        if len(inputs) == 1:
-            merged_bytes = inputs[0].read_bytes()
-            ext, method = ".pcap", "single"
-        else:
-            out = Path(tmp_name) / "merged.pcapng"
-            method = merge_pcaps(inputs, out)
-            ext = ".pcapng"
-            merged_bytes = out.read_bytes()
+        # The merged capture is written directly into the pcap store's
+        # temp slot (same volume as the final blob, so the claim-time
+        # promotion rename stays atomic — the upload route's
+        # merge_tmp_path/promote_tmp convention). The freshly generated
+        # session id doubles as the temp file's unique name.
+        session_id = str(uuid.uuid4())
+        merged = pcap_store.merge_tmp_path(session_id)
+        try:
+            if len(inputs) == 1:
+                ext, method = ".pcap", "single"
+                shutil.copyfile(inputs[0], merged)
+            else:
+                ext, method = ".pcapng", merge_pcaps(inputs, merged)
 
-    try:
-        packets = parse_pcap_bytes(merged_bytes)
-    except Exception as exc:
-        # The merged output must parse; if it does not the finalize is
-        # RETRYABLE (not stamped) — audit + raise, the sweep's retry scan
-        # (or the next event) tries again after the backoff.
-        log.error(
-            "finalize %s: merged capture (%s) failed to parse: %s",
-            mission_id,
-            method,
-            exc,
-        )
-        raise
+            state = mission_live.MissionGraphState(mission_id=mission_id)
+            try:
+                for pkt in iter_pcap(merged):
+                    mission_live.apply_packets(state, (pkt,))
+            except Exception as exc:
+                # The merged output must parse; if it does not the
+                # finalize is RETRYABLE (not stamped) — audit + raise,
+                # the sweep's retry scan (or the next event) tries again
+                # after the backoff.
+                log.error(
+                    "finalize %s: merged capture (%s) failed to parse: %s",
+                    mission_id,
+                    method,
+                    exc,
+                )
+                raise
+        except Exception:
+            merged.unlink(missing_ok=True)
+            raise
 
     return MergedCapture(
         mission_id=mission_id,
@@ -247,10 +311,29 @@ def _build_merged_capture(mission_id: str) -> MergedCapture:
         chunk_count=len(rows),
         merged_count=len(inputs),
         skipped=skipped,
-        merged_bytes=merged_bytes,
+        session_id=session_id,
+        merged_path=merged,
+        checksum=_sha256_file(merged),
         ext=ext,
         method=method,
-        packets=packets,
+        state=state,
+    )
+
+
+def _topology_from_state(
+    state: mission_live.MissionGraphState, session_id: str, filename: str
+) -> TopologyResponse:
+    """TopologyResponse for the finalized session, rendered from the
+    STREAMING aggregate (MissionGraphState + apply_packets + the
+    mission_live renderers — the parity-guarded incremental primitives
+    behind the live graph; test_matches_session_topology_engine pins them
+    to build_topology's output). Same Cytoscape shape and stats semantics
+    as build_topology, without holding the packet list (issue #17)."""
+    return TopologyResponse(
+        sessionId=session_id,
+        filename=filename,
+        elements=CytoscapeElements(**mission_live.topology_elements(state)),
+        stats=SessionStats(**mission_live.topology_stats(state)),
     )
 
 
@@ -421,133 +504,151 @@ def _claim_and_create_session(mission_id: str, build: MergedCapture) -> dict:
     """The atomic finalize tail: guarded claim + session creation + audit
     in ONE transaction. A lost claim (concurrent finalizer won) rolls
     everything back and reports the winner's linkage; any exception rolls
-    the claim back too, so a failed finalize is always retryable."""
+    the claim back too, so a failed finalize is always retryable.
+
+    The merge temp file is promoted onto its content-addressed blob path
+    (atomic rename, same volume) inside the claim window — the same
+    write-then-commit shape the upload route uses — and cleaned up on
+    every exit: after promotion the rename moved it away (no-op), on a
+    lost claim or failure the loser's temp is unlinked.
+    """
     now = datetime.now(UTC)
-    has_data = build.merged_bytes is not None
-    session_id = str(uuid.uuid4()) if has_data else None
+    has_data = build.merged_path is not None
+    session_id = build.session_id if has_data else None
 
-    with SessionLocal() as db:
-        mission = db.get(CaptureMission, mission_id)
-        if mission is None:
-            return {"status": "missing", "session_id": None, "state": None}
-        if mission.finalized_at is not None:
-            db.rollback()
-            return {
-                "status": "already",
-                "session_id": mission.session_id,
-                "state": mission.state,
-            }
-        # Defense in depth: recompute the aggregate from the tasks in THIS
-        # transaction — a finalize call for a still-live mission must never
-        # stamp a session mid-capture.
-        tasks = db.query(CaptureMissionTask).filter_by(mission_id=mission_id).all()
-        aggregate = mission_service.compute_mission_state(tasks)
-        if aggregate not in mission_service.TERMINAL_TASK_STATES:
-            db.rollback()
-            return {"status": "not_terminal", "session_id": None, "state": aggregate}
-        # Owner USERNAME for the provenance record (the mission payload's
-        # "owner" convention — PROTOCOL.md §3); the row keeps the user id.
-        owner = db.get(User, mission.owner_user_id)
+    try:
+        with SessionLocal() as db:
+            mission = db.get(CaptureMission, mission_id)
+            if mission is None:
+                return {"status": "missing", "session_id": None, "state": None}
+            if mission.finalized_at is not None:
+                db.rollback()
+                return {
+                    "status": "already",
+                    "session_id": mission.session_id,
+                    "state": mission.state,
+                }
+            # Defense in depth: recompute the aggregate from the tasks in THIS
+            # transaction — a finalize call for a still-live mission must never
+            # stamp a session mid-capture.
+            tasks = db.query(CaptureMissionTask).filter_by(mission_id=mission_id).all()
+            aggregate = mission_service.compute_mission_state(tasks)
+            if aggregate not in mission_service.TERMINAL_TASK_STATES:
+                db.rollback()
+                return {"status": "not_terminal", "session_id": None, "state": aggregate}
+            # Owner USERNAME for the provenance record (the mission payload's
+            # "owner" convention — PROTOCOL.md §3); the row keeps the user id.
+            owner = db.get(User, mission.owner_user_id)
 
-        totals = {"total_packets": 0, "total_bytes": 0, "unique_hosts": 0, "duration_sec": 0.0}
-        topology_json_path = ""
-        capture_meta: dict | None = None
-        if has_data:
-            # Standard pipeline: content-addressed blob + topology JSON +
-            # a sessions row exactly like an upload (same schema, plus the
-            # mission provenance in capture_meta).
-            checksum = hashlib.sha256(build.merged_bytes).hexdigest()
-            blob_path = pcap_store.write_blob(checksum, build.merged_bytes, ext=build.ext)
-            filename = _session_filename(
-                mission.reason,
-                db=db,
-                owner_user_id=mission.owner_user_id,
-                # Date shown on a same-name dedup: the capture's own start
-                # (the mission always has created_at as the floor).
-                started_at=mission.started_at or mission.created_at,
-            )
-            topology = build_topology(build.packets or [], session_id, filename=filename)
-            topology_json_path = str(settings.topology_dir / f"{session_id}.json")
-            totals = {
-                "total_packets": topology.stats.totalPackets,
-                "total_bytes": topology.stats.totalBytes,
-                "unique_hosts": topology.stats.uniqueHosts,
-                "duration_sec": topology.stats.duration,
-            }
-            capture_meta = {
-                "mission_id": mission_id,
-                "reason": mission.reason,
-                "owner": owner.username if owner else mission.owner_user_id,
-                "state": aggregate,
-                "agents": sorted({task.agent_cn for task in tasks}),
-                "filters": {task.agent_cn: task.filter_json for task in tasks},
-                "counters": {
-                    task.agent_cn: (task.agent_stats or {}) for task in tasks
-                },
-                "bundled_bytes": int(mission.bundled_bytes or 0),
-                "finalized_at": rfc3339_utc(now),
-            }
-            db.add(
-                SessionModel(
-                    id=session_id,
-                    user_id=mission.owner_user_id,
-                    # Logged-in owner: the mission record IS the claim
-                    # (decision #14) — the session never expires.
-                    cookie_id=None,
-                    expires_at=None,
-                    filename=filename,
-                    file_checksum=checksum,
-                    source_files=[
-                        {
-                            "name": f"{row.agent_cn}/{row.seq:08d}.pcap.gz",
-                            "checksum": row.sha256,
-                        }
-                        # chunk provenance in merge order
-                        for row in _chunk_rows(db, mission_id)
-                    ],
-                    pcap_path=str(blob_path),
-                    topology_json_path=topology_json_path,
-                    capture_meta=capture_meta,
-                    **totals,
+            totals = {"total_packets": 0, "total_bytes": 0, "unique_hosts": 0, "duration_sec": 0.0}
+            topology_json_path = ""
+            capture_meta: dict | None = None
+            if has_data:
+                # Standard pipeline: content-addressed blob + topology JSON +
+                # a sessions row exactly like an upload (same schema, plus the
+                # mission provenance in capture_meta). The blob write is the
+                # atomic promotion of the streamed merge temp (no re-read of
+                # the merged capture — issue #17).
+                checksum = build.checksum
+                blob_path = pcap_store.promote_tmp(
+                    build.merged_path, checksum, ext=build.ext
                 )
-            )
+                filename = _session_filename(
+                    mission.reason,
+                    db=db,
+                    owner_user_id=mission.owner_user_id,
+                    # Date shown on a same-name dedup: the capture's own start
+                    # (the mission always has created_at as the floor).
+                    started_at=mission.started_at or mission.created_at,
+                )
+                topology = _topology_from_state(
+                    build.state, session_id, filename
+                )
+                topology_json_path = str(save_topology_json(topology, session_id))
+                totals = {
+                    "total_packets": topology.stats.totalPackets,
+                    "total_bytes": topology.stats.totalBytes,
+                    "unique_hosts": topology.stats.uniqueHosts,
+                    "duration_sec": topology.stats.duration,
+                }
+                capture_meta = {
+                    "mission_id": mission_id,
+                    "reason": mission.reason,
+                    "owner": owner.username if owner else mission.owner_user_id,
+                    "state": aggregate,
+                    "agents": sorted({task.agent_cn for task in tasks}),
+                    "filters": {task.agent_cn: task.filter_json for task in tasks},
+                    "counters": {
+                        task.agent_cn: (task.agent_stats or {}) for task in tasks
+                    },
+                    "bundled_bytes": int(mission.bundled_bytes or 0),
+                    "finalized_at": rfc3339_utc(now),
+                }
+                db.add(
+                    SessionModel(
+                        id=session_id,
+                        user_id=mission.owner_user_id,
+                        # Logged-in owner: the mission record IS the claim
+                        # (decision #14) — the session never expires.
+                        cookie_id=None,
+                        expires_at=None,
+                        filename=filename,
+                        file_checksum=checksum,
+                        source_files=[
+                            {
+                                "name": f"{row.agent_cn}/{row.seq:08d}.pcap.gz",
+                                "checksum": row.sha256,
+                            }
+                            # chunk provenance in merge order
+                            for row in _chunk_rows(db, mission_id)
+                        ],
+                        pcap_path=str(blob_path),
+                        topology_json_path=topology_json_path,
+                        capture_meta=capture_meta,
+                        **totals,
+                    )
+                )
 
-        update: dict = {"finalized_at": now, "state": aggregate}
-        if session_id:
-            update["session_id"] = session_id
-        claimed = (
-            db.query(CaptureMission)
-            .filter(
-                CaptureMission.id == mission_id,
-                CaptureMission.finalized_at.is_(None),
+            update: dict = {"finalized_at": now, "state": aggregate}
+            if session_id:
+                update["session_id"] = session_id
+            claimed = (
+                db.query(CaptureMission)
+                .filter(
+                    CaptureMission.id == mission_id,
+                    CaptureMission.finalized_at.is_(None),
+                )
+                .update(update)
             )
-            .update(update)
-        )
-        if claimed != 1:
-            # A concurrent finalizer won the claim; discard our build.
-            db.rollback()
-            fresh = db.query(CaptureMission).filter_by(id=mission_id).first()
-            return {
-                "status": "already",
-                "session_id": fresh.session_id if fresh else None,
-                "state": fresh.state if fresh else None,
-            }
+            if claimed != 1:
+                # A concurrent finalizer won the claim; discard our build.
+                db.rollback()
+                fresh = db.query(CaptureMission).filter_by(id=mission_id).first()
+                return {
+                    "status": "already",
+                    "session_id": fresh.session_id if fresh else None,
+                    "state": fresh.state if fresh else None,
+                }
 
-        capture_audit.record_audit(
-            db,
-            "mission_finalized",
-            mission_id=mission_id,
-            detail={
-                "session_id": session_id,
-                "state": aggregate,
-                "chunks_stored": build.chunk_count,
-                "chunks_merged": build.merged_count,
-                "chunks_skipped": build.skipped,
-                "merge_method": build.method,
-                "session": totals,
-            },
-        )
-        db.commit()
+            capture_audit.record_audit(
+                db,
+                "mission_finalized",
+                mission_id=mission_id,
+                detail={
+                    "session_id": session_id,
+                    "state": aggregate,
+                    "chunks_stored": build.chunk_count,
+                    "chunks_merged": build.merged_count,
+                    "chunks_skipped": build.skipped,
+                    "merge_method": build.method,
+                    "session": totals,
+                },
+            )
+            db.commit()
+    finally:
+        # Promotion renamed the temp onto the blob path (no-op there);
+        # every other exit removes the loser's/failed attempt's temp.
+        build.discard_temp()
 
     if has_data:
         log.info(

@@ -144,9 +144,13 @@ def apply_packets(
             edge["bytes"] += pkt.length
             edge["protocols"].add(pkt.protocol)
             touched_edges.add(pair)
-        state.protocol_counts[pkt.protocol] = (
-            state.protocol_counts.get(pkt.protocol, 0) + 1
-        )
+            # Protocol stats count NON-self-traffic packets only: build_topology
+            # skips the self-traffic packet BEFORE its protocol counter
+            # (topology.py's `continue` path), so the streamed fold must too
+            # (2026-12-13 parity review, issue #17 follow-up).
+            state.protocol_counts[pkt.protocol] = (
+                state.protocol_counts.get(pkt.protocol, 0) + 1
+            )
         ts = float(pkt.timestamp)
         state.min_ts = ts if state.min_ts is None else min(state.min_ts, ts)
         state.max_ts = ts if state.max_ts is None else max(state.max_ts, ts)
@@ -157,13 +161,17 @@ def apply_packets(
 def _classification(state: MissionGraphState) -> dict[str, tuple[str, float]]:
     """Fresh per-IP device types for the CURRENT behavior state.
 
-    ttl_values is sorted first so Counter tie-breaks (device_classifier's
-    majority-TTL rule) are deterministic regardless of the order packets
-    were folded in — the incremental apply order and the deterministic
-    rebuild order then always agree.
+    ttl_values stay in FIRST-SEEN packet order (no sort): classify_all —
+    the engine build_topology runs over the packet list — counts the
+    majority TTL over packet-order lists, so the first-seen value wins
+    Counter ties; sorting here made a tied 128/64 host classify
+    differently between this path and the session engine (2026-12-13
+    parity review, issue #17 follow-up). Determinism does not need the
+    sort: chunks apply in (agent_cn, seq) order, the crash rebuild
+    re-folds the same order, and the finalize fold walks the merged file
+    — so each path always replays its own ttl sequence identically, the
+    same first-seen semantics classify_all gives build_topology.
     """
-    for behavior in state.behaviors.values():
-        behavior.ttl_values.sort()
     return classify_behaviors(state.behaviors)
 
 
