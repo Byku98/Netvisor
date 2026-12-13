@@ -164,12 +164,17 @@ class Settings(BaseSettings):
     capture_orphan_sweep_enabled: bool = True
     # Periodic agent liveness probe (rides on the dialer thread
     # lifecycle): every N seconds every registered agent WITHOUT a live
-    # mission connection gets one mTLS hello probe, so IDLE agents (no
-    # active tasks -> the dialer holds no connection for them) show a
-    # truthful online/offline status in the agents list instead of
-    # staying "offline" until the next mission. Agents still in status
-    # "unknown" (CSR issued, never connected) are excluded — "not yet
-    # installed" must not read as "down". <= 0 disables the probe
+    # mission connection and WITHOUT a dispatchable pending offer gets
+    # one mTLS hello probe, so IDLE agents (no active tasks -> the
+    # dialer holds no connection for them) show a truthful online/offline
+    # status in the agents list instead of staying "offline" until the
+    # next mission. The pending-offer exclusion keeps the probe from ever
+    # occupying the agent's single connection slot while a mission dial
+    # needs it (issue #23); for such agents without a live connection the
+    # sweep re-kicks the mission dispatch itself, so an offer stranded by
+    # a backend restart is recovered on the next sweep. Agents still in
+    # status "unknown" (CSR issued, never connected) are excluded — "not
+    # yet installed" must not read as "down". <= 0 disables the probe
     # entirely (tests disable it via env, mirroring
     # capture_orphan_sweep_enabled).
     capture_agent_probe_interval_sec: int = 30

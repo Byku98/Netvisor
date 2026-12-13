@@ -5,7 +5,12 @@ tasks, so an IDLE agent has no connection at all and would show
 "offline" forever after its last session ended. The probe (dialer
 thread, every capture_agent_probe_interval_sec, <= 0 disables) gives
 idle agents a truthful online/offline status without ever dispatching
-offers, claiming tasks or touching agents that have a live connection.
+offers, claiming tasks or touching agents that have a live connection
+or a dispatchable pending offer (issue #23: the mission dial must
+reach those — a probe connection would occupy the agent's single NV
+connection slot). For a pending-offer agent without a live connection
+the sweep itself re-kicks the mission dispatch — the recovery path for
+offers stranded by a backend restart.
 
 Reuses the TLS loopback harness from the dialer suite (FakeAgent). The
 probe is disabled suite-wide via env in conftest.py (mirroring the
@@ -14,6 +19,7 @@ settings.capture_agent_probe_interval_sec BEFORE the fresh dialer
 thread is created (the interval is read when the dialer starts).
 """
 
+import asyncio
 import socket
 import time
 from datetime import UTC, datetime, timedelta
@@ -242,29 +248,148 @@ class TestProbeBoundaries:
             assert dialer._probe_task is not None and not dialer._probe_task.done()
             assert _agent_row(cn).status == "online"
 
-    def test_probe_does_not_dispatch_pending_offers(
+    def test_pending_offer_suppresses_probe_only_until_dispatched(
         self, dialer_env, db, user, client, monkeypatch
     ):
-        """A probe is NOT an AgentConnection: pending offers survive a
-        probe untouched (no task flip, no audit row, no frame) and are
-        dispatched by the NEXT REAL dial."""
+        """Issue #23: an agent holding a dispatchable pending offer is NOT
+        probed — the mission dial must reach it, and a probe connection
+        would occupy the agent's single NV connection slot (the mission
+        dial would eat a busy refusal plus a reconnect backoff). The
+        sweep enforces that by RE-KICKING the mission dispatch for the
+        agent, so the one connection it opens is the mission dial that
+        delivers the offer — never a probe. An IDLE agent in the SAME
+        sweep is still probed (both sweep paths demonstrably ran). Once
+        the offer is dispatched and accepted and the mission ends with
+        the connection closed, the NEXT sweep probes the agent again —
+        the skip predicate is evaluated fresh every sweep, never
+        sticky."""
         monkeypatch.setattr(settings, "capture_agent_probe_interval_sec", 1)
         _, token = user
         cn = _unique_cn()
-        # Phase 1: the agent endpoint is unreachable -> the mission is
-        # created but its offer stays pending (the dispatch cannot send).
+        idle_cn = _unique_cn("agent-idle")
+        # Phase 1: create the mission while the endpoint is UNREACHABLE —
+        # the dispatch fails, the offer stays pending, and the failed dial
+        # marks the agent offline (its status is the mission path's to
+        # own from here on).
+        _make_dial_agent(db, cn, _closed_port())
+        resp = client.post(
+            "/api/capture/missions", json=_mission_body(cn), cookies=_auth_cookie(token)
+        )
+        assert resp.status_code == 201
+        assert _latest_task(cn).state == "pending"
+        wait_until(
+            lambda: _agent_row(cn).status == "offline",
+            timeout=10,
+            message="the failed dispatch never marked the agent offline",
+        )
+        # A fresh dialer starts with NO connection entry for the agent
+        # (the post-restart state: pending offer, no live connection) —
+        # nothing will dial it except the sweep's re-kick.
+        dialer_module.reset_dialer()
+        with FakeAgent(cn, auto_complete=True, poison="error") as agent, FakeAgent(
+            idle_cn
+        ) as idle_agent:
+            with SessionLocal() as session:
+                agent_registry.upsert_agent(
+                    session, cn, listen_addr="127.0.0.1", listen_port=agent.port
+                )
+                session.commit()
+            _make_dial_agent(db, idle_cn, idle_agent.port)
+            with SessionLocal() as session:
+                agent_registry.mark_online(session, idle_cn)
+                session.commit()
+            dialer = dialer_module._get_dialer()
+            # The sweep re-kicks the mission dispatch for the stranded
+            # offer — the test triggers no dial of its own. The idle
+            # control agent is probed by the same sweep (the probe path
+            # ran too, for an agent with nothing pending).
+            wait_until(
+                lambda: len(idle_agent.connection_starts) >= 1,
+                timeout=15,
+                message="the idle control agent was never probed (sweep did not run?)",
+            )
+            wait_until(
+                lambda: any(m.get("type") == "mission" for m in agent.received),
+                timeout=15,
+                message="the sweep never re-kicked the stranded offer's dispatch",
+            )
+            # Exactly ONE connection on the pending-offer agent's
+            # endpoint: the mission dial that delivered the offer. A
+            # probe would have been an additional (or a frameless)
+            # connection — the agent's slot was used by the mission, not
+            # by the probe.
+            time.sleep(1.5)  # another sweep passes
+            assert len(agent.connection_starts) == 1
+            assert len([m for m in agent.received if m.get("type") == "mission"]) == 1
+
+            # Phase 2: the auto-completing agent accepts and completes ->
+            # the task goes terminal. The FakeAgent keeps the TLS
+            # connection open, so NV's first ping is answered with the
+            # poison error frame -> the session fails, run() finds no
+            # active tasks and the connection task ends (the registry
+            # entry is dropped).
+            wait_task_state(cn, "completed")
+            wait_until(
+                lambda: not dialer._has_live_connection(cn),
+                timeout=15,
+                message="connection task never ended after mission completion",
+            )
+
+            # Phase 3: the next sweep probes the agent again — no
+            # permanent suppression. Nothing else dials an agent with no
+            # active tasks, so any further connection on its endpoint IS
+            # the liveness probe.
+            starts_after_mission = len(agent.connection_starts)
+            wait_until(
+                lambda: len(agent.connection_starts) > starts_after_mission,
+                timeout=15,
+                message="probe never resumed after the pending offer cleared",
+            )
+            wait_until(
+                lambda: _agent_row(cn).status == "online",
+                timeout=10,
+                message="the resumed probe never marked the agent online",
+            )
+            # The probe still sent nothing (hello-only connection): the
+            # only mission frame the agent ever received is the one
+            # dispatched offer from the sweep's re-kick.
+            assert _latest_task(cn).state == "completed"
+            offers = [m for m in agent.received if m.get("type") == "mission"]
+            assert len(offers) == 1
+
+    def test_sweep_redials_stranded_pending_offer(
+        self, dialer_env, db, user, client, monkeypatch
+    ):
+        """Post-restart recovery (issue #23): notify_mission_created fired
+        only at mission creation, the orphan sweep excludes "pending"
+        tasks, and the probe skips pending-offer agents — so a backend
+        restart with a stranded pending offer would leave the agent
+        undialed forever with a stale status. The sweep is the recovery
+        path: for a pending-offer agent with NO live connection it
+        re-kicks the mission dispatch (the same _deliver_offers entry
+        point the creation-time notify uses) instead of probing. One
+        sweep pass dials the agent, the offer goes out over the MISSION
+        connection, and the agent's status becomes truthful again."""
+        monkeypatch.setattr(settings, "capture_agent_probe_interval_sec", 1)
+        _, token = user
+        cn = _unique_cn()
+        # Phase 1: the mission is created while the endpoint is
+        # unreachable -> the dispatch fails, the offer stays pending, and
+        # the failed dial marks the agent offline.
         _make_dial_agent(db, cn, _closed_port())
         resp = client.post(
             "/api/capture/missions", json=_mission_body(cn), cookies=_auth_cookie(token)
         )
         assert resp.status_code == 201
         mission_id = resp.json()["id"]
-        assert resp.json()["tasks"][0]["state"] == "pending"
         assert _latest_task(cn).state == "pending"
-
-        # Phase 2: a fresh dialer (no connection entries) + a reachable
-        # healthy agent. The probe may mark the agent online, but the
-        # pending offer must still be there untouched afterwards.
+        wait_until(
+            lambda: _agent_row(cn).status == "offline",
+            timeout=10,
+            message="the failed dispatch never marked the agent offline",
+        )
+        # Phase 2: a fresh dialer = the post-restart state: NO connection
+        # entry, and no notify will ever fire for this mission again.
         dialer_module.reset_dialer()
         with FakeAgent(cn) as agent:
             with SessionLocal() as session:
@@ -272,22 +397,77 @@ class TestProbeBoundaries:
                     session, cn, listen_addr="127.0.0.1", listen_port=agent.port
                 )
                 session.commit()
-            dialer_module._get_dialer()
-            wait_until(
-                lambda: _agent_row(cn).status == "online",
-                timeout=15,
-                message="probe never marked the reachable agent online",
-            )
-            time.sleep(2.0)  # more sweeps: still no dispatch
-            assert _latest_task(cn).state == "pending"
-            assert agent.received == []  # the probe never sent a single frame
-
-            # The next REAL dial dispatches the pending offer normally.
-            dialer_module._get_dialer().ensure_agent_connection(cn)
+            dialer = dialer_module._get_dialer()
+            # The sweep re-kicks the dispatch: the stranded offer is
+            # delivered over the mission dial and accepted (the test
+            # triggers no dial of its own).
             wait_task_state(cn, "running")
             offers = [m for m in agent.received if m.get("type") == "mission"]
             assert [o["payload"]["mission_id"] for o in offers] == [mission_id]
             assert agent.signature_results == [True]
+            assert _agent_row(cn).status == "online"
+            # The delivering connection is the MISSION dial, not a probe:
+            # let another sweep pass — the running mission keeps its
+            # connection live, so the sweep keeps skipping the agent (no
+            # probe connection is ever opened on top).
+            time.sleep(1.5)
+            assert len(agent.connection_starts) == 1
+            assert dialer._has_live_connection(cn)
+
+    def test_sweep_redial_does_not_double_schedule(
+        self, dialer_env, db, user, client, monkeypatch
+    ):
+        """The sweep's re-kick is idempotent: two sweep passes in quick
+        succession schedule at most ONE connection task for the agent.
+        The re-kick goes through the same _deliver_offers -> _ensure
+        dispatch path the notify hook uses, which reuses a live
+        _connections entry instead of creating a second one — the second
+        pass sees the entry the first pass created and skips."""
+        monkeypatch.setattr(settings, "capture_agent_probe_interval_sec", 1)
+        _, token = user
+        cn = _unique_cn()
+        _make_dial_agent(db, cn, _closed_port())
+        resp = client.post(
+            "/api/capture/missions", json=_mission_body(cn), cookies=_auth_cookie(token)
+        )
+        assert resp.status_code == 201
+        mission_id = resp.json()["id"]
+        assert _latest_task(cn).state == "pending"
+        wait_until(
+            lambda: _agent_row(cn).status == "offline",
+            timeout=10,
+            message="the failed dispatch never marked the agent offline",
+        )
+        dialer_module.reset_dialer()
+        with FakeAgent(cn) as agent:
+            with SessionLocal() as session:
+                agent_registry.upsert_agent(
+                    session, cn, listen_addr="127.0.0.1", listen_port=agent.port
+                )
+                session.commit()
+            dialer = dialer_module._get_dialer()
+
+            async def two_sweeps():
+                # Back-to-back passes: the second runs before the first
+                # pass's dial could even complete — the sharpest
+                # double-scheduling interleaving (the entry the first
+                # pass created must make the second pass skip).
+                await dialer._agent_probe_sweep()
+                await dialer._agent_probe_sweep()
+
+            asyncio.run_coroutine_threadsafe(two_sweeps(), dialer._loop).result(
+                timeout=10
+            )
+            # The re-kick scheduled exactly one connection task: the
+            # stranded offer is dispatched exactly once over exactly one
+            # connection (a double schedule would open a second
+            # connection; a probe would open a frameless one).
+            wait_task_state(cn, "running")
+            offers = [m for m in agent.received if m.get("type") == "mission"]
+            assert [o["payload"]["mission_id"] for o in offers] == [mission_id]
+            time.sleep(1.2)  # the background probe loop's first sweep passes
+            assert len(agent.connection_starts) == 1
+            assert dialer._has_live_connection(cn)
 
     def test_unknown_agent_is_never_probed(self, dialer_env, db, monkeypatch):
         """An agent in status "unknown" (CSR issued, agent NOT yet
