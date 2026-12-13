@@ -39,13 +39,17 @@ func (s MissionState) Terminal() bool {
 
 // captureFilterFrom converts the protocol filter to the capture package's
 // value type (single conversion point; used by offer validation and the
-// mission runner).
-func captureFilterFrom(f protocol.Filter) capture.Filter {
+// mission runner). selfPort is the agent's own listen port for the
+// self-traffic exclusion (issue #18) — an AGENT-LOCAL addition: the port
+// rides this conversion, NOT protocol.Filter, so the signed mission
+// payload is byte-for-byte unchanged.
+func captureFilterFrom(f protocol.Filter, selfPort int) capture.Filter {
 	return capture.Filter{
 		Proto:      f.Proto,
 		Ports:      f.Ports,
 		Hosts:      f.Hosts,
 		CaptureAll: f.CaptureAll,
+		SelfPort:   selfPort,
 	}
 }
 
@@ -211,7 +215,7 @@ func (a *Agent) offer(m protocol.Mission, nvCN string) {
 			return
 		}
 	}
-	f := captureFilterFrom(p.Filter)
+	f := captureFilterFrom(p.Filter, a.d.Cfg.ListenPort())
 	if err := f.Validate(); err != nil {
 		refuse("filter_not_allowed", err.Error())
 		return
@@ -237,7 +241,7 @@ func (a *Agent) newMission(m protocol.Mission) *Mission {
 	ms := &Mission{
 		id:      p.MissionID,
 		payload: p,
-		filter:  captureFilterFrom(p.Filter),
+		filter:  captureFilterFrom(p.Filter, a.d.Cfg.ListenPort()),
 		agent:   a,
 		ctx:     ctx,
 		cancelF: cancelF,
@@ -357,7 +361,11 @@ func (a *Agent) runMission(ms *Mission) {
 	}
 
 	// Open packet sources (Linux AF_PACKET). Compiled cBPF is attached as
-	// an optimization; the userspace matcher always runs too.
+	// an optimization; the userspace matcher always runs too. A
+	// capture_all mission without a self-port needs no program (plain
+	// accept-all); WITH a self-port (issue #18) it attaches the exclusion
+	// program so the kernel drops the agent's own transport before it can
+	// ever be captured.
 	sources := make([]PacketSource, 0, len(p.Interfaces))
 	closeAll := func() {
 		for _, s := range sources {
@@ -366,7 +374,7 @@ func (a *Agent) runMission(ms *Mission) {
 	}
 	for _, name := range p.Interfaces {
 		var prog []capture.Insn
-		if !ms.filter.CaptureAll {
+		if !ms.filter.CaptureAll || ms.filter.SelfPort > 0 {
 			prog, err = capture.Compile(ms.filter, a.d.Cfg.Snaplen)
 			if err != nil {
 				closeAll()

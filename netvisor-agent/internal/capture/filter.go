@@ -37,6 +37,23 @@ type Filter struct {
 	Ports      []int
 	Hosts      []string
 	CaptureAll bool
+
+	// SelfPort is the agent's own TLS listen port (issue #18): traffic to
+	// or from it is the agent's OWN transport (the mTLS connection to
+	// NetVisor, including the gzip chunk bulk flowing agent->NV) and is
+	// NEVER captured — not even under CaptureAll. An unfiltered capture on
+	// the interface carrying that stream otherwise eats its own chunks and
+	// builds a capture-volume feedback loop.
+	//
+	// Excluded by PORT, not IP: NetVisor's source address is not stable
+	// from the agent's perspective (k8s pod restarts renumber it); the
+	// listen port is the stable identifier of the agent's own transport.
+	//
+	// AGENT-LOCAL, NEVER SIGNED: this field is deliberately NOT part of
+	// protocol.Filter (the ed25519-signed mission payload) — the agent
+	// wiring sets it from the agent's own config at the single conversion
+	// point (agent.captureFilterFrom). 0 disables the exclusion.
+	SelfPort int
 }
 
 // Validate normalizes and validates the filter.
@@ -90,7 +107,14 @@ func (f *Filter) hostAddrs() ([]netip.Addr, error) {
 // Matches applies the filter to one Ethernet frame. Best-effort IPv6: only
 // packets without extension headers are matched (documented limitation,
 // same on the BPF path).
+//
+// The self-traffic exclusion (SelfPort) is evaluated FIRST — before the
+// CaptureAll short-circuit — so capture-everything missions still exclude
+// the agent's own transport (issue #18).
 func (f *Filter) Matches(frame []byte) bool {
+	if f.isSelfTransport(frame) {
+		return false
+	}
 	if f.CaptureAll {
 		return true
 	}
@@ -109,6 +133,72 @@ func (f *Filter) Matches(frame []byte) bool {
 	default:
 		return false
 	}
+}
+
+// isSelfTransport reports whether the frame is TCP/UDP traffic to or from
+// the agent's own listen port (the exclusion rule of issue #18). It mirrors
+// the BPF leg's semantics:
+//
+//   - only TCP (6) / UDP (17) carry ports; other IP protocols (ICMP, ...)
+//     are never the agent's transport;
+//   - non-first IPv4 fragments and IPv6 packets with extension headers
+//     have no port-mappable fields -> reported NOT self (the packet then
+//     goes through the normal filter logic; under CaptureAll it is kept).
+//
+// The ambiguity rule matches libpcap's `port` primitive: a non-first
+// fragment never matches a port term, so `not port P` keeps it.
+func (f *Filter) isSelfTransport(frame []byte) bool {
+	if f.SelfPort <= 0 || len(frame) < 14 {
+		return false
+	}
+	ethertype := uint16(frame[12])<<8 | uint16(frame[13])
+	switch ethertype {
+	case 0x0800:
+		return f.selfPortIPv4(frame[14:])
+	case 0x86dd:
+		return f.selfPortIPv6(frame[14:])
+	default:
+		return false
+	}
+}
+
+func (f *Filter) selfPortIPv4(ip []byte) bool {
+	if len(ip) < 20 || ip[0]>>4 != 4 {
+		return false
+	}
+	ihl := int(ip[0]&0x0f) * 4
+	if ihl < 20 {
+		return false
+	}
+	if ip[9] != 6 && ip[9] != 17 {
+		return false // only TCP/UDP carry ports
+	}
+	frag := uint16(ip[6])<<8 | uint16(ip[7])
+	if frag&0x1fff != 0 {
+		return false // non-first fragment: no ports present
+	}
+	if len(ip) < ihl+4 {
+		return false // truncated: ports not readable
+	}
+	sport := int(uint16(ip[ihl])<<8 | uint16(ip[ihl+1]))
+	dport := int(uint16(ip[ihl+2])<<8 | uint16(ip[ihl+3]))
+	return sport == f.SelfPort || dport == f.SelfPort
+}
+
+func (f *Filter) selfPortIPv6(ip []byte) bool {
+	if len(ip) < 40 || ip[0]>>4 != 6 {
+		return false
+	}
+	nh := ip[6]
+	if nh != 6 && nh != 17 {
+		return false // extension headers: not port-matchable (documented)
+	}
+	if len(ip) < 44 {
+		return false // truncated: ports not readable
+	}
+	sport := int(uint16(ip[40])<<8 | uint16(ip[41]))
+	dport := int(uint16(ip[42])<<8 | uint16(ip[43]))
+	return sport == f.SelfPort || dport == f.SelfPort
 }
 
 func (f *Filter) protoOK(ipProto byte) bool {

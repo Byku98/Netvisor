@@ -6,7 +6,20 @@ package capture
 // ACCEPTS frames that POSSIBLY match the filter — a conservative
 // over-approximation of the userspace matcher: it may pass packets the
 // matcher then drops, but it never drops a packet the matcher would
-// accept. Attaching is an optimization; correctness comes from Matches().
+// accept — with one documented exception: malformed IP frames (bad
+// version nibble, IHL < 5) can be REJECTED by the exclusion program under
+// capture_all where the userspace matcher would have accepted them
+// (harmless garbage; same class as libpcap's own generated code).
+// Attaching is an optimization; correctness comes from Matches().
+//
+// Self-traffic exclusion (issue #18): when the filter carries SelfPort
+// (the agent's own TLS listen port), the emitted program ALSO rejects
+// TCP/UDP segments addressed to or from that port — for EVERY filter
+// shape, including capture_all. The agent's own transport (the mTLS
+// connection to NetVisor, including the gzip chunk bulk flowing agent->NV)
+// must be dropped in the kernel, before it can ever be captured: an
+// unfiltered capture on the interface carrying that stream otherwise eats
+// its own traffic and builds a capture-volume feedback loop.
 //
 // IPv6 note: the program assumes no extension headers (next header ==
 // tcp/udp read at the fixed offset), matching the userspace matcher's
@@ -139,6 +152,14 @@ func (b *builder) jeqCont(k uint32, hit int) {
 	b.mark(cont)
 }
 
+// jeqRej: jeq k -> reject, else continue with the next emitted instruction
+// (the exclusion-side mirror of jeqCont).
+func (b *builder) jeqRej(k uint32, reject int) {
+	cont := b.label()
+	b.emitJump(opJeq, k, reject, cont)
+	b.mark(cont)
+}
+
 // jsetRej: if (A & k) != 0 -> reject, else continue.
 func (b *builder) jsetRej(k uint32, reject int) {
 	cont := b.label()
@@ -258,6 +279,91 @@ func (b *builder) jeqMid(w uint32, onFail int) {
 	b.mark(cont)
 }
 
+// selfCheckV4: the IPv4 leg of the self-traffic exclusion (issue #18) —
+// reject when the packet's src or dst port equals the agent's own listen
+// port, accept otherwise. Semantics chosen to match libpcap's
+// `not (src port P or dst port P)` (== `not port P`) AND the userspace
+// matcher:
+//   - protocol-gated to tcp/udp: other IP protocols carry no ports and are
+//     not the agent's transport -> accept (the gate is emitted even when
+//     the outer filter already pinned the protocol — a few redundant
+//     instructions buy one uniform, independently verifiable code path);
+//   - non-first fragments have no port fields -> accept (ambiguous, same
+//     rule the userspace matcher applies);
+//   - X = IHL indirection handles variable IPv4 header lengths.
+func (b *builder) selfCheckV4(port int, accept, reject int) {
+	ports := b.label()
+	afterTCP := b.label()
+	b.emit(opLdBAbs, offV4Proto)
+	b.emitJump(opJeq, 6, ports, afterTCP)
+	b.mark(afterTCP)
+	b.emitJump(opJeq, 17, ports, accept)
+	b.mark(ports)
+	fragDone := b.label()
+	b.emit(opLdHAbs, offV4Frag)
+	b.emitJump(opJset, 0x1fff, accept, fragDone)
+	b.mark(fragDone)
+	b.emit(opLdxMsh, 14)
+	b.emit(opLdWInd, 14)
+	b.emit(opAndK, 0xffff0000)
+	b.jeqRej(uint32(port)<<16, reject)
+	b.emit(opLdWInd, 14)
+	b.emit(opAndK, 0xffff)
+	b.jeqRej(uint32(port), reject)
+	b.ja(accept)
+}
+
+// selfCheckV6: the IPv6 leg of the self-traffic exclusion (issue #18) —
+// same rule as selfCheckV4 with the fixed IPv6 header offsets. Next header
+// is read at the FIXED offset: packets with extension headers cannot be
+// port-matched and are accepted (documented limitation, shared with the
+// userspace matcher).
+func (b *builder) selfCheckV6(port int, accept, reject int) {
+	ports := b.label()
+	afterTCP := b.label()
+	b.emit(opLdBAbs, offV6Proto)
+	b.emitJump(opJeq, 6, ports, afterTCP)
+	b.mark(afterTCP)
+	b.emitJump(opJeq, 17, ports, accept)
+	b.mark(ports)
+	b.emit(opLdWAbs, offV6L4)
+	b.emit(opAndK, 0xffff0000)
+	b.jeqRej(uint32(port)<<16, reject)
+	b.emit(opLdWAbs, offV6L4)
+	b.emit(opAndK, 0xffff)
+	b.jeqRej(uint32(port), reject)
+	b.ja(accept)
+}
+
+// compileSelfExclusion emits the capture_all program WITH the self-traffic
+// exclusion (issue #18): accept everything EXCEPT TCP/UDP segments to or
+// from the agent's own listen port — the kernel-filter equivalent of the
+// libpcap text `not (src port P or dst port P)`. Non-IP frames (ARP, ...)
+// are accepted: capture_all still captures them; the exclusion targets the
+// agent's own transport only.
+func compileSelfExclusion(port int, snaplen int) ([]Insn, error) {
+	b := newBuilder()
+	accept := b.label()
+	reject := b.label()
+	v4 := b.label()
+	v6 := b.label()
+	afterV4 := b.label()
+
+	b.emit(opLdHAbs, offEtherType)
+	b.emitJump(opJeq, etIPv4, v4, afterV4)
+	b.mark(afterV4)
+	b.emitJump(opJeq, etIPv6, v6, accept)
+	b.mark(v4)
+	b.selfCheckV4(port, accept, reject)
+	b.mark(v6)
+	b.selfCheckV6(port, accept, reject)
+	b.mark(accept)
+	b.emit(opRetK, uint32(maxInt(snaplen, 1)))
+	b.mark(reject)
+	b.emit(opRetK, 0)
+	return b.resolve()
+}
+
 // Compile emits a classic BPF program over-approximating the filter.
 // Returns nil for a filter that matches nothing (no attach needed).
 func Compile(f Filter, snaplen int) ([]Insn, error) {
@@ -266,7 +372,13 @@ func Compile(f Filter, snaplen int) ([]Insn, error) {
 		return nil, err
 	}
 	if f.CaptureAll {
-		return []Insn{{Code: opRetK, K: uint32(maxInt(snaplen, 1))}}, nil
+		if f.SelfPort <= 0 {
+			return []Insn{{Code: opRetK, K: uint32(maxInt(snaplen, 1))}}, nil
+		}
+		// capture_all WITH the self-traffic exclusion (issue #18): the
+		// program is the exclusion itself — the kernel must drop the
+		// agent's own transport before it can ever be captured.
+		return compileSelfExclusion(f.SelfPort, snaplen)
 	}
 	if len(f.Ports) == 0 && len(f.Hosts) == 0 {
 		return nil, nil
@@ -286,6 +398,16 @@ func Compile(f Filter, snaplen int) ([]Insn, error) {
 	b := newBuilder()
 	reject := b.label()
 	accept := b.label()
+	// Self-traffic exclusion (issue #18): when the agent's own listen port
+	// is configured, both family bodies route through a port check BEFORE
+	// the accept return — the exclusion is part of the kernel filter, not
+	// an afterthought. Without a self-port both targets default to accept
+	// (byte-identical program to the pre-#18 compiler).
+	v4Self, v6Self := accept, accept
+	if f.SelfPort > 0 {
+		v4Self = b.label()
+		v6Self = b.label()
+	}
 
 	b.emit(opLdHAbs, offEtherType)
 
@@ -303,7 +425,7 @@ func Compile(f Filter, snaplen int) ([]Insn, error) {
 		if len(f.Hosts) > 0 {
 			b.checkHostsV4(addrs, reject)
 		}
-		b.ja(accept)
+		b.ja(v4Self)
 		b.mark(next)
 	} else {
 		next := b.label()
@@ -326,9 +448,20 @@ func Compile(f Filter, snaplen int) ([]Insn, error) {
 		if len(f.Hosts) > 0 && len(addrs) > 0 && !addrs[0].Is4() {
 			b.checkHostsV6(addrs, reject)
 		}
-		b.ja(accept)
+		b.ja(v6Self)
 	} else {
 		b.ja(reject)
+	}
+
+	if f.SelfPort > 0 {
+		if emitV4 {
+			b.mark(v4Self)
+			b.selfCheckV4(f.SelfPort, accept, reject)
+		}
+		if emitV6 {
+			b.mark(v6Self)
+			b.selfCheckV6(f.SelfPort, accept, reject)
+		}
 	}
 
 	b.mark(accept)

@@ -117,6 +117,9 @@ func synFrame(v6 bool, l4Proto byte, srcPort, dstPort int) []byte {
 		f[12], f[13] = 0x08, 0x00
 	}
 	if v6 {
+		// Version nibble: a valid IPv6 header (the userspace matcher
+		// checks it; the BPF leg does not).
+		f[14] = 0x60
 		f[14+6] = l4Proto
 		f[54] = byte(srcPort >> 8)
 		f[55] = byte(srcPort)
@@ -171,6 +174,148 @@ func TestBPFExecCaptureAllAcceptsEverything(t *testing.T) {
 	}
 	if !execBPF(prog, synFrame(false, 6, 53336, 22)) {
 		t.Error("capture_all program rejected a frame")
+	}
+}
+
+func TestBPFExecSelfExclusionCaptureAll(t *testing.T) {
+	prog, err := Compile(Filter{Proto: "any", CaptureAll: true, SelfPort: 7600}, 65535)
+	if err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+	cases := []struct {
+		name  string
+		frame []byte
+		want  bool
+	}{
+		{"ipv4 tcp src 7600 (agent->NV chunk bulk)", synFrame(false, 6, 7600, 53336), false},
+		{"ipv4 tcp dst 7600 (NV->agent)", synFrame(false, 6, 53336, 7600), false},
+		{"ipv4 udp src 7600", synFrame(false, 17, 7600, 53336), false},
+		{"ipv4 tcp unrelated ports", synFrame(false, 6, 53336, 22), true},
+		{"ipv4 udp unrelated ports", synFrame(false, 17, 53336, 53), true},
+		{"ipv6 tcp src 7600", synFrame(true, 6, 7600, 53336), false},
+		{"ipv6 tcp dst 7600", synFrame(true, 6, 53336, 7600), false},
+		{"ipv6 tcp unrelated", synFrame(true, 6, 53336, 22), true},
+		{"arp frame (non-ip, capture_all keeps it)", []byte{
+			0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55,
+			0x08, 0x06, 0x00, 0x01, 0x08, 0x00, 0x06, 0x04, 0x00, 0x01,
+		}, true},
+	}
+	for _, tc := range cases {
+		if got := execBPF(prog, tc.frame); got != tc.want {
+			t.Errorf("%s: kernel-verdict mismatch: got accepted=%v want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestBPFExecSelfExclusionExplicitFilter(t *testing.T) {
+	prog, err := Compile(Filter{Proto: "tcp", Ports: []int{443}, SelfPort: 7600}, 65535)
+	if err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+	if !execBPF(prog, synFrame(false, 6, 53336, 443)) {
+		t.Error("approved-port frame must still be accepted")
+	}
+	if execBPF(prog, synFrame(false, 6, 7600, 53336)) {
+		t.Error("self-transport frame (src port == listen port) must be rejected " +
+			"even though 7600 is not an approved port")
+	}
+	if execBPF(prog, synFrame(false, 6, 53336, 7600)) {
+		t.Error("self-transport frame (dst port == listen port) must be rejected")
+	}
+	if execBPF(prog, synFrame(false, 6, 53336, 22)) {
+		t.Error("non-approved port must still be rejected")
+	}
+}
+
+// TestSelfExclusionBPFUserspaceParity pins the layer contract on the
+// exclusion: for every tested frame the compiled kernel program and the
+// userspace matcher must agree (the BPF is allowed to over-accept, never
+// to under-accept — and for these tcp/udp frames it must be exact).
+func TestSelfExclusionBPFUserspaceParity(t *testing.T) {
+	filters := []Filter{
+		{Proto: "any", CaptureAll: true, SelfPort: 7600},
+		{Proto: "tcp", Ports: []int{443}, SelfPort: 7600},
+		{Proto: "any", Ports: []int{22}, SelfPort: 7600},
+	}
+	frames := [][]byte{
+		synFrame(false, 6, 7600, 53336),  // agent->NV
+		synFrame(false, 6, 53336, 7600),  // NV->agent
+		synFrame(false, 6, 53336, 443),   // approved port
+		synFrame(false, 17, 7600, 53),    // udp self
+		synFrame(false, 17, 53336, 22),   // udp approved
+		synFrame(true, 6, 7600, 53336),   // ipv6 self
+		synFrame(true, 6, 53336, 22),     // ipv6 unrelated
+		synFrame(false, 6, 53336, 53337), // plain non-self
+	}
+	for _, f := range filters {
+		prog, err := Compile(f, 65535)
+		if err != nil {
+			t.Fatalf("compile %+v: %v", f, err)
+		}
+		for i, frame := range frames {
+			want := f.Matches(frame)
+			if got := execBPF(prog, frame); got != want {
+				t.Errorf("filter %+v frame %d: BPF=%v userspace=%v (must agree)", f, i, got, want)
+			}
+		}
+	}
+}
+
+// TestCompileSelfExclusionShape asserts the emitted program shapes: the
+// capture_all program changes ONLY when a self-port is configured, and the
+// explicit filter's program grows by the exclusion for every shape.
+func TestCompileSelfExclusionShape(t *testing.T) {
+	// Without the self-port, capture_all stays the single accept-all ret.
+	plain, err := Compile(Filter{CaptureAll: true}, 65535)
+	if err != nil || len(plain) != 1 || plain[0].Code != opRetK {
+		t.Fatalf("capture_all without exclusion must stay accept-all: %+v err=%v", plain, err)
+	}
+	// With the self-port it becomes the exclusion program.
+	prog, err := Compile(Filter{CaptureAll: true, SelfPort: 7600}, 65535)
+	if err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+	if len(prog) < 10 {
+		t.Fatalf("capture_all + exclusion must be a real program, got %d insns", len(prog))
+	}
+	if prog[0].Code != opLdHAbs || prog[0].K != offEtherType {
+		t.Fatalf("exclusion program must start with the ethertype load: %+v", prog[0])
+	}
+	if prog[len(prog)-2].Code != opRetK || prog[len(prog)-2].K == 0 {
+		t.Fatalf("accept return missing: %+v", prog[len(prog)-2])
+	}
+	if prog[len(prog)-1].Code != opRetK || prog[len(prog)-1].K != 0 {
+		t.Fatalf("reject return missing: %+v", prog[len(prog)-1])
+	}
+	// The explicit filter's program grows by the exclusion legs.
+	with, err := Compile(Filter{Proto: "tcp", Ports: []int{443}, SelfPort: 7600}, 65535)
+	if err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+	without, err := Compile(Filter{Proto: "tcp", Ports: []int{443}}, 65535)
+	if err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+	if len(with) <= len(without) {
+		t.Fatalf("exclusion must extend the explicit program: %d vs %d", len(with), len(without))
+	}
+	// Every filter shape must carry the exclusion when the port is set.
+	shapes := []Filter{
+		{Proto: "tcp", Ports: []int{443}, SelfPort: 7600},
+		{Proto: "udp", Ports: []int{5353}, SelfPort: 7600},
+		{Proto: "any", Ports: []int{443, 9090}, SelfPort: 7600},
+		{Proto: "any", Hosts: []string{"10.0.0.5"}, SelfPort: 7600},
+		{Proto: "tcp", Ports: []int{443}, Hosts: []string{"fd00::1"}, SelfPort: 7600},
+		{Proto: "tcp", Ports: []int{443}, Hosts: []string{"10.0.0.5"}, SelfPort: 7600},
+	}
+	for i, f := range shapes {
+		p, err := Compile(f, 65535)
+		if err != nil {
+			t.Fatalf("shape %d (%+v): %v", i, f, err)
+		}
+		if len(p) < 10 {
+			t.Fatalf("shape %d: program suspiciously short (%d insns) - exclusion missing?", i, len(p))
+		}
 	}
 }
 

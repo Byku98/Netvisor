@@ -9,6 +9,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"reflect"
 	"strconv"
@@ -148,10 +149,49 @@ func applyEnv(cfg *Config) {
 	}
 }
 
+// ListenPort extracts the TCP port the agent's TLS listener binds (the
+// port half of listen_addr). It identifies the agent's OWN transport for
+// the capture self-exclusion (issue #18): NetVisor's source address is not
+// stable from the agent's perspective (k8s pod restarts renumber it), the
+// listen port is. Returns 0 when listen_addr carries no parsable numeric
+// port in [1,65535]. Validate() rejects every listen_addr whose port half
+// EXISTS but is not such a number (port 0, empty or named port - each
+// binds an ephemeral or externally-resolved port: NV has nothing to dial
+// and the exclusion would silently vanish on a running agent), so after
+// validation the 0 return is only reachable for genuinely unparsable
+// listen_addr values - which also fail at listener startup - or for
+// hand-built Config structs. 0 disables the exclusion instead of guessing.
+func (c Config) ListenPort() int {
+	_, port, err := net.SplitHostPort(c.ListenAddr)
+	if err != nil {
+		return 0
+	}
+	p, err := strconv.Atoi(port)
+	if err != nil || p < 1 || p > 65535 {
+		return 0
+	}
+	return p
+}
+
 // Validate rejects values that would make the agent unsafe or unusable.
 func (c Config) Validate() error {
 	if c.ListenAddr == "" {
 		return fmt.Errorf("listen_addr must not be empty")
+	}
+	// The listen port must be a NUMBER in [1,65535]. Port 0 - and an empty
+	// or named port half, which TCP resolution treats the same way - binds
+	// an EPHEMERAL or externally-resolved port: the listener would come up
+	// fine, but NV has nothing to dial (the registered listen endpoint is
+	// useless) and the #18 self-traffic exclusion (config.ListenPort)
+	// would silently vanish on a running agent. Verified against
+	// net.Listen: ":0", ":" and "127.0.0.1:" all bind an ephemeral port;
+	// ":http" binds 80. Genuinely unparsable addresses (no usable
+	// host:port split) are NOT caught here - they never bind and fail at
+	// listener startup.
+	if _, port, err := net.SplitHostPort(c.ListenAddr); err == nil {
+		if p, perr := strconv.Atoi(port); perr != nil || p < 1 || p > 65535 {
+			return fmt.Errorf("listen_addr port must be numeric in [1,65535] (the agent must know its own listen port for the capture self-exclusion), got %q", port)
+		}
 	}
 	for _, p := range [][2]string{
 		{c.CAFile, "ca_cert"}, {c.CertFile, "agent_cert"}, {c.KeyFile, "agent_key"},

@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -71,6 +72,7 @@ func TestInvalidValuesRejected(t *testing.T) {
 		"heartbeat":      func(c *Config) { c.HeartbeatIntervalSeconds = 0 },
 		"missed":         func(c *Config) { c.MissedPings = 0 },
 		"listen":         func(c *Config) { c.ListenAddr = "" },
+		"listen_port_0":  func(c *Config) { c.ListenAddr = ":0" },
 		"ca":             func(c *Config) { c.CAFile = "" },
 	}
 	for name, mutate := range cases {
@@ -90,5 +92,73 @@ func TestBrokenJSONRejected(t *testing.T) {
 	}
 	if _, err := Load(path); err == nil {
 		t.Fatal("expected parse error")
+	}
+}
+
+func TestListenPort(t *testing.T) {
+	// The self-traffic exclusion (issue #18) keys off this port.
+	cases := []struct {
+		addr string
+		want int
+	}{
+		{":7600", 7600},        // the default (port-only)
+		{"0.0.0.0:7600", 7600}, // host:port
+		{"[::]:7600", 7600},    // ipv6 bind
+		{":0", 0},              // wildcard port: not a stable identity
+		{"no-port-here", 0},    // unparsable: no exclusion, not a guess
+		{"", 0},                // invalid config (Validate rejects it anyway)
+	}
+	for _, tc := range cases {
+		cfg := Default()
+		cfg.ListenAddr = tc.addr
+		if got := cfg.ListenPort(); got != tc.want {
+			t.Errorf("ListenPort(%q) = %d, want %d", tc.addr, got, tc.want)
+		}
+	}
+}
+
+func TestValidateListenAddrPort(t *testing.T) {
+	// Issue #18 follow-up: the listen port must be a NUMBER in [1,65535].
+	// Every rejected form below BINDS successfully at net.Listen (verified
+	// empirically) but leaves the agent unable to identify its own listen
+	// port - the #18 self-traffic exclusion would silently vanish on a
+	// running agent, and an ephemeral port gives NV nothing to dial.
+	rejected := []string{
+		":0",           // explicit ephemeral port (the reviewed case)
+		"192.0.2.10:0", // same, with a host part
+		"[::]:0",       // same, IPv6 bind
+		"127.0.0.1:",   // empty port string resolves to port 0
+		":",            // same
+		":http",        // service-name port: binds 80, agent cannot know it
+		":-1",          // negative port
+		":70000",       // out of range
+	}
+	for _, addr := range rejected {
+		cfg := Default()
+		cfg.ListenAddr = addr
+		err := cfg.Validate()
+		if err == nil {
+			t.Errorf("Validate(%q) must reject the listen_addr", addr)
+		} else if !strings.Contains(err.Error(), "listen_addr port must be numeric") {
+			t.Errorf("Validate(%q) error must state the port rule, got: %v", addr, err)
+		}
+	}
+	accepted := []string{
+		":7600",            // the default
+		":65535",           // a valid high port
+		"192.0.2.10:65535", // host:port, high port
+		"[::]:7600",        // IPv6 bind
+		// Genuinely unparsable addresses are NOT this check's business:
+		// they never bind (net.Listen rejects them) and fail at listener
+		// startup - the documented boundary of the disabled-exclusion path.
+		":0:extra",
+		"no-port-here",
+	}
+	for _, addr := range accepted {
+		cfg := Default()
+		cfg.ListenAddr = addr
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("Validate(%q) must pass: %v", addr, err)
+		}
 	}
 }
