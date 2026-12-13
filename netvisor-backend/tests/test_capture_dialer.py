@@ -178,7 +178,9 @@ class FakeAgent:
         # Override hello.agent_id (identity spoofing checks).
         self.hello_agent_id = hello_agent_id
         # send_hello=False: stay silent after TLS (NV must hit the hello
-        # timeout). first_frame: send this INSTEAD of hello ("pong").
+        # timeout). first_frame: send this INSTEAD of hello ("pong"), or
+        # the agent's single-connection dial refusal ("error_busy": error
+        # frame code=busy, then close — agent.go Run).
         self.send_hello = send_hello
         self.first_frame = first_frame
         # Send one broken frame right after the FIRST ping of every
@@ -341,6 +343,22 @@ class FakeAgent:
                         frame_codec.PONG,
                         {"type": "pong", "seq": 1, "ts": "2026-12-04T10:00:00Z"},
                     )
+                elif self.first_frame == "error_busy":
+                    # The agent's single-connection refusal (agent.go Run:
+                    # a second concurrent connection receives an error
+                    # frame code=busy "agent already has an NV connection"
+                    # and is closed) — the exact frame shape NV must
+                    # classify as a BUSY-type dial refusal (issue #22).
+                    await self._send(
+                        writer,
+                        frame_codec.ERROR,
+                        {
+                            "type": "error",
+                            "code": "busy",
+                            "detail": "agent already has an NV connection",
+                        },
+                    )
+                    return  # the real agent closes right after refusing
             elif not self.send_hello:
                 pass  # stay silent: NV must hit the hello timeout
             else:
@@ -1950,6 +1968,105 @@ class TestHelloHardening:
             assert errors()[0]["detail"] == "expected hello"
             assert _agent_row(cn).capabilities is None
             assert _latest_task(cn).state == "pending"
+
+
+# ── Busy-type dial refusal (issue #22) ─────────────────────────────────
+
+
+class TestBusyDialRefusal:
+    def test_busy_refusal_keeps_agent_online_and_retries(
+        self, dialer_env, db, user, client
+    ):
+        """The agent answers a mission dial with its busy error frame
+        (code=busy — its single NV connection slot is taken, PROTOCOL.md
+        section 2). The refusal PROVES the agent alive: the registry
+        status must NOT flip offline (issue #22), and the reconnect
+        backoff keeps retrying so the offer still goes out once the
+        conflicting connection closes."""
+        _, token = user
+        cn = _unique_cn()
+        with FakeAgent(cn, first_frame="error_busy") as agent:
+            _make_dial_agent(db, cn, agent.port)
+            # The agent was online before the refused dial (e.g. a recent
+            # session/probe): the busy refusal must not undo that.
+            agent_registry.mark_online(db, cn)
+            db.commit()
+            resp = client.post(
+                "/api/capture/missions", json=_mission_body(cn), cookies=_auth_cookie(token)
+            )
+            assert resp.status_code == 201
+
+            # The backoff retry re-dials (2 s start, doubling — the offer
+            # goes out when the slot frees; the probe-hold collision is
+            # issue #23's scope, not this branch's).
+            wait_until(
+                lambda: len(agent.connection_starts) >= 2,
+                timeout=20,
+                message="NV did not retry after the busy refusal",
+            )
+            time.sleep(1.5)
+            assert _agent_row(cn).status == "online"
+            # The offer was never deliverable: the task stays pending and
+            # no mission frame ever reached the agent.
+            assert _latest_task(cn).state == "pending"
+            assert agent.received == []
+
+    def test_genuine_handshake_failure_still_marks_offline(
+        self, dialer_env, db, user, client, monkeypatch
+    ):
+        """Pins the pre-existing behavior the busy path must NOT swallow:
+        a genuine handshake failure (no hello within the timeout) still
+        flips the agent offline until the next hello."""
+        monkeypatch.setattr(dialer_module, "HELLO_TIMEOUT_SEC", 1.0)
+        _, token = user
+        cn = _unique_cn()
+        with FakeAgent(cn, send_hello=False) as agent:
+            _make_dial_agent(db, cn, agent.port)
+            agent_registry.mark_online(db, cn)
+            db.commit()
+            resp = client.post(
+                "/api/capture/missions", json=_mission_body(cn), cookies=_auth_cookie(token)
+            )
+            assert resp.status_code == 201
+            wait_until(
+                lambda: len(agent.connection_starts) >= 2,
+                timeout=20,
+                message="NV did not retry after the hello timeout",
+            )
+            wait_until(
+                lambda: _agent_row(cn).status == "offline",
+                timeout=10,
+                message="agent not marked offline after the hello timeout",
+            )
+
+    def test_busy_refusal_logged_with_cn(self, dialer_env, db, user, client, caplog):
+        """The busy refusal is logged with the agent CN (visibility
+        without flipping the status or raising alarm noise)."""
+        _, token = user
+        cn = _unique_cn()
+        with FakeAgent(cn, first_frame="error_busy") as agent:
+            _make_dial_agent(db, cn, agent.port)
+            agent_registry.mark_online(db, cn)
+            db.commit()
+            with caplog.at_level("WARNING", logger="netvisor.dialer"):
+                resp = client.post(
+                    "/api/capture/missions",
+                    json=_mission_body(cn),
+                    cookies=_auth_cookie(token),
+                )
+                assert resp.status_code == 201
+                wait_until(
+                    lambda: any(
+                        "refused the dial" in r.getMessage()
+                        and cn in r.getMessage()
+                        and "busy" in r.getMessage()
+                        for r in caplog.records
+                    ),
+                    timeout=15,
+                    message="busy dial refusal not logged",
+                )
+                # The log accompanies the status-keeping behavior.
+                assert _agent_row(cn).status == "online"
 
 
 # ── Ping cadence + chunk frames (PROTOCOL.md sections 2/4) ─────────────

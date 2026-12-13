@@ -45,7 +45,11 @@ completed, transport closed without a protocol error). An agent error
 frame, malformed JSON, an unknown frame type or a ping left unanswered
 counts as a FAILED session and keeps the backoff growing — otherwise an
 agent that answers every dial with an error frame would be hammered at
-the base rate forever.
+the base rate forever. A BUSY-type dial refusal (the agent's error frame
+code=busy — its single NV connection slot is taken) is such a failed
+attempt for backoff purposes, but it PROVES the agent alive: the status
+is left alone (no offline flip, issue #22) until a hello or a probe says
+otherwise.
 
 Liveness probe: run() reconnects ONLY while the agent holds active
 tasks, so an IDLE agent (no pending/running missions) has no connection
@@ -285,6 +289,29 @@ def _hello_violation(message: object, expected_cn: str) -> str | None:
         return "protocol"
     if message.get("agent_id") != expected_cn:
         return "agent_id"
+    return None
+
+
+def _busy_refusal(payload: bytes) -> dict | None:
+    """The agent's BUSY-type connection refusal, parsed from the payload
+    of an ERROR frame received as the FIRST frame of a dial (None when
+    the payload is anything else).
+
+    Classification (issue #22): the agent accepts exactly ONE active NV
+    connection (PROTOCOL.md section 2) and refuses a second concurrent
+    one with an error frame code=busy — "agent already has an NV
+    connection" (agent.go writeErrorFrame) — then closes. Such a refusal
+    PROVES the agent is alive (it answered), so the caller must not treat
+    it like a connect failure. Defensive parse: a malformed payload or a
+    different error code is NOT a busy refusal and keeps the generic
+    non-hello handling (offline flip + bad_request reply).
+    """
+    try:
+        message = json.loads(payload.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if isinstance(message, dict) and message.get("code") == "busy":
+        return message
     return None
 
 
@@ -1112,11 +1139,22 @@ class AgentConnection:
         # two concurrent _pending_offers runs could both see a task still
         # "pending" and both flip+send it — one claim per task, ever.
         self._offer_dispatch_lock = asyncio.Lock()
+        # Set while the LATEST dial attempt was refused by the agent with
+        # its busy error frame (code=busy, classified in _handle_hello):
+        # the refusal proves the agent alive, so run() skips the offline
+        # bookkeeping for that attempt (issue #22). Reset at the top of
+        # every reconnect attempt so only the latest attempt's outcome
+        # decides (a busy refusal must never suppress a LATER genuine
+        # failure's offline mark, nor outlive a successful session).
+        self._busy_refused = False
 
     async def run(self) -> None:
         backoff = RECONNECT_BACKOFF_START_SEC
         try:
             while True:
+                # Only the LATEST dial attempt's outcome may suppress the
+                # offline bookkeeping (below and in the finally).
+                self._busy_refused = False
                 try:
                     completed_session = await self._run_once()
                 except _ConnectionEnded:
@@ -1134,9 +1172,15 @@ class AgentConnection:
                     log.exception("connection to agent %s failed", self.cn)
                     completed_session = False
                 # The connection dropped (gracefully or not): offline
-                # bookkeeping before the reconnect decision.
-                with contextlib.suppress(Exception):
-                    await asyncio.to_thread(_mark_offline, self.cn)
+                # bookkeeping before the reconnect decision — SKIPPED
+                # after a BUSY-type dial refusal (issue #22): the agent
+                # answered with error code=busy, so it is alive and its
+                # status is not this failed dial's to flip; the backoff
+                # retry below re-offers once the conflicting connection
+                # closes (the probe-hold collision itself is issue #23).
+                if not self._busy_refused:
+                    with contextlib.suppress(Exception):
+                        await asyncio.to_thread(_mark_offline, self.cn)
                 if completed_session:
                     backoff = RECONNECT_BACKOFF_START_SEC
                 if not await asyncio.to_thread(_agent_has_active_tasks, self.cn):
@@ -1144,8 +1188,12 @@ class AgentConnection:
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2, RECONNECT_BACKOFF_MAX_SEC)
         finally:
-            with contextlib.suppress(Exception):
-                await asyncio.to_thread(_mark_offline, self.cn)
+            # Same skip as above: a task that ends right after a busy
+            # refusal must not flip the status that refusal just proved
+            # alive — from here the liveness probe owns the status.
+            if not self._busy_refused:
+                with contextlib.suppress(Exception):
+                    await asyncio.to_thread(_mark_offline, self.cn)
 
     async def _run_once(self) -> bool:
         """One dial + session. Returns True when the session ended CLEANLY
@@ -1227,7 +1275,11 @@ class AgentConnection:
     ) -> bool:
         """The agent's first frame MUST be hello with protocol == 1
         (PROTOCOL.md section 2); anything else gets an error frame (when
-        possible) and a close."""
+        possible) and a close. An ERROR frame as the first frame is the
+        agent REFUSING the dial (it sends one before any hello when the
+        connection is not accepted): a BUSY-type refusal (code=busy) is
+        logged and answered with a close only — the agent stays trusted
+        online (issue #22)."""
         try:
             frame_type, payload = await asyncio.wait_for(
                 frame_codec.read_frame(reader), timeout=HELLO_TIMEOUT_SEC
@@ -1240,6 +1292,25 @@ class AgentConnection:
             await self._send_error(writer, "bad_request", "invalid frame")
             return False
         if frame_type != frame_codec.HELLO:
+            if frame_type == frame_codec.ERROR:
+                # An error frame as the FIRST frame is a dial refusal (the
+                # agent sends it before any hello). The BUSY-type refusal
+                # (code=busy — the agent's single NV connection slot is
+                # taken, PROTOCOL.md section 2) proves the agent alive:
+                # log it and leave the status alone (issue #22) — run()
+                # skips the offline mark and the backoff retry re-offers
+                # once the slot frees up. No error frame back: the agent
+                # is already closing this connection.
+                refusal = _busy_refusal(payload)
+                if refusal is not None:
+                    self._busy_refused = True
+                    log.warning(
+                        "agent %s refused the dial: busy (detail=%s); agent "
+                        "stays online, retrying after backoff",
+                        self.cn,
+                        refusal.get("detail"),
+                    )
+                    return False
             log.warning(
                 "agent %s sent frame type 0x%02x instead of hello", self.cn, frame_type
             )
