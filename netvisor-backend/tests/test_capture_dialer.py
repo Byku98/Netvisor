@@ -164,6 +164,7 @@ class FakeAgent:
         unknown_stop: bool = False,
         two_phase: bool = True,
         never_accept: bool = False,
+        hold_release: bool = False,
     ):
         self.cn = cn
         self.protocol = protocol
@@ -228,6 +229,11 @@ class FakeAgent:
         # (no accept, no refuse) — the arm-phase straggler for the
         # partial-arm/zero-armed timeout tests.
         self.never_accept = never_accept
+        # hold_release=True: accept + arm, but a mission_release is
+        # recorded only — the capture never opens and no status frame
+        # goes out, so the task stays "starting" after the release (the
+        # never-re-arms invariant test's released-but-silent host).
+        self.hold_release = hold_release
         # Mission ids this double has accepted but not yet released.
         self.armed: set[str] = set()
         self.received: list[dict] = []
@@ -552,6 +558,12 @@ class FakeAgent:
                 await self._post_accept(writer, mission_id)
         elif frame_type == frame_codec.MISSION_RELEASE:
             mission_id = message.get("mission_id")
+            if self.hold_release and mission_id in self.armed:
+                # hold_release mode: armed but the release is recorded
+                # only — the capture never opens, no status frame goes
+                # out (the task stays "starting" post-release; the
+                # never-re-arms invariant test uses this).
+                return
             if mission_id in self.armed:
                 self.armed.discard(mission_id)
                 await self._post_accept(writer, mission_id)
@@ -1286,6 +1298,17 @@ class TestReconnect:
         cn = _unique_cn()
 
         def create_mission():
+            # The create-time pre-flight (issue #16) requires the agent
+            # row to read "online": poll for it with a deadline instead of
+            # racing the FakeAgent hello's asynchronous mark-online. (The
+            # between-cycles create below additionally re-marks the row
+            # online right before creating — see its comment for why a
+            # poll alone is not enough there.)
+            wait_until(
+                lambda: _agent_row(cn).status == "online",
+                timeout=10,
+                message="agent row never read online before the create",
+            )
             resp = client.post(
                 "/api/capture/missions", json=_mission_body(cn), cookies=_auth_cookie(token)
             )
@@ -1327,10 +1350,19 @@ class TestReconnect:
         # Between cycles: agent1 is GONE — a mission created while nothing
         # can be sent stays PENDING (it could not be delivered live). The
         # create-time pre-flight (issue #16) requires the agent row to
-        # read "online", so the row is marked online first (the liveness
-        # probe / a hello does exactly that in production when the agent
-        # comes back): the CONNECTION is still gone, which is the state
-        # under test here.
+        # read "online", but the reconnect loop is still dialing agent1's
+        # dead port (A/D are running) and EVERY failed dial marks the
+        # agent offline — a blind mark_online here would race the next
+        # offline mark (the flake). Deterministic instead: wait for one of
+        # the loop's offline marks to COMMIT (proof the loop is between
+        # attempts — the next failed dial, and its offline mark, is a full
+        # backoff interval away), then mark online and create at once.
+        # The connection is still gone, which is the state under test.
+        wait_until(
+            lambda: _agent_row(cn).status == "offline",
+            timeout=15,
+            message="the reconnect loop never marked the dead endpoint offline",
+        )
         with SessionLocal() as session:
             agent_registry.mark_online(session, cn)
             session.commit()

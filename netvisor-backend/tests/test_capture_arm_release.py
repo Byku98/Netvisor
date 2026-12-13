@@ -13,8 +13,8 @@ two-phase by default: it answers an offer with accept ONLY and waits for
 mission_release before status(running)).
 """
 
-import time
 
+import pytest
 from test_capture_dialer import (
     FakeAgent,
     _agent_row,
@@ -29,10 +29,22 @@ from test_capture_dialer import (
 )
 
 from src.config import settings
+from src.db.engine import SessionLocal
 from src.db.models import CaptureAudit
-from src.services import agent_registry
+from src.services import agent_registry, capture_audit
 from src.services import dialer as dialer_module
 from src.services.arm_registry import ARM_REGISTRY
+
+
+@pytest.fixture(autouse=True)
+def _clean_arm_registry():
+    """The arm registry is module-level in-memory state shared across
+    test files (cross-test pollution): clear it before AND after every
+    test in this module, mirroring how the dialer fixture resets the
+    dialer singleton its timers ride on."""
+    ARM_REGISTRY.clear()
+    yield
+    ARM_REGISTRY.clear()
 
 
 def _multi_body(*cns: str) -> dict:
@@ -118,8 +130,16 @@ def test_all_armed_releases_every_host_in_cn_order(dialer_env, db, user, client)
         )
         for row in _audit_rows(mission_id, "mission_released"):
             assert row.detail["cause"] == "all_armed"
-        # The arm entry is consumed by the release moment.
-        assert ARM_REGISTRY.get(mission_id) is None
+        # The release moment consumed the arm phase: the entry stays as a
+        # TOMBSTONE (one arm phase per mission lifetime — it must never be
+        # re-opened), poll for the consumed flag.
+        wait_until(
+            lambda: (
+                (entry := ARM_REGISTRY.get(mission_id)) is not None
+                and entry.released
+            ),
+            message="arm phase never marked consumed after the release moment",
+        )
 
 
 # ── Partial-arm timeout ────────────────────────────────────────────────
@@ -268,7 +288,12 @@ def test_zero_armed_timeout_fails_whole_mission(
             message="zero-armed mission never finalized",
         )
         assert mission.session_id is None
-        assert ARM_REGISTRY.get(mission_id) is None
+        # The release executor drops the entry after its (empty) send
+        # loop — poll for it.
+        wait_until(
+            lambda: ARM_REGISTRY.get(mission_id) is None,
+            message="arm entry never dropped after the zero-armed release moment",
+        )
 
 
 # ── Refusal settles the arm phase negatively ──────────────────────────
@@ -305,7 +330,15 @@ def test_refusal_settles_arm_phase_and_releases_others(
         wait_task_state(cn_a, "running")
         wait_task_state(cn_r, "failed")
         assert _latest_mission(cn_a).state == "running"
-        assert ARM_REGISTRY.get(mission_id) is None
+        # The refusal settled the phase; the release executor tombstones
+        # the entry (consumed, never re-openable) — poll for it.
+        wait_until(
+            lambda: (
+                (entry := ARM_REGISTRY.get(mission_id)) is not None
+                and entry.released
+            ),
+            message="arm entry never tombstoned after the refusal-settled release",
+        )
 
 
 # ── Stop during the arm phase ─────────────────────────────────────────
@@ -344,11 +377,14 @@ def test_stop_during_arm_never_releases(dialer_env, db, user, client):
         mission = _latest_mission(cn_a)
         assert mission.id == mission_id
         assert mission.state == "completed"
-        # No release ever went out, and the arm entry is gone.
-        time.sleep(0.5)
+        # No release ever went out, and the arm entry is gone (the
+        # terminal status handler drops it after finalize — poll).
+        wait_until(
+            lambda: ARM_REGISTRY.get(mission_id) is None,
+            message="arm entry never dropped after the stop-during-arm completion",
+        )
         assert _releases(agent_a) == []
         assert _releases(agent_z) == []
-        assert ARM_REGISTRY.get(mission_id) is None
 
 
 # ── Release-send failure ──────────────────────────────────────────────
@@ -397,7 +433,12 @@ def test_release_send_failure_keeps_task_starting(
         assert resp.status_code == 200
         wait_task_state(cn, "stopped")
         assert _latest_mission(cn).state == "completed"
-        assert ARM_REGISTRY.get(mission_id) is None
+        # The entry was dropped at the release moment (before the stop) —
+        # poll for it rather than assert, uniform with the other tests.
+        wait_until(
+            lambda: ARM_REGISTRY.get(mission_id) is None,
+            message="arm entry never dropped after the failed-send release",
+        )
 
 
 # ── Registry hygiene ──────────────────────────────────────────────────
@@ -420,7 +461,11 @@ def test_registry_cleanup_on_terminal_mission(dialer_env, db, user, client):
         mission_id = resp.json()["id"]
         wait_task_state(cn, "completed")
         assert _latest_mission(cn).state == "completed"
-        assert ARM_REGISTRY.get(mission_id) is None
+        # The complete handler drops the entry after finalize — poll.
+        wait_until(
+            lambda: ARM_REGISTRY.get(mission_id) is None,
+            message="arm entry never dropped after the mission went terminal",
+        )
 
 
 def test_registry_tracks_expected_hosts(dialer_env, db, user, client):
@@ -470,7 +515,109 @@ def test_registry_tracks_expected_hosts(dialer_env, db, user, client):
             lambda: _latest_mission(cn_a).state == "completed",
             message="mission never completed after the stop",
         )
-        assert ARM_REGISTRY.get(mission_id) is None
+        # The terminal status handler drops the entry after finalize —
+        # poll for it.
+        wait_until(
+            lambda: ARM_REGISTRY.get(mission_id) is None,
+            message="arm entry never dropped after the tracked mission completed",
+        )
+
+
+# ── One arm phase per mission lifetime (spec review) ──────────────────
+
+
+def test_post_release_revert_redispatch_never_re_arms(
+    dialer_env, db, user, client
+):
+    """The instrumented hazard chain (issue #16 spec review): after the
+    release moment consumed the arm phase, a send-failure revert flips a
+    still-"starting" task back to "pending", the #9 offer-race selection
+    makes the RUNNING mission dispatchable for that pending task, and
+    the dispatch re-runs _ensure_arm_phase — which must NOT re-open the
+    arm phase (ONE arm phase per mission lifetime). A fresh 60 s timer
+    here would fail ALREADY-RUNNING captures with "did not arm within
+    {N}s" — a data-loss/mission-kill hazard."""
+    _, token = user
+    cn_hold, cn_run = _unique_cn("agent-aaa"), _unique_cn("agent-zzz")
+    with FakeAgent(cn_hold, hold_release=True) as agent_hold, FakeAgent(
+        cn_run
+    ) as agent_run:
+        _make_online_dial_agent(db, cn_hold, agent_hold.port)
+        _make_online_dial_agent(db, cn_run, agent_run.port)
+        resp = client.post(
+            "/api/capture/missions",
+            json=_multi_body(cn_hold, cn_run),
+            cookies=_auth_cookie(token),
+        )
+        assert resp.status_code == 201
+        mission_id = resp.json()["id"]
+
+        # Both accept; the release goes to both — hold_release records it
+        # without opening (its task stays "starting"), cn_run streams.
+        wait_until(
+            lambda: len(_audit_rows(mission_id, "mission_accepted")) == 2,
+            message="both hosts never accepted",
+        )
+        wait_until(
+            lambda: len(_releases(agent_hold)) == 1
+            and len(_releases(agent_run)) == 1,
+            message="release frame never reached both hosts",
+        )
+        wait_task_state(cn_run, "running")
+        assert _latest_task(cn_hold).state == "starting"
+        # The arm phase is consumed: the entry is a tombstone.
+        entry_before = ARM_REGISTRY.get(mission_id)
+        assert entry_before is not None and entry_before.released
+
+        # Force the stale-revert hole deterministically: a mission_offered
+        # audit row NEWER than the accept row makes _offer_reached_agent
+        # read False (a re-dispatch's own offered row shadowing the old
+        # accept), so the revert flips the "starting" task back to
+        # "pending" even though the agent took the offer.
+        with SessionLocal() as session:
+            capture_audit.record_audit(
+                session,
+                "mission_offered",
+                mission_id=mission_id,
+                agent_cn=cn_hold,
+                detail={"synthetic": True},
+            )
+            session.commit()
+        dialer_module._revert_unsent_offers(cn_hold, [mission_id])
+        assert _latest_task(cn_hold).state == "pending"
+
+        # The #9 selection: the running mission is dispatchable for the
+        # reverted pending task -> the dispatch re-runs
+        # _ensure_arm_phase, which must keep the tombstone (no
+        # re-registration, no re-armed timer).
+        dispatch = dialer_module._pending_offers(cn_hold)
+        assert [m for m, _env in dispatch] == [mission_id]
+        entry_after = ARM_REGISTRY.get(mission_id)
+        assert entry_after is entry_before  # same object: no re-register
+        assert entry_after.released is True  # still consumed
+        assert entry_after.timer is None  # no re-armed arm-timeout timer
+
+        # The re-offered task proceeds WITHOUT a new arm phase: the
+        # agent's re-accept records nothing release-worthy, the RUNNING
+        # co-host is untouched, and no arm-timeout audit row ever appears.
+        dialer_module._handle_mission_accept(cn_hold, mission_id)
+        assert _latest_task(cn_hold).state == "starting"
+        assert _latest_task(cn_run).state == "running"
+        assert _audit_rows(mission_id, "mission_arm_timeout") == []
+        assert ARM_REGISTRY.get(mission_id) is entry_before
+
+        # Clean stop: both tasks terminal, mission completed.
+        resp = client.post(
+            f"/api/capture/missions/{mission_id}/stop",
+            cookies=_auth_cookie(token),
+        )
+        assert resp.status_code == 200
+        wait_task_state(cn_hold, "stopped")
+        wait_task_state(cn_run, "stopped")
+        wait_until(
+            lambda: _latest_mission(cn_hold).state == "completed",
+            message="mission never completed after the clean stop",
+        )
 
 
 # ── Per-mission byte budget on the wire (#29) ─────────────────────────
@@ -530,4 +677,12 @@ def test_single_host_release_immediately_after_accept(dialer_env, db, user, clie
         rows = _audit_rows(mission_id, "mission_released")
         assert len(rows) == 1
         assert rows[0].detail["cause"] == "all_armed"
-        assert ARM_REGISTRY.get(mission_id) is None
+        # The release executor tombstones the entry after the send —
+        # poll for the consumed flag.
+        wait_until(
+            lambda: (
+                (entry := ARM_REGISTRY.get(mission_id)) is not None
+                and entry.released
+            ),
+            message="arm entry never tombstoned after the single-host release",
+        )

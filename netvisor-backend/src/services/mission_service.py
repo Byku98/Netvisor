@@ -34,7 +34,7 @@ from sqlalchemy.orm import joinedload
 
 from src.config import settings
 from src.db.models import CaptureAgent, CaptureMission, CaptureMissionTask, User
-from src.schemas.capture import MissionCreateRequest, MissionFilter
+from src.schemas.capture import MissionCreateRequest, MissionFilter, PreFlightIssue
 from src.services import capture_audit
 
 # Task states (PROTOCOL.md §3 vocabulary plus the NV-internal "stopping").
@@ -139,14 +139,19 @@ def create_mission(
     # be "online" — an API-level mission to an offline/unknown agent is
     # rejected HERE instead of stranding offers. Per-task failures
     # collect into a per-host reason list so the UI can show exactly
-    # which host is not ready and why (schemas.capture.PreFlightIssue).
-    issues: list[dict] = []
+    # which host is not ready and why; the entries are SCHEMA-VALIDATED
+    # (schemas.capture.PreFlightIssue) so the 400 body shape is
+    # contractual for the FE.
+    issues: list[PreFlightIssue] = []
     for task in body.tasks:
         issue = _pre_flight_task(db, task)
         if issue is not None:
             issues.append(issue)
     if issues:
-        raise HTTPException(status_code=400, detail=issues)
+        raise HTTPException(
+            status_code=400,
+            detail=[issue.model_dump() for issue in issues],
+        )
 
     _check_concurrency_cap(db, seen_cns)
 
@@ -362,20 +367,20 @@ def _validate_task(db: DbSession, task) -> CaptureAgent:
     return agent
 
 
-def _pre_flight_task(db: DbSession, task) -> dict | None:
+def _pre_flight_task(db: DbSession, task) -> PreFlightIssue | None:
     """One task's pre-flight (frozen decision #6): the registry-row
     checks of _validate_task PLUS the agent status must be "online".
-    Returns {"agent_cn", "reason"} for the 400 reason list, None when
-    the host is ready."""
+    Returns a schema-validated PreFlightIssue for the 400 reason list,
+    None when the host is ready."""
     try:
         agent = _validate_task(db, task)
     except HTTPException as exc:
-        return {"agent_cn": task.agent_cn, "reason": str(exc.detail)}
+        return PreFlightIssue(agent_cn=task.agent_cn, reason=str(exc.detail))
     if agent.status != "online":
-        return {
-            "agent_cn": task.agent_cn,
-            "reason": f"agent not online (status: {agent.status})",
-        }
+        return PreFlightIssue(
+            agent_cn=task.agent_cn,
+            reason=f"agent not online (status: {agent.status})",
+        )
     return None
 
 

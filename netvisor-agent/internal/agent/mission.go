@@ -354,6 +354,30 @@ func finalStateFor(reason string) MissionState {
 	return StateFailed
 }
 
+// abortBeforeCapture converges an armed mission to its terminal path when
+// its context is ALREADY cancelled at the moment the capture would open —
+// the stop+release select race (issue #16 review): if mission_stop (or an
+// agent shutdown / orphan) and mission_release are both select-ready,
+// Go may pick the release branch, and opening packet sources under a
+// cancelled context would let the capture "blink open" before converging
+// to stopped. The same guard covers the source-opening loop itself (a
+// stop landing mid-open closes what was opened). Reports the terminal
+// state from the recorded cancel reason. Returns true when the mission
+// was aborted here (the caller must NOT open the capture).
+func (a *Agent) abortBeforeCapture(ms *Mission, opened []PacketSource) bool {
+	if ms.ctx.Err() == nil {
+		return false
+	}
+	for _, s := range opened {
+		_ = s.Close()
+	}
+	reason := ms.cancelReason()
+	a.d.Audit.Log("mission_aborted_before_capture", ms.id,
+		fmt.Sprintf("mission already %q when the capture would open; sources stay closed", reason))
+	a.finishMission(ms, finalStateFor(reason), reason)
+	return true
+}
+
 // supervisePrepared owns an ACCEPTED-but-not-yet-released mission
 // (two-phase synchronized start, issue #16): it holds the agent's
 // concurrency slot, waits for NV's mission_release, and on release hands
@@ -389,6 +413,13 @@ func (a *Agent) supervisePrepared(ms *Mission) {
 	defer timer.Stop()
 	select {
 	case <-ms.releaseCh:
+		// The release won the select — but a stop/shutdown may have
+		// cancelled the context in the same instant (both select cases
+		// ready; Go picks randomly). Never open the capture under a
+		// cancelled context (issue #16 review).
+		if a.abortBeforeCapture(ms, nil) {
+			return
+		}
 		a.d.Audit.Log("mission_released", ms.id, "release received; opening capture")
 		a.runMission(ms)
 	case <-timer.C:
@@ -451,6 +482,13 @@ func (a *Agent) runMission(ms *Mission) {
 		}
 	}
 	for _, name := range p.Interfaces {
+		// Race guard (issue #16 review): a stop/shutdown that landed
+		// between the release select and this open — or mid-open — must
+		// not blink the capture open under a cancelled context. Close
+		// whatever was opened and converge to the terminal path.
+		if a.abortBeforeCapture(ms, sources) {
+			return
+		}
 		var prog []capture.Insn
 		if !ms.filter.CaptureAll || ms.filter.SelfPort > 0 {
 			prog, err = capture.Compile(ms.filter, a.d.Cfg.Snaplen)
@@ -474,6 +512,12 @@ func (a *Agent) runMission(ms *Mission) {
 			a.d.Audit.Log("bpf_attach_degraded", ms.id, "iface="+name+": "+err.Error())
 		}
 		sources = append(sources, src)
+	}
+	// Same guard after the LAST open: the context may have been cancelled
+	// while the final source opened — never report running under a
+	// cancelled context.
+	if a.abortBeforeCapture(ms, sources) {
+		return
 	}
 	ms.setState(StateRunning)
 	a.sendStatus(ms, "capture started")

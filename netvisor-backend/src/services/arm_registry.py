@@ -23,9 +23,17 @@ loses the registry, and the affected missions degrade to the existing
 recovery machinery (the agent's own release-timeout aborts the prepared
 missions; NV's orphan sweep reaps the stuck tasks). That is the accepted
 cost of the "in-memory, no schema change" decision.
+
+Invariant (issue #16 spec review): ONE arm phase per mission lifetime.
+A consumed arm phase is kept as a TOMBSTONE (released=True, timer
+cancelled) until the mission goes terminal, so a registry entry is never
+replaced for a mission whose arm phase already progressed; combined with
+the dialer's all-pending gate in _ensure_arm_phase, a re-dispatched task
+can never re-arm a mission whose captures may already be running.
 """
 
 import threading
+from concurrent.futures import Future
 from dataclasses import dataclass, field
 
 from src.logging import get_logger
@@ -50,9 +58,11 @@ class ArmEntry:
     # True once the release moment fired (all-settled or timeout) — the
     # loser of that race must no-op. Set under the registry lock.
     released: bool = False
-    # The arm-timeout timer handle (dialer-loop future; None when the
-    # dialer loop was not running at registration). Cancelled on drop().
-    timer: object | None = None
+    # The arm-timeout timer handle: the concurrent.futures.Future returned
+    # by asyncio.run_coroutine_threadsafe for the dialer-loop timer
+    # coroutine (None when the dialer loop was not running at
+    # registration). Cancelling it cancels the sleeping timer task.
+    timer: Future | None = None
 
 
 class ArmRegistry:
@@ -78,7 +88,7 @@ class ArmRegistry:
             self._entries[mission_id] = entry
             return entry
 
-    def attach_timer(self, mission_id: str, timer: object) -> None:
+    def attach_timer(self, mission_id: str, timer: Future) -> None:
         """Store the arm-timeout timer handle on the entry (best effort —
         the entry may already be gone)."""
         with self._lock:
@@ -127,6 +137,26 @@ class ArmRegistry:
             entry.released = True
             return frozenset(entry.accepted)
 
+    def tombstone(self, mission_id: str) -> None:
+        """Keep the entry as a TOMBSTONE after the release moment fired
+        (issue #16 spec review): the arm phase is consumed (released is
+        already True) but the entry must SURVIVE so _ensure_arm_phase can
+        never re-open the arm phase for this mission — ONE arm phase per
+        mission lifetime. Cancels the arm-timeout timer (no longer
+        needed) and keeps the entry; the terminal-mission cleanups (the
+        frame handlers' tails, or the release executor when the mission
+        went terminal during its bookkeeping) drop the tombstone later."""
+        with self._lock:
+            entry = self._entries.get(mission_id)
+            timer = entry.timer if entry is not None else None
+            if entry is not None:
+                entry.timer = None
+        if timer is not None:
+            try:
+                timer.cancel()
+            except Exception:  # pragma: no cover - defensive
+                log.warning("arm timer cancel failed for mission %s", mission_id)
+
     def get(self, mission_id: str) -> ArmEntry | None:
         with self._lock:
             return self._entries.get(mission_id)
@@ -157,7 +187,7 @@ class ArmRegistry:
                 except Exception:  # pragma: no cover - defensive
                     pass
 
-    def timer_futures(self) -> list[object]:
+    def timer_futures(self) -> list[Future]:
         """Snapshot of every entry's arm-timeout timer handle (dialer-loop
         cancellation on shutdown)."""
         with self._lock:

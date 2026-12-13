@@ -9,6 +9,7 @@ package agent
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -236,5 +237,105 @@ func TestDuplicateReleaseIsIdempotent(t *testing.T) {
 	})
 	if opened := h.openSources(); opened != 1 {
 		t.Fatalf("duplicate releases opened %d source(s), want exactly 1", opened)
+	}
+}
+
+// TestStopAndReleaseRaceNeverOpensCapture pins the stop+release select
+// race (issue #16 review): when mission_stop and mission_release are both
+// select-ready, Go may pick either branch — the release branch must NOT
+// open packet sources under the already-cancelled mission context. The
+// sequence stop-then-release is fired back-to-back for many missions so
+// both schedules occur across the run; the asserted invariants hold under
+// EITHER schedule: no packet source is ever opened, every mission
+// converges to terminal stopped, and NV receives exactly one
+// mission_complete(stopped) per mission (no status(running), no
+// double-report).
+func TestStopAndReleaseRaceNeverOpensCapture(t *testing.T) {
+	const iterations = 40
+	h := newHarness(t)
+	fb := &frameBuffer{}
+	h.ag.sink.attach(protocol.NewEncoder(fb))
+	// The race loop arms many missions at once; the default concurrency
+	// cap (2) would refuse most offers as busy before they ever arm.
+	h.ag.d.Cfg.MaxConcurrent = iterations
+	ids := make([]string, 0, iterations)
+	for i := 0; i < iterations; i++ {
+		id := fmt.Sprintf("race-%02d-11111111-2222-3333-4444-555555555555", i)
+		ids = append(ids, id)
+		h.ag.offer(
+			h.signedMission(func(p *protocol.MissionPayload) { p.MissionID = id }),
+			"netvisor-mission-service",
+		)
+		// Stop and release fire back-to-back: both select cases become
+		// ready before (or while) supervisePrepared wakes.
+		h.ag.stopMission(id)
+		h.ag.releaseMission(id)
+	}
+
+	// Every mission must converge to terminal stopped.
+	waitFor(t, 10*time.Second, "all raced missions to reach terminal stopped", func() bool {
+		for _, id := range ids {
+			ms := h.ag.missions[id]
+			if ms == nil || ms.getState() != StateStopped {
+				return false
+			}
+		}
+		return true
+	})
+	if opened := h.openSources(); opened != 0 {
+		t.Fatalf("the stop+release race opened %d packet source(s), want 0", opened)
+	}
+	if !h.audit.contains("mission_accept") {
+		t.Fatal("the raced missions must have been accepted first")
+	}
+	if h.audit.contains("mission_start") {
+		t.Fatal("no raced mission may audit mission_start (capture never opened)")
+	}
+
+	// Wire invariants per mission: exactly one mission_complete(stopped),
+	// and no mission_status ever reported running. NOTE: finishMission
+	// sets the terminal state under the mission lock BEFORE it writes the
+	// closing frames, so the state check above does not imply the frames
+	// have landed — poll the WIRE for one complete frame per mission
+	// (an unparseable tail means a frame is still being written: keep
+	// polling).
+	var statuses []protocol.MissionStatus
+	waitFor(t, 10*time.Second, "one mission_complete(stopped) per raced mission", func() bool {
+		completes := map[string]int{}
+		for _, raw := range parseFrames(t, fb.snapshot())[protocol.FrameMissionComplete] {
+			var complete protocol.MissionComplete
+			if err := json.Unmarshal(raw, &complete); err != nil {
+				return false // frame still being written
+			}
+			completes[complete.MissionID]++
+		}
+		for _, id := range ids {
+			if completes[id] != 1 {
+				return false
+			}
+		}
+		statuses = nil
+		for _, raw := range parseFrames(t, fb.snapshot())[protocol.FrameMissionStatus] {
+			var status protocol.MissionStatus
+			if err := json.Unmarshal(raw, &status); err != nil {
+				return false // frame still being written
+			}
+			statuses = append(statuses, status)
+		}
+		return true
+	})
+	for _, raw := range parseFrames(t, fb.snapshot())[protocol.FrameMissionComplete] {
+		var complete protocol.MissionComplete
+		if err := json.Unmarshal(raw, &complete); err != nil {
+			t.Fatalf("mission_complete is not valid JSON: %v", err)
+		}
+		if complete.State != string(StateStopped) {
+			t.Fatalf("mission %s complete state = %q, want stopped", complete.MissionID, complete.State)
+		}
+	}
+	for _, status := range statuses {
+		if status.State == string(StateRunning) {
+			t.Fatalf("mission %s reported running — the capture blinked open", status.MissionID)
+		}
 	}
 }

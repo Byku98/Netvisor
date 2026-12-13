@@ -40,7 +40,13 @@ and covered by the agent's own release-timeout abort (the prepared
 mission is aborted cleanly with audit mission_release_timeout); a
 mission that goes terminal before its release moment drops the arm
 entry, and a dialer restart during the arm phase degrades to the orphan
-sweep (in-memory bookkeeping, accepted cost).
+sweep (in-memory bookkeeping, accepted cost). The release moment
+TOMBSTONES the entry rather than dropping it (released=True, timer
+cancelled) — one arm phase per mission lifetime: _ensure_arm_phase may
+re-open the phase ONLY for a mission whose every task is still "pending"
+(the post-restart stranded-offer case), never for a mission whose tasks
+already progressed (a re-offered reverted task proceeds without a new
+arm phase; the agent-side release-timeout abort is its backstop).
 
 Reconnect semantics (PROTOCOL.md sections 2/5): one active NV connection
 per agent. On (re)connect NV re-sends ONLY pending offers (task state
@@ -862,13 +868,36 @@ def _schedule_release(mission_id: str, cause: str) -> None:
 
 def _ensure_arm_phase(mission: CaptureMission) -> None:
     """Lazy arm-phase (re-)registration at dispatch time (see the
-    _pending_offers comment for WHY). No-op while the entry exists;
-    idempotent under concurrent dispatches (register returns None for the
-    loser). Never raises."""
+    _pending_offers comment for WHY).
+
+    INVARIANT (issue #16 spec review): ONE arm phase per mission
+    lifetime. Re-opening is allowed ONLY when the mission demonstrably
+    never progressed: EVERY task still reads "pending" — the legitimate
+    post-restart case (a stranded offer whose dispatch never flipped it,
+    or a send-failure revert; the creation-time registry entry is
+    unrecoverable in-memory). A mission with ANY starting/running/
+    stopping/terminal task has already HAD its arm phase (the entry was
+    consumed and tombstoned at the release moment, or lost to a
+    restart): re-offering a reverted task then proceeds WITHOUT a new
+    arm phase — its release was already decided, and if the release
+    never reached the agent, the documented agent-side release-timeout
+    abort (PROTOCOL.md §3b) is the backstop, exactly the lost-release
+    recovery story. Re-arming such a mission would let a fresh arm
+    timeout fail ALREADY-RUNNING captures ("did not arm within {N}s"
+    against live missions) — a data-loss/mission-kill hazard.
+
+    No-op while an entry exists (open phase or tombstone); idempotent
+    under concurrent dispatches (register returns None for the loser).
+    Never raises."""
     try:
         if ARM_REGISTRY.get(mission.id) is not None:
             return
-        cns = list(dict.fromkeys(task.agent_cn for task in mission.tasks))
+        tasks = list(mission.tasks)
+        if not tasks or any(
+            task.state != mission_service.PENDING_TASK_STATE for task in tasks
+        ):
+            return
+        cns = list(dict.fromkeys(task.agent_cn for task in tasks))
         _get_dialer().register_arm_phase(mission.id, cns)
     except Exception:
         log.exception(
@@ -905,19 +934,19 @@ def _prepare_mission_release(
     aggregate settles to "failed" and the mission finalizes (no capture
     data — finalized without a session, the standard empty path).
 
-    Returns {"release": [cn...], "failed": [cn...]}.
+    Returns {"release": [cn...], "failed": [cn...], "terminal": bool}.
     """
     detail_text = f"did not arm within {arm_timeout}s"
     with _db_session() as db:
         mission = db.query(CaptureMission).filter_by(id=mission_id).first()
         if mission is None:
             ARM_REGISTRY.drop(mission_id)
-            return {"release": [], "failed": []}
+            return {"release": [], "failed": [], "terminal": True}
         if mission.state in mission_service.TERMINAL_TASK_STATES:
             # Terminal before the release moment (a stop, refusals, agent
             # frames won the race): nothing to release, nothing to fail.
             ARM_REGISTRY.drop(mission_id)
-            return {"release": [], "failed": []}
+            return {"release": [], "failed": [], "terminal": True}
         release: list[str] = []
         failed: list[str] = []
         for task in mission.tasks:
@@ -956,6 +985,7 @@ def _prepare_mission_release(
             mission_service.settle_mission(mission)
         db.commit()
         state = mission.state
+        terminal = state in mission_service.TERMINAL_TASK_STATES
         session_id = _finalize_if_terminal(mission) if failed else None
     if failed:
         mission_live.publish_status(
@@ -981,7 +1011,7 @@ def _prepare_mission_release(
             cause,
             ", ".join(release),
         )
-    return {"release": release, "failed": failed}
+    return {"release": release, "failed": failed, "terminal": terminal}
 
 
 def _pending_stops(cn: str) -> list[str]:
@@ -2419,9 +2449,17 @@ class DialerThread:
                         mission_id,
                         cn,
                     )
-            # The release decision is made — the arm entry has no purpose
-            # left (no re-release, no re-arm).
-            ARM_REGISTRY.drop(mission_id)
+            # The release decision is made — the arm entry must never be
+            # RE-OPENED for this mission (one arm phase per mission
+            # lifetime, issue #16 spec review): keep it as a TOMBSTONE so
+            # _ensure_arm_phase's registry check keeps blocking, unless
+            # the mission went terminal during the bookkeeping (e.g. the
+            # zero-armed failure) — a terminal mission is never
+            # dispatchable again, so its entry can go entirely.
+            if plan["terminal"]:
+                ARM_REGISTRY.drop(mission_id)
+            else:
+                ARM_REGISTRY.tombstone(mission_id)
         except asyncio.CancelledError:
             raise
         except Exception:
