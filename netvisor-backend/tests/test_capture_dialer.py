@@ -36,7 +36,13 @@ from sqlalchemy.orm import joinedload
 
 from src.config import settings
 from src.db.engine import SessionLocal
-from src.db.models import CaptureAgent, CaptureAudit, CaptureChunk, CaptureMissionTask
+from src.db.models import (
+    CaptureAgent,
+    CaptureAudit,
+    CaptureChunk,
+    CaptureMission,
+    CaptureMissionTask,
+)
 from src.services import (
     agent_registry,
     capture_ca,
@@ -1372,6 +1378,129 @@ class TestReconnect:
             )
             assert _latest_mission(cn).state == "pending"
             assert agent.received == []  # no offer ever reached the agent
+
+
+# ── _pending_offers selection (offer race, issue #9) ───────────────────
+
+
+class TestPendingOffers:
+    """Direct unit tests of the dispatch SELECTION in _pending_offers
+    (which pending tasks a fresh connection is offered after hello).
+
+    The offer race (issue #9): the FIRST agent to accept flips the
+    mission aggregate to "running" (mission_accept -> settle_mission ->
+    compute_mission_state), so the other hosts' still-pending tasks must
+    stay dispatchable — with the old mission-state == "pending" filter
+    they were stranded forever (the orphan sweep excludes "pending"
+    tasks, and only a user stop un-sticks them, via "stopping" -> agent frame or the sweep).
+    """
+
+    def _make_mission(self, db, owner, states_by_cn, mission_state="pending"):
+        """One mission with one task per agent CN in the given states
+        (rows inserted directly — the selection logic under test does not
+        involve the create-route validation), plus the registry rows the
+        task's FK needs."""
+        mission = CaptureMission(
+            owner_user_id=owner.id,
+            reason="investigate offer race",
+            state=mission_state,
+            requested_duration_sec=300,
+        )
+        db.add(mission)
+        db.flush()
+        for cn, state in states_by_cn.items():
+            agent_registry.upsert_agent(
+                db, cn, listen_addr="10.0.0.5", listen_port=9443
+            )
+            db.add(
+                CaptureMissionTask(
+                    mission_id=mission.id,
+                    agent_cn=cn,
+                    filter_json={"proto": "tcp", "ports": [443], "capture_all": False},
+                    state=state,
+                )
+            )
+        db.commit()
+        return mission
+
+    def _mission_state(self, mission_id: str) -> str:
+        return _db_read(
+            lambda session: session.query(CaptureMission)
+            .filter_by(id=mission_id)
+            .first()
+        ).state
+
+    def test_staggered_accepts_still_offer_other_hosts(self, dialer_env, db, user):
+        """Multi-agent staggered accept: host 1 dispatches + accepts (the
+        mission aggregate flips to "running"), and the fresh connections
+        of hosts 2/3 that finish their hellos LATER still get offered
+        their pending tasks (the bug stranded them forever)."""
+        owner, _ = user
+        cn1, cn2, cn3 = _unique_cn(), _unique_cn(), _unique_cn()
+        mission = self._make_mission(
+            db, owner, {cn1: "pending", cn2: "pending", cn3: "pending"}
+        )
+
+        # Host 1's fresh connection: the dispatch flips its task to
+        # "starting" (with the audit row) and the offer is returned.
+        dispatch = dialer_module._pending_offers(cn1)
+        assert [mission_id for mission_id, _envelope in dispatch] == [mission.id]
+        assert dispatch[0][1]["payload"]["mission_id"] == mission.id
+
+        # Host 1 ACCEPTS: settle_mission recomputes the aggregate —
+        # "running" as soon as ANY task is starting/running/stopping.
+        dialer_module._handle_mission_accept(cn1, mission.id)
+        assert self._mission_state(mission.id) == "running"
+
+        # Hosts 2 and 3 connect afterwards: their pending tasks must
+        # STILL be offered even though the mission aggregate is running.
+        assert [m for m, _envelope in dialer_module._pending_offers(cn2)] == [
+            mission.id
+        ]
+        assert [m for m, _envelope in dialer_module._pending_offers(cn3)] == [
+            mission.id
+        ]
+
+    @pytest.mark.parametrize(
+        "terminal_state", ["completed", "stopped", "orphaned", "failed"]
+    )
+    def test_terminal_mission_pending_tasks_not_reoffered(
+        self, dialer_env, db, user, terminal_state
+    ):
+        """Terminal missions are never dispatchable: whatever pending
+        task rows a completed/stopped/orphaned/failed mission still
+        carries, _pending_offers returns nothing for them."""
+        owner, _ = user
+        cn = _unique_cn()
+        self._make_mission(
+            db, owner, {cn: "pending"}, mission_state=terminal_state
+        )
+        assert dialer_module._pending_offers(cn) == []
+
+    def test_dispatched_task_not_reoffered_while_mission_running(
+        self, dialer_env, db, user
+    ):
+        """The task-state clause alone prevents duplicates: once a task
+        left "pending" (the dispatch flip, then the accept), no later
+        _pending_offers pass returns it — even though the mission
+        aggregate is "running" and therefore dispatchable in principle
+        for hosts not yet offered."""
+        owner, _ = user
+        cn = _unique_cn()
+        mission = self._make_mission(db, owner, {cn: "pending"})
+
+        first = dialer_module._pending_offers(cn)
+        assert [m for m, _envelope in first] == [mission.id]
+
+        # A fresh reconnect BEFORE the accept: the task is "starting"
+        # (claimed by the first dispatch) — nothing to offer again.
+        assert dialer_module._pending_offers(cn) == []
+
+        # The accept confirms "starting" and flips the aggregate to
+        # "running" — still nothing to re-offer on the next pass.
+        dialer_module._handle_mission_accept(cn, mission.id)
+        assert self._mission_state(mission.id) == "running"
+        assert dialer_module._pending_offers(cn) == []
 
 
 # ── Session protocol errors (error frame / unknown type / malformed) ───

@@ -25,8 +25,10 @@ handoff is needed either way.
 
 Reconnect semantics (PROTOCOL.md sections 2/5): one active NV connection
 per agent. On (re)connect NV re-sends ONLY pending offers (task state
-"pending" with a pending mission) and pending stops (tasks in the
-NV-internal "stopping" state). Running missions are NEVER re-offered —
+"pending" on a dispatchable mission — "pending", or "running" while other
+hosts' tasks are still pending, see _pending_offers) and pending stops
+(tasks in the NV-internal "stopping" state). Running missions are NEVER
+re-offered —
 the agent keeps them alive across NV reconnects (watchdog, decision #12)
 and re-offering a running mission_id is not in the protocol.
 
@@ -390,10 +392,14 @@ def _agent_has_active_tasks(cn: str) -> bool:
 def _pending_offers(cn: str) -> list[tuple[str, dict]]:
     """Build + persist dispatch of every pending offer for this agent.
 
-    Pending = task state "pending" AND mission state "pending" (a mission
-    whose tasks were all refused/failed is no longer dispatchable).
-    Each task flips to "starting" with an audit row BEFORE the frame is
-    sent (single commit) — an NV crash between commit and send leaves a
+    Pending = task state "pending" on a DISPATCHABLE mission: the mission
+    aggregate is "pending" (nothing started yet) or "running" (another
+    host already accepted — the offer race, see the inline comment below).
+    Terminal missions (completed/stopped/orphaned/failed) are never
+    dispatched, and a user stop leaves no pending tasks behind
+    (stop_mission flips every non-terminal task to "stopping"). Each task
+    flips to "starting" with an audit row BEFORE the frame is sent
+    (single commit) — an NV crash between commit and send leaves a
     "starting" task, which is only ever un-stuck by agent frames, never
     re-offered (matches the no-re-offer rule for reconnects).
 
@@ -403,6 +409,25 @@ def _pending_offers(cn: str) -> list[tuple[str, dict]]:
     task in "starting".
     """
     with _db_session() as db:
+        # Offer race (issue #9): the FIRST agent to accept flips the
+        # mission aggregate to "running" (mission_accept -> settle_mission
+        # -> compute_mission_state: "running" as soon as ANY task is
+        # starting/running/stopping). Filtering the mission state on
+        # "pending" alone would then strand the OTHER hosts' still-pending
+        # tasks forever — their fresh connections find no dispatchable
+        # offer, and nothing ever re-offers (the orphan sweep excludes
+        # "pending" tasks; only a user stop un-sticks them, via
+        # "stopping" → agent frame or the sweep).
+        # A "running" mission is therefore dispatchable for hosts that
+        # have not been offered yet. Accepted/dispatched tasks leave
+        # "pending" immediately (the dispatch flip below, the accept flip
+        # in _handle_mission_accept), so an accepted task is not
+        # re-offered through the normal flow. KNOWN narrow race (tracked
+        # on #19): _revert_unsent_offers can flip an accepted task back
+        # to "pending" after a partially-delivered send — a duplicate
+        # offer is possible there and strictly better than the old
+        # behavior (stranding the task forever). Terminal mission
+        # aggregates stay excluded.
         rows = (
             db.query(CaptureMissionTask, CaptureMission, User)
             .join(CaptureMission, CaptureMissionTask.mission_id == CaptureMission.id)
@@ -410,7 +435,12 @@ def _pending_offers(cn: str) -> list[tuple[str, dict]]:
             .filter(
                 CaptureMissionTask.agent_cn == cn,
                 CaptureMissionTask.state == mission_service.PENDING_TASK_STATE,
-                CaptureMission.state == mission_service.PENDING_TASK_STATE,
+                CaptureMission.state.in_(
+                    (
+                        mission_service.PENDING_TASK_STATE,
+                        mission_service.RUNNING_TASK_STATE,
+                    )
+                ),
             )
             .all()
         )
