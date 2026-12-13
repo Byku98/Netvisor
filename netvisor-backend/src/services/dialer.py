@@ -78,12 +78,21 @@ doubling, capped) before its offer goes out (field-validated in the
 multi-host POC as a major contributor to staggered mission starts). An
 agent a mission dial must reach is therefore never probed: a live
 connection implies its liveness, and a dispatchable pending offer means
-the MISSION dial — not a probe — owns reaching it (every failed mission
-dial marks the agent offline, every hello marks it online, so the
-status stays truthful without the probe). Both skip predicates are
-evaluated FRESH on every sweep — an idle agent is probed every
-interval, and once its offer is dispatched / its mission connection
-closes, the next sweep resumes probing (no permanent suppression).
+the MISSION dial — not a probe — owns reaching it (every non-busy
+failed mission dial marks the agent offline — a busy refusal does not,
+see the busy-refusal handling; every hello marks it online, so the
+status stays truthful without the probe). For a pending-offer agent
+with NO live connection the sweep itself re-kicks that mission dial —
+the same _deliver_offers entry point the creation-time notify
+(notify_mission_created) triggers. That re-kick is the recovery path
+for offers stranded by a backend restart: the notify fired only at
+creation and the orphan sweep excludes "pending" tasks, so without it
+such an offer would never be dialed again and the agent would keep a
+stale status forever (the probe skip alone would BE the permanent
+suppression). Both predicates are evaluated FRESH on every sweep — an
+idle agent is probed every interval, and once its offer is dispatched /
+its mission connection closes, the next sweep resumes probing (no
+permanent suppression).
 
 Security posture (PROTOCOL.md section 1): TLS 1.3 only, mTLS both ways.
 The agent presents its host cert; NV verifies the chain against OUR
@@ -485,21 +494,26 @@ def _agents_with_pending_offers() -> set[str]:
     as ONE batched read for the whole sweep that builds no envelopes and
     flips no task state.
 
-    Probe predicate (issue #23): the liveness sweep SKIPS these agents.
-    An agent with a pending offer is about to be dialed by the MISSION
-    path (notify_mission_created -> deliver_offers, or the reconnect
-    loop while it holds active tasks); a probe connection opened
-    concurrently occupies the agent's single NV connection slot, so the
-    mission dial is refused with the busy error frame and eats a
+    Probe predicate (issue #23): the liveness sweep SKIPS the probe for
+    these agents and RE-KICKS the mission dispatch instead (see
+    _agent_probe_sweep). An agent with a pending offer must be dialed by
+    the MISSION path (notify_mission_created -> deliver_offers, or the
+    reconnect loop while it holds active tasks); a probe connection
+    opened concurrently occupies the agent's single NV connection slot,
+    so the mission dial is refused with the busy error frame and eats a
     reconnect backoff before its offer goes out. The mission path owns
-    such an agent's status anyway (every failed dial marks it offline,
-    every hello marks it online), so skipping the probe costs nothing:
+    such an agent's status anyway (every non-busy failed dial marks it
+    offline — a busy refusal does not; every hello marks it online), so
+    skipping the probe costs nothing:
     the agent is reached by the mission dial, not blocked by a probe.
 
     Evaluated FRESH on every sweep (a plain SELECT, no state kept): once
     the offer is dispatched the task leaves "pending", and once the
     mission connection closes with no active tasks left the next sweep
-    probes the agent again — no permanent suppression."""
+    probes the agent again. No permanent suppression — and for the
+    post-restart stranded state (pending offer, no live connection, the
+    creation-time notify long gone) the sweep's re-kick of the mission
+    dispatch is what eventually delivers the offer at all."""
     with _db_session() as db:
         rows = (
             db.query(CaptureMissionTask.agent_cn)
@@ -1987,28 +2001,49 @@ class DialerThread:
 
     async def _agent_probe_sweep(self) -> None:
         """One sweep pass over every registered agent with a listen
-        endpoint, SKIPPING agents the MISSION path owns (module
-        docstring, issue #23): agents whose connection task is live
-        (the real connection handler owns their status) and agents
-        holding a dispatchable pending offer (the mission dial must
-        reach them — a probe connection would occupy the agent's single
-        NV connection slot and the mission dial would eat a busy refusal
-        plus a reconnect backoff). Both predicates are evaluated FRESH
-        on every sweep: an idle agent is probed every interval, and once
-        its offer is dispatched / its mission connection closes the next
-        sweep resumes probing — no permanent suppression. Probes run
-        concurrently, each bounded by its own timeouts (connect + hello),
-        so one hung agent never stalls the sweep beyond them."""
+        endpoint. Agents the MISSION path owns are not probed (module
+        docstring, issue #23):
+
+        - a LIVE connection task: the real connection handler owns the
+          agent's status — skipped entirely;
+        - a DISPATCHABLE pending offer: the sweep RE-KICKS the mission
+          dispatch instead of probing (the same _deliver_offers entry
+          point notify_mission_created triggers), so the offer goes out
+          over the mission dial and the agent's single NV connection
+          slot is never occupied by a probe.
+
+        The re-kick is the recovery path for offers stranded by a
+        backend restart (the creation-time notify is long gone and the
+        orphan sweep excludes "pending" tasks): without it a healthy
+        agent with a stranded offer would never be dialed again. It is
+        idempotent and bounded: _deliver_offers schedules through the
+        same _connections registry the notify path uses (_ensure reuses
+        a live entry, never doubles one), and once that task is live the
+        later sweeps see the agent in the live set and skip it until the
+        task ends. The dispatch attempt follows the normal reconnect
+        semantics — a busy refusal keeps the agent online (#22) and the
+        retry loop re-dials with backoff.
+
+        Both predicates are evaluated FRESH on every sweep: an idle
+        agent is probed every interval, and once its offer is dispatched
+        / its mission connection closes the next sweep resumes probing —
+        no permanent suppression. Probes run concurrently, each bounded
+        by its own timeouts (connect + hello), so one hung agent never
+        stalls the sweep beyond them."""
         endpoints = await asyncio.to_thread(_agent_probe_targets)
         if not endpoints:
             return
-        skip = self._live_connection_cns()
-        skip |= await asyncio.to_thread(_agents_with_pending_offers)
+        live = self._live_connection_cns()
+        pending = await asyncio.to_thread(_agents_with_pending_offers)
+        redial = [
+            cn for cn, _addr, _port in endpoints if cn in pending and cn not in live
+        ]
         await asyncio.gather(
+            *(self._deliver_offers(cn) for cn in redial),
             *(
                 self._probe_agent(cn, host, port)
                 for cn, host, port in endpoints
-                if cn not in skip
+                if cn not in pending and cn not in live
             ),
             return_exceptions=True,
         )
