@@ -65,6 +65,16 @@ class Settings(BaseSettings):
     # Failure is logged (with the manual remediation) and startup continues.
     auto_migrate: bool = True
 
+    # Console (stdout) logging — ON by default everywhere (issue #12):
+    # containers (k8s/Docker) have no tty and `kubectl logs` shows only
+    # stdout, so gating the console handler on sys.stdout.isatty() made
+    # every app log line vanish there (kubectl logs showed just uvicorn's
+    # own lines). Override via NETVISOR_LOG_STDOUT=false only on hosts
+    # where stdout is not a real log sink (shared hosting: Passenger pipes
+    # stdout into the web server's error log). The file handler is
+    # unaffected and always active.
+    log_stdout: bool = True
+
     # Upload limit — override via NETVISOR_MAX_UPLOAD_BYTES env (deployment-
     # configurable: Docker/K8s can raise it for fat-pipe environments).
     max_upload_bytes: int = 15 * 1024 * 1024  # 15 MB

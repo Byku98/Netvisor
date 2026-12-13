@@ -5,6 +5,9 @@
 #   netvisor-db       → mounts at /app/data/db        (SQLite database)
 #   netvisor-captures → mounts at /app/data/captures  (uploaded PCAPs,
 #                       content-addressed store, topology JSON)
+#   netvisor-logs     → mounts at /app/logs           (file logger output;
+#                       logs also stream to stdout — this PVC is for
+#                       retention/forensics across pod restarts)
 #
 # RWO (ReadWriteOnce) is sufficient: the Deployment is hard-capped at one
 # replica, so only a single node ever mounts these.
@@ -50,6 +53,25 @@ apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: netvisor-capture-ca
+  namespace: netvisor
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+  # storageClassName: standard
+---
+# Application logs (issue #12): setup_logging() writes /app/logs/netvisor.log.
+# Without a volume that file lived in the container's writable layer and was
+# destroyed by every OOM/crash restart — the POC lost the very evidence it
+# needed for its own crash-loop investigation. Text logs are tiny by nature;
+# 1Gi is generous headroom. Logs ALSO stream to stdout (kubectl logs) — this
+# PVC exists for retention/forensics, not as the primary log surface.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: netvisor-logs
   namespace: netvisor
 spec:
   accessModes:

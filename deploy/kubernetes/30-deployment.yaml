@@ -113,6 +113,12 @@ spec:
               subPath: capture-chunks
             - name: capture-ca
               mountPath: /app/data/capture-ca
+            # App logs (issue #12): /app/logs/netvisor.log. Logs ALSO stream
+            # to stdout (kubectl logs) — this PVC is for retention/forensics:
+            # without a volume the log file lived in the container's writable
+            # layer and was destroyed by every OOM restart.
+            - name: logs
+              mountPath: /app/logs
           readinessProbe:
             httpGet:
               path: /health
@@ -144,3 +150,6 @@ spec:
         - name: capture-ca
           persistentVolumeClaim:
             claimName: netvisor-capture-ca
+        - name: logs
+          persistentVolumeClaim:
+            claimName: netvisor-logs

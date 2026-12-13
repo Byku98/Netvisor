@@ -59,6 +59,22 @@ pip install -r /domains/netvisor.tomaszbyczek.pl/backend/requirements.txt
 
 Optional later: `NETVISOR_GOOGLE_CLIENT_ID` (OAuth for the domain).
 
+⚠️ **Panel env vars do NOT reliably reach the Passenger process on this
+host (verified 2026-11-29).** The dependable channel is the backend
+`.env` file: add variables to
+`/domains/netvisor.tomaszbyczek.pl/backend/.env` (create it if absent)
+and restart the app.
+
+**Required since v1.15.0 — add to `/backend/.env`:**
+
+```
+NETVISOR_LOG_STDOUT=false
+```
+
+Without it, every log line also streams to stdout, which Passenger pipes
+into the LiteSpeed error log (the pipe can close mid-write → BrokenPipe
+spam). The file log (`logs/netvisor.log`) is unaffected by the toggle.
+
 ## 5. Restart and test
 
 Panel → **Restart** (or `mkdir -p /domains/netvisor.tomaszbyczek.pl/backend/tmp && touch /domains/netvisor.tomaszbyczek.pl/backend/tmp/restart.txt`).
@@ -82,6 +98,9 @@ Then open `https://netvisor.tomaszbyczek.pl` — upload `test_drop.pcapng`.
 - **Upload size** — Passenger/LiteSpeed may cap request bodies; test with the small
   `test_drop.pcapng` first, then try bigger files to find the ceiling.
 - **Logs** — `~/netvisor/logs/netvisor.log` (writable home dir, fine).
+  Since v1.15.0 the app also writes to stdout by default — set
+  `NETVISOR_LOG_STDOUT=false` in `/backend/.env` (see §4) to keep it
+  file-only here. No rotation yet — keep an eye on the file size.
 
 ## Rollback (pipeline era — releases deploy via `.github/workflows/release.yml`)
 

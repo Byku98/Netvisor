@@ -5,6 +5,8 @@ import logging
 import sys
 from pathlib import Path
 
+from src.config import settings
+
 LOG_DIR = Path(__file__).resolve().parent.parent / "logs"
 LOG_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -20,10 +22,23 @@ def setup_logging(level: int = logging.DEBUG) -> None:
     root = logging.getLogger()
     root.setLevel(level)
 
-    # Console handler — only when stdout is a real terminal. Under WSGI hosts
-    # (Passenger/lswsgi) stdout is a pipe that gets closed → BrokenPipe spam.
-    if sys.stdout is not None and sys.stdout.isatty():
-        utf8_stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
+    # Console handler — ON by default (issue #12): containers (k8s/Docker)
+    # have no tty and `kubectl logs` shows only stdout, so the old
+    # sys.stdout.isatty() gate made every app log line vanish there
+    # (kubectl logs showed just uvicorn's own lines). The only escape hatch
+    # is NETVISOR_LOG_STDOUT=false for hosts where stdout is not a real log
+    # sink (shared hosting: Passenger pipes stdout into the web server's
+    # error log and closes it -> BrokenPipe spam).
+    if settings.log_stdout and sys.stdout is not None:
+        # Wrap the raw buffer in UTF-8 so non-ASCII log lines survive on any
+        # console codepage (Windows cp1252 dev boxes included). Fall back to
+        # the raw stream when stdout exposes no buffer (WSGI/test capture
+        # objects). StreamHandler flushes after every record, so the lines
+        # reach `kubectl logs -f` immediately.
+        try:
+            utf8_stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            utf8_stdout = sys.stdout
         console = logging.StreamHandler(utf8_stdout)
         console.setLevel(level)
         console.setFormatter(fmt)
