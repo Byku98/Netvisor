@@ -18,9 +18,12 @@ role ultimately lives).
 ## Structure
 
 - `tasks/main.yml` — the role body
+- `files/netvisor-agent.service` — hardened systemd unit (copied to
+  `/etc/systemd/system/netvisor-agent.service`)
 - `templates/agent.json.j2` — agent config
 - `templates/allowlist.json.j2` — approved ports/interfaces manifest
-- `templates/agent-cert-req.cnf.j2` — OpenSSL CSR config
+- `templates/agent-cert-req.cnf.j2` — OpenSSL CSR config (reference only;
+  the `openssl_csr` module task does not consume it)
 
 ## Required variables (set per project/host group)
 
@@ -46,6 +49,30 @@ The platform CA cert (`netvisor_agent_ca_cert_content`) and NV's
 mission-signing public key (`netvisor_agent_nv_signing_pub_content`) are
 provided by the NV deployment (decision #10: CA external via config,
 auto-generated if absent).
+
+### Capture CA material is created on FIRST USE — not at NV boot
+
+NV auto-generates the capture CA lazily, on first use: the first CSR
+enrollment (`POST /api/agents/csr`) or the first dial/probe to an agent
+creates it (`capture_ca.py`, `get_capture_ca()`); nothing at NV boot
+creates it. On a fresh NV install with zero agents, `data/capture-ca/`
+is empty. What lands there, and when:
+
+- `capture-ca.crt` + `capture-ca.key` — created on the first CSR
+  enrollment or the first dial/probe. The CA key stays on NV; the role
+  needs `capture-ca.crt` only, passed as `netvisor_agent_ca_cert_content`
+  (installed as `/etc/netvisor-agent/ca.crt`).
+- `nv_signing.pub` — written next to them on the first mission dispatch
+  (first use of NV's Ed25519 mission-signing key). Passed as
+  `netvisor_agent_nv_signing_pub_content` (installed as
+  `/etc/netvisor-agent/nv-signing.pub`).
+
+So fetch BOTH files from the NV deployment only AFTER the first
+enrollment/dial has happened — e.g. enroll one agent first, then run
+this role for the rest of the fleet. If NV is configured with an
+external CA (`NETVISOR_CAPTURE_CA_CERT` / `NETVISOR_CAPTURE_CA_KEY`),
+use that cert instead of the auto-generated one; `nv_signing.pub` is
+still written under `data/capture-ca/`.
 
 ⚠️ **Enrollment auth + URL (fix 2026-12-09):** the CSR endpoint is
 `POST /api/agents/csr` on the NV service port (k8s NodePort in the

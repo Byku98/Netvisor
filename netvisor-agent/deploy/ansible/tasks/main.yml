@@ -58,6 +58,9 @@
 
 # ---------------------------------------------------------------------------
 # Host identity: private key NEVER leaves the host (decision #10).
+# These tasks run as root (become) on purpose: the key is 0600 and owned by
+# netvisor-agent, so an unprivileged module run could neither read it back
+# nor chown it.
 # ---------------------------------------------------------------------------
 - name: Generate host TLS private key on the host
   community.crypto.openssl_privatekey:
@@ -67,8 +70,12 @@
     mode: "0600"
     type: RSA
     size: 3072
+  become: true
 
-- name: Render CSR OpenSSL config
+# NOT consumed by the community.crypto.openssl_csr task below (that module
+# takes only discrete options). Kept rendered as reference documentation for
+# the equivalent `openssl req -config ...` CLI invocation.
+- name: Render CSR OpenSSL config (reference for the openssl CLI path)
   ansible.builtin.template:
     src: agent-cert-req.cnf.j2
     dest: /etc/netvisor-agent/agent-cert-req.cnf
@@ -80,14 +87,22 @@
   community.crypto.openssl_csr:
     path: /etc/netvisor-agent/agent.csr
     privatekey_path: /etc/netvisor-agent/agent.key
-    config: /etc/netvisor-agent/agent-cert-req.cnf
     common_name: "{{ inventory_hostname }}"
+    subject_alt_name:
+      - "DNS:{{ inventory_hostname }}"
     key_usage:
       - digitalSignature
       - keyEncipherment
     extended_key_usage:
       - clientAuth
       - serverAuth
+  become: true
+
+- name: Read CSR back from the host
+  ansible.builtin.slurp:
+    src: /etc/netvisor-agent/agent.csr
+  become: true
+  register: nv_agent_csr_slurp
 
 - name: Submit CSR to NetVisor and fetch signed host cert
   ansible.builtin.uri:
@@ -97,7 +112,7 @@
       Authorization: "Bearer {{ netvisor_agent_deploy_token }}"
     body_format: json
     body:
-      csr_pem: "{{ lookup('file', '/etc/netvisor-agent/agent.csr') }}"
+      csr_pem: "{{ nv_agent_csr_slurp.content | b64decode }}"
       # Register the agent's listen endpoint so NV can dial it (missions +
       # liveness probe). ansible_host = the IP NV actually needs to reach.
       listen_addr: "{{ hostvars[inventory_hostname].ansible_host | default(inventory_hostname) }}"

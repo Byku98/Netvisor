@@ -1,3 +1,11 @@
+# Reference OpenSSL config for the CSR — NOT consumed by the Ansible run.
+# community.crypto.openssl_csr (see tasks/main.yml) takes discrete options
+# only; this file documents the equivalent `openssl req` CLI invocation for
+# operators who prefer to run enrollment by hand.
+# NOTE: subjectAltName is set on BOTH paths — here via req_extensions, and
+# in the module task via subject_alt_name. The CSRs are equivalent for
+# enrollment purposes but NOT byte-identical: the module task additionally
+# sets keyUsage/extendedKeyUsage, which this template omits.
 [ req ]
 distinguished_name = req_dn
 prompt             = no

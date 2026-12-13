@@ -41,8 +41,11 @@ ProtectProc=invisible
 # NOTE: /proc/net/{tcp,udp}* MUST stay readable for the capability sheet
 # (listening ports), so ProcSubset=pid is intentionally NOT set — it would
 # hide /proc/net.
-StateDirectory=netvisor-agent          # /var/lib/netvisor-agent (audit log)
-ConfigurationDirectory=netvisor-agent  # /etc/netvisor-agent
+# StateDirectory=/var/lib/netvisor-agent (audit log); ConfigurationDirectory
+# maps to /etc/netvisor-agent. NOTE: systemd has no end-of-line comments —
+# these two lines must stay comment-free.
+StateDirectory=netvisor-agent
+ConfigurationDirectory=netvisor-agent
 
 # --- kernel / sandbox -----------------------------------------------------
 ProtectKernelTunables=yes
