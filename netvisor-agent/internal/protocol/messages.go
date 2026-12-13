@@ -23,9 +23,16 @@ const (
 	FrameMissionStop     byte = 0x13
 	FrameMissionStatus   byte = 0x14
 	FrameMissionComplete byte = 0x15
-	FrameChunk           byte = 0x20
-	FrameChunkAck        byte = 0x21
-	FrameError           byte = 0x30
+	// FrameMissionRelease (two-phase synchronized start): NV -> agent
+	// after the arm phase — the agent opens its packet sources on receipt.
+	// mTLS-authenticated but NOT ed25519-signed: the signed offer already
+	// authorized the mission's window/limits; the release only picks the
+	// start moment and the connection's peer-CN check authenticates the
+	// sender (PROTOCOL.md §3b).
+	FrameMissionRelease byte = 0x16
+	FrameChunk          byte = 0x20
+	FrameChunkAck       byte = 0x21
+	FrameError          byte = 0x30
 )
 
 // FrameName maps frame types to stable names (logs, tests, PROTOCOL.md).
@@ -49,6 +56,8 @@ func FrameName(t byte) string {
 		return "mission_status"
 	case FrameMissionComplete:
 		return "mission_complete"
+	case FrameMissionRelease:
+		return "mission_release"
 	case FrameChunk:
 		return "chunk"
 	case FrameChunkAck:
@@ -141,6 +150,16 @@ type MissionRefuse struct {
 
 // MissionStop (NV -> agent): graceful stop, flush + deliver what is buffered.
 type MissionStop struct {
+	Type      string `json:"type"`
+	MissionID string `json:"mission_id"`
+}
+
+// MissionRelease (NV -> agent, two-phase start): open the packet sources
+// of the prepared mission now. Answered only indirectly — the mission's
+// first mission_status(running) frame is the confirmation. A release for
+// an unknown mission keeps its audit event AND answers with a terminal
+// mission_status(failed) (same recovery as mission_stop).
+type MissionRelease struct {
 	Type      string `json:"type"`
 	MissionID string `json:"mission_id"`
 }

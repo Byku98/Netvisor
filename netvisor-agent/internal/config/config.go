@@ -60,6 +60,18 @@ type Config struct {
 	MaxMissionBytes   int64 `json:"max_mission_bytes"`       // default 100 MiB
 	MaxConcurrent     int   `json:"max_concurrent_missions"` // default 2
 
+	// Two-phase synchronized start (issue #16): on accept the agent
+	// PREPARES (filter + buffer) but does NOT open packet sources; the
+	// capture opens only on mission_release. If no release arrives within
+	// ArmTimeoutSeconds + ReleaseGraceSeconds of the accept, the agent
+	// aborts the prepared mission itself (audit mission_release_timeout,
+	// buffer still empty — nothing is lost). ArmTimeoutSeconds must be >=
+	// NV's capture_arm_timeout_sec (same name, default 60) so the agent
+	// always outlasts NV's release decision; the grace covers dispatch
+	// latency. Operators who override NV's timeout must mirror it here.
+	ArmTimeoutSeconds   int `json:"arm_timeout_seconds"`   // default 60
+	ReleaseGraceSeconds int `json:"release_grace_seconds"` // default 30
+
 	// Keepalive watchdog (decision #12): 3 missed pings -> orphan.
 	HeartbeatIntervalSeconds int `json:"heartbeat_interval_seconds"` // default 5
 	MissedPings              int `json:"missed_pings"`               // default 3
@@ -91,6 +103,8 @@ func Default() Config {
 		MaxMissionSeconds:        900,
 		MaxMissionBytes:          100 << 20,
 		MaxConcurrent:            2,
+		ArmTimeoutSeconds:        60,
+		ReleaseGraceSeconds:      30,
 		HeartbeatIntervalSeconds: 5,
 		MissedPings:              3,
 	}
@@ -231,6 +245,12 @@ func (c Config) Validate() error {
 	}
 	if c.MaxConcurrent < 1 || c.MaxConcurrent > 32 {
 		return fmt.Errorf("max_concurrent_missions must be in [1,32], got %d", c.MaxConcurrent)
+	}
+	if c.ArmTimeoutSeconds < 1 || c.ArmTimeoutSeconds > 3600 {
+		return fmt.Errorf("arm_timeout_seconds must be in [1,3600], got %d", c.ArmTimeoutSeconds)
+	}
+	if c.ReleaseGraceSeconds < 0 || c.ReleaseGraceSeconds > 3600 {
+		return fmt.Errorf("release_grace_seconds must be in [0,3600], got %d", c.ReleaseGraceSeconds)
 	}
 	if c.HeartbeatIntervalSeconds < 1 || c.HeartbeatIntervalSeconds > 120 {
 		return fmt.Errorf("heartbeat_interval_seconds must be in [1,120], got %d", c.HeartbeatIntervalSeconds)
