@@ -60,7 +60,17 @@ REST API (all under the API base: `/api` local, `/backend/api` prod):
   paths, topology payload untouched); the cached topology JSON's filename
   field is patched too (best effort) and GET /sessions/{id} always overrides
   it from the DB row.
-- `DELETE /api/sessions/{id}`
+- `DELETE /api/sessions/{id}` — delete the session, its chats/messages,
+  its PCAP file (blob GC: shared blob unlinked only on last reference;
+  legacy per-session file always unlinked) and the topology JSON.
+  Owner-scoped like GET /sessions: a logged-in user (user_id match) or
+  the anonymous netvisor_session cookie holder of a cookie-owned
+  session. Response 200 = `{detail: "Session deleted", sessionId}`.
+  Errors: 401 unauthenticated and not the anonymous cookie owner
+  (foreign/absent cookie answers 401 even for existing ids — no
+  existence leak); 404 missing or another user's session (a logged-in
+  caller never sees anonymous cookie-only sessions — owner-only 404,
+  no existence leak).
 
 Storage model (since v1.9.0, branch `feat/shared-pcap-store`): uploaded
 captures live in a content-addressed blob store `data/pcapstore/{blobkey}{ext}`

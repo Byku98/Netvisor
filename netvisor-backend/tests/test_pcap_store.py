@@ -130,7 +130,10 @@ class TestCrossUserSharing:
         assert blob.exists()
 
         # Delete user1's session -> blob survives (user2 still references it)
-        assert client.delete(f"/api/sessions/{sid1}").status_code == 200
+        assert (
+            client.delete(f"/api/sessions/{sid1}", cookies=auth_cookie(token1)).status_code
+            == 200
+        )
         assert _db_row(db, sid1) is None
         assert blob.exists()
 
@@ -143,7 +146,10 @@ class TestCrossUserSharing:
         assert pkts.json()["total"] == 2
 
         # Delete user2's session -> last reference gone -> blob unlinked
-        assert client.delete(f"/api/sessions/{sid2}").status_code == 200
+        assert (
+            client.delete(f"/api/sessions/{sid2}", cookies=auth_cookie(token2)).status_code
+            == 200
+        )
         assert not blob.exists()
 
     def test_reupload_after_own_delete_hits_foreign_blob(
@@ -169,7 +175,13 @@ class TestCrossUserSharing:
         blob = Path(_db_row(db, first.json()["sessionId"]).pcap_path)
 
         # A deletes their own session (blob survives via B's reference)
-        assert client.delete(f"/api/sessions/{first.json()['sessionId']}").status_code == 200
+        assert (
+            client.delete(
+                f"/api/sessions/{first.json()['sessionId']}",
+                cookies=auth_cookie(token1),
+            ).status_code
+            == 200
+        )
         assert blob.exists()
 
         # A re-uploads the same combo -> blob hit, merge must NOT run
@@ -276,7 +288,13 @@ class TestSingleFileBlob:
         assert len(_blobs_for(_sha(data))) == 1  # still exactly one blob
 
         # A deletes -> blob survives via B's reference; B's session loads
-        assert client.delete(f"/api/sessions/{first.json()['sessionId']}").status_code == 200
+        assert (
+            client.delete(
+                f"/api/sessions/{first.json()['sessionId']}",
+                cookies=auth_cookie(token1),
+            ).status_code
+            == 200
+        )
         assert blob.exists()
         assert client.get(f"/api/sessions/{second.json()['sessionId']}").status_code == 200
 
@@ -399,7 +417,7 @@ class TestLegacyPathDelete:
         """Pre-branch-2 session rows point at data/pcaps/{id}.* — delete
         unlinks that file (today's behavior) and never touches the blob
         store."""
-        u, _ = user
+        u, token = user
         legacy = settings.pcap_dir / f"legacy-{uuid.uuid4().hex}.pcapng"
         legacy.write_bytes(b"legacy pcap bytes")
         topo = settings.topology_dir / f"legacy-{uuid.uuid4().hex}.json"
@@ -418,7 +436,7 @@ class TestLegacyPathDelete:
         blob = pcap_store.write_blob("f" * 64, b"blob bytes")
         assert blob.exists()
 
-        resp = client.delete(f"/api/sessions/{s.id}")
+        resp = client.delete(f"/api/sessions/{s.id}", cookies=auth_cookie(token))
         assert resp.status_code == 200
         assert not legacy.exists()  # legacy file unlinked as today
         assert not topo.exists()  # topology JSON unlinked as today
