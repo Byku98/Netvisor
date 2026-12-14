@@ -352,7 +352,10 @@ a readout shows how many packet filters are active).
 NetVisor can also capture **live traffic** through a small agent deployed on
 target hosts — missions are signed (ed25519) and dispatched over mTLS; agent
 enrollment uses `/api/agents/csr` authenticated with the Bearer **capture
-deploy token** (see the Kubernetes secret setup above).
+deploy token** (see the Kubernetes secret setup above). The agent binary is
+version-stamped from the git tag, and **NetVisor and the agents must be
+deployed together** — the mission flow changed to arm → release in v1.16.0,
+and mixed old/new versions will not complete missions.
 
 **Agent status is fully automatic** — no manual refresh or restart needed:
 online agents are probed every 30 s, a freshly installed agent comes
@@ -374,6 +377,23 @@ is pending).
 - ✅ **Live graph & session handoff** — chunks stream into one merged growing
   graph (SSE); on stop, chunks are assembled into a standard session browsable
   with all the existing tooling.
+- ✅ **Synchronized start (arm → release)** — after you start a mission it
+  first **arms**: every selected agent accepts and prepares its capture, and
+  only when all hosts are armed (or the 60 s arm timeout fires) does NetVisor
+  send the release — all hosts start capturing **together**, so their
+  timelines line up. Partial arm: the armed hosts proceed and stragglers fail
+  with a distinct per-host reason.
+- ✅ **Pre-flight gate at mission create** — every selected agent must be
+  **online and manifest-approved** when the mission is created; otherwise the
+  create is blocked with a per-host reason list rendered in the UI (no more
+  missions queued to offline agents).
+- ✅ **Self-traffic excluded** — the agent never captures its own NetVisor
+  transport (both directions on its listen port), enforced at both capture
+  layers (kernel BPF + userspace matcher) — even for capture-everything
+  missions.
+- ✅ **Server-driven caps** — max hosts per mission (default 10), the
+  per-mission byte budget and the max mission duration come from
+  `/api/config`; the composer UI consumes them instead of hardcoding limits.
 
 ### Anonymous usage
 
