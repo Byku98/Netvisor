@@ -319,7 +319,7 @@ flowchart TB
   ALLOW -->|"violation"| REF
   ALLOW -->|"pass"| PREP["PREPARE on accept — no capture yet<br/>release-timeout armed: arm+30s grace"] -->|"mission_release (mTLS, unsigned)"| CAP["Open sources — AF_PACKET capture<br/>kernel BPF + userspace matcher<br/>agent's own NV transport excluded"]
   PREP -->|"no release in time"| RTO["Abort · audit mission_release_timeout"]
-  CAP --> CHUNK["Chunk rotate — 5s or 5MB first<br/>gzip classic pcap"]
+  CAP --> CHUNK["Chunk rotate — 5 s or 5 MiB first<br/>gzip classic pcap"]
   CHUNK --> BUF["5 MiB rolling buffer<br/>4 retries · ack-then-delete<br/>overflow drops oldest + audit"]
   BUF -->|"chunk frames"| ACK{"NV ack by id + seq"}
   ACK -->|"yes"| DEL["Chunk freed"]

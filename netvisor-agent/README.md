@@ -169,7 +169,7 @@ watchdog timing and refusal codes. Summary:
    refuses (refusal = explicit error + audit).
 3. During a mission the agent captures on the requested interfaces (AF_PACKET,
    optional compiled BPF attached + userspace matcher always applied), cuts
-   gzipped pcap chunks (5 s / 5 MB, whichever first) and streams them to NV;
+   gzipped pcap chunks (5 s / 5 MiB, whichever first) and streams them to NV;
    chunks are freed **only after NV acks** (ack-then-delete, 4 retries,
    5 MiB rolling buffer, overflow drops oldest + audit).
 4. NV must ping at least every 5 s; 3 missed pings → the agent stops the
