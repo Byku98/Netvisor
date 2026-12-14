@@ -2633,6 +2633,58 @@ async def _run_session_briefly(conn, reader, writer, seconds: float) -> None:
 
 
 class TestSessionLoop:
+    def test_pending_read_survives_ping_and_shuts_down_cleanly(self, monkeypatch):
+        monkeypatch.setattr(settings, "capture_heartbeat_interval_sec", 1)
+        conn = dialer_module.AgentConnection("agent-x")
+
+        async def scenario():
+            ping_sent = asyncio.Event()
+            next_read_started = asyncio.Event()
+            read_calls = 0
+            cancelled_reads = 0
+
+            class TrackingReader(asyncio.StreamReader):
+                async def readexactly(self, count):
+                    nonlocal read_calls, cancelled_reads
+                    read_calls += 1
+                    # The normal pong uses two reads: length and body.
+                    if read_calls == 3:
+                        next_read_started.set()
+                    try:
+                        if read_calls == 2:
+                            await ping_sent.wait()
+                        return await super().readexactly(count)
+                    except asyncio.CancelledError:
+                        cancelled_reads += 1
+                        raise
+
+            reader = TrackingReader()
+            reader.feed_data(
+                frame_codec.encode_frame(
+                    frame_codec.PONG, _json_bytes({"type": "pong", "seq": 1})
+                )
+            )
+
+            async def signal_ping():
+                ping_sent.set()
+
+            writer = _StubWriter()
+            monkeypatch.setattr(writer, "drain", signal_ping)
+            task = asyncio.create_task(conn._session_loop(reader, writer))
+            try:
+                await asyncio.wait_for(next_read_started.wait(), timeout=5.0)
+                assert _frame_types(writer) == [frame_codec.PING]
+                assert conn._pings_outstanding == {}
+                assert conn._pong_mismatches == 0
+                assert cancelled_reads == 0
+            finally:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+            assert cancelled_reads == 1
+
+        asyncio.run(scenario())
+
     def test_ping_fires_on_fixed_interval_despite_traffic(self, monkeypatch):
         """Unit-level regression for the fixed-interval cadence: buffered
         agent frames are consumed instantly while pings still fire every

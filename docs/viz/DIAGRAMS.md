@@ -393,7 +393,7 @@ flowchart TB
   LIVE -->|"no"| DIAL["Dialer thread dials agent<br/>TLS 1.3 · CA + peer-CN check"]
   DIAL --> HELLO["hello + capability sheet"]
   HELLO --> OFFERD["Dispatch offers, then stops"]
-  DIRECT --> RUN["Chunks stream in"]
+  DIRECT --> RUN["Receive chunks across heartbeat ticks"]
   OFFERD --> RUN
   RUN --> ING["Persist chunk — fsync, DB row<br/>then ack by (mission, agent, seq)"]
   ING -->|"redelivery"| REACK["Re-ack no-op · conflict audited"]

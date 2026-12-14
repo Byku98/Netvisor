@@ -35,6 +35,14 @@ Design spec: `.opencode/memory/backend/plans/2026-12-02-live-capture-design.md`
   `4 + len`. Maximum frame size: **8 MiB** (`8 << 20`). A frame that
   violates the length bounds is a protocol violation: the receiver sends
   `error` (when possible) and closes the connection.
+- `chunk_max_bytes` sets the target size limit for a completed compressed
+  chunk. A chunk containing one packet can exceed that target because
+  the agent does not split a packet between chunks.
+  The 8 MiB framing limit also counts the type byte and the chunk's
+  metadata. Keep the chunk cap below the framing limit with room
+  for that overhead. The default is 5 MiB. The sender rejects encoded
+  frames above the framing limit before writing them. The rolling buffer
+  checks compressed chunk size against `buffer_bytes` separately (see §4).
 
 - `type` is one byte; JSON control messages and one binary frame type:
 
@@ -365,6 +373,8 @@ Delivery semantics (decision #16, **ack-then-delete**):
 - Every frame received from NV (any connection) refreshes the agent's
   last-seen timestamp; NV MUST send `ping` at least every
   `heartbeat_interval_seconds` (default 5 s) while missions are running.
+- NetVisor keeps a frame read in progress across heartbeat ticks. A
+  missed pong deadline can end the connection and discard that read.
 - If `missed_pings` (default 3) consecutive intervals pass with no frames
   (~15 s) — including while the TCP connection is silently dead — the
   agent, PER MISSION:
