@@ -13,6 +13,34 @@ and never interpret a "disappeared feature" as lost work before checking
 `git branch --show-current`.
 ---
 
+## 2026-12-14 (evening) — sessions-API `credentials: include` fix shipped with #5 (d3f1502)
+
+> FE-relevant slice of the evening orchestrator session; the full
+> story (vendor PoC package → issues #75–#81, milestone tiering, the
+> #5 backend work) lives in the BE session log, same date.
+
+**Done:**
+
+- **Sessions-API calls now send `credentials: "include"`** — the only
+  FE change this session, inside the #5 merge `d3f1502`:
+  `deleteSession` / `renameSession` / `fetchSessions` in
+  `netvisor-frontend/src/api/sessions.api.ts`. Explicit-documentation
+  on same-origin; needed for cross-origin deployments now that
+  `DELETE /api/sessions/{id}` enforces auth.
+- `fetchSessionTopology` + packet-endpoint calls deliberately left
+  as-is — those backend endpoints are still unauthenticated (follow-up
+  issue pending user OK).
+
+**Style note for later:** `sessions.api.ts` is now mixed-style (3 of 9
+fetches explicit) — unify once the packet endpoints gain authz.
+
+**Gates:** FE green (tsc + build, exit 0).
+
+**Branch state:** main @ `ded6fac` + this close-out docs commit,
+clean, synced with origin.
+
+---
+
 ## 2026-12-13 — Wave-2 FE slice (#28) shipped LOCALLY + Export action + `ux/capture-host-selection` MERGED (rides the big orchestrator session: Wave 1 + v1.15.0 released + Wave 2 local)
 
 > Orchestrator session (FE-relevant slice). The full campaign story —

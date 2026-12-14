@@ -3,6 +3,88 @@
 Running log of work sessions for the NetVisor backend.
 Read this file at the start of every session for context.
 
+## 2026-12-14 (evening) — vendor PoC package parsed → 7 issues #75–#81; backlog tiered into funny milestones; #5 DELETE-no-auth fixed & merged
+
+**Done:**
+
+- **Vendor bug package processed:** pulled
+  `netvisor-vendor-package-2026-12-14.zip` from the minipc
+  (`minime@192.168.1.125:~/transfer/`, scp; zip kept on the minipc per
+  remote-history rule, local copy tidied to
+  `%TEMP%\opencode\vendor-bug\2026-12-14-v1.15.0\`). Parsed
+  `NETVISOR-BUG-REPORT.md` + `VENDOR-SUMMARY.md`: vendor confirmed
+  v1.15.0 fixed the offer race / orphan sweep / stdout logging (old
+  Bugs 1–3), but Bug 4 is NEW — deterministic frame desync killing
+  ALL agent connections ~8 s into 3-host missions, reproduced 2×
+  (resource starvation ruled out).
+- **Explorer verified both root causes in code:** (a) `dialer.py`
+  `_session_loop` wraps `read_frame` in
+  `asyncio.wait_for(..., timeout≈4 s ping cadence)` —
+  cancellation-unsafe mid-frame: header consumed, body buffered, loop
+  continues desynced → reads `0x20 0x24 'b' '5'` (` $b5`) as length;
+  +4 fixed offset fingerprint; **live on main (v1.16.0)**. (b) agent
+  `buffer.Add` drops chunks > `buffer_bytes` (2 MiB default) while
+  `chunk_max_bytes` = 5 MiB; shipped Ansible template `agent.json.j2`
+  violates the documented `buffer_bytes >= chunk_max_bytes` rule →
+  permanent chunk destruction during outages.
+- **7 issues filed (#75–#81)**, all `bug`-labeled (P1: #75 frame
+  desync, #76 buffer config; P2: #77 completion/counters, #78
+  self-capture loop, #79 Ansible role, #80 unknown-agent dead-end;
+  P3: #81 misleading detail), wired as sub-issues of epic #68, vendor
+  MDs attached as comments on #75 (raw logs never committed).
+- **Backlog tiered into 7 funny milestones** (user request): 🔥 Fire
+  Brigade (#5 #75 #76 #33) · 🧯 Don't Ship Garbage (#38 #42 #67) · 🎣
+  Finish What We Started (#32 #52 #34) · 🚰 Plumbing & Wires (#2 #3 #4
+  #44 #45 #46 #49 #36) · 🪚 Sanding the Edges (#77–#81 #43 #41 #40 #37
+  #54 #55 #56 #30 #31) · 🏺 The Attic (#57 #58 #59 #61 #64 #47 #50 #51
+  #6) · 🤙 Waiting on You (#53 #62). All 42 actionable issues assigned
+  (#36 was initially omitted, recovered into Plumbing). Epic-named
+  milestones (#68–#74 names) now sit EMPTY — deletion pending user OK;
+  Wave 1/Wave 2 milestones also still open-but-empty.
+- **#5 (DELETE /api/sessions/{id} no auth) FIXED & MERGED:** branch
+  `fix/session-delete-auth`, commit `c3279e4` by netvisor-backend
+  (auth enforced: logged-in owner by `user_id`, anonymous cookie
+  holder owns cookie-only sessions per the issue's own ownership
+  definition; 401 for all other unauthenticated callers, owner-only
+  404 — no existence leak; FE `credentials: "include"` on
+  deleteSession/renameSession/fetchSessions; 10 new tests in
+  `test_delete_session_auth.py` + 5 cookie fixes in
+  `test_pcap_store.py`; API contract synced). Reviewer: PASS/PASS.
+  Orchestrator-verified gates: pytest **625 passed**, ruff clean, FE
+  build OK. Squash-merged to main as **`d3f1502`**, local branch
+  deleted, issue closed. Docs commit **`ded6fac`** added the vendor
+  issues to the backend TODO index.
+
+**Gotchas:**
+
+- **BLOCKED (user action):** the active fine-grained PAT has NO
+  user-Projects scope (`viewer.projectV2` → FORBIDDEN) — roadmap
+  board Status flips (In Progress/Done) are impossible until the
+  token gains Projects permission or a capable token is provided.
+  Marked in-progress via issue comments meanwhile (see #5 comment).
+
+**Pending user decisions:**
+
+1. File two review-surfaced follow-ups — unauthenticated
+   `GET /api/sessions/{id}` + packet endpoints (`/packets`,
+   `/payload`, `/detail`, `/streams/{s}/endpoints`,
+   `/tshark-status`) propose `bug` P1 Fire Brigade;
+   `netvisor_session` cookie `secure=False` hard-coded
+   (`pcap.py:165`) propose `bug` P2 Sanding the Edges.
+2. Cleanup sweep — verify-then-close #35, do-and-close #60, wontfix
+   #39 + #48, relabel #5 (done/closed now) #30/#31 add `bug` labels.
+3. Delete empty Wave 1/2 + epic milestones.
+
+**Branch state:** main @ `ded6fac` + this close-out docs commit,
+clean, synced with origin; code change landed via squash-merge
+`d3f1502`.
+
+**Next:** execute Fire Brigade in order — **#76** (quick agent-config
+win) → **#75** (frame-desync fix + regression test) → **#33**; then
+🧯 Don't Ship Garbage.
+
+---
+
 ## 2026-12-14 (end of day) — ADDENDUM 2: issue board reorganized into 7 epics + milestones (docs-only)
 
 > Post-close-out addendum to the "roadmap board COMPLETE" entry below —

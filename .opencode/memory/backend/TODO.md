@@ -39,9 +39,16 @@
   cluster verified `/api/config` 1.16.0 (digest `cec81025`); pack
   `netvisor-deploy-pack-all-2026-12-14-1535.zip` sent to the minipc (rebuilt
   agent binary — NV + agents must deploy together).
-- **Next feature: #32 — per-host stop buttons (P1).** Per status discipline,
-  set its project Status → In Progress when its branch is created.
-- main @ `37df564` (close-out log committed), in sync with origin.
+- **Next (Fire Brigade order): #76 → #75 → #33.** Per status discipline, set
+  the issue's project Status → In Progress at branch creation — NOTE:
+  currently blocked, the active fine-grained PAT lacks user-Projects scope
+  (see session log 2026-12-14 evening).
+- **Priority ladder = milestones (2026-12-14 evening):** 🔥 Fire Brigade →
+  🧯 Don't Ship Garbage → 🎣 Finish What We Started → 🚰 Plumbing & Wires →
+  🪚 Sanding the Edges → 🏺 The Attic (🤙 Waiting on You = user-blocked).
+  Epics remain as grouping issues #68–#74.
+- main @ `d3f1502` (code: #5 squash-merge) + close-out docs commits on top,
+  pushed to origin.
 
 ## Open items (indexed by issue)
 
@@ -70,6 +77,7 @@
 - [ ] #50 — MCP cleanup backlog: rotate bearer token + bridge startup task (Todo)
 - [ ] #51 — Supergateway bridge resilience + minipc network stability (Todo)
 - [ ] #62 — User actions pending on prod/demo (umbrella: encryption key, Docker pull-run, prod verifications, deploy-target deliberation) (needs-triage)
+- [x] #5 — DELETE /api/sessions/{id} had no auth (Done — merged d3f1502, closed 2026-12-14)
 
 ### Vendor PoC package 2026-12-14 (v1.15.0 acceptance test — 7 new issues, sub-issues of epic #68)
 

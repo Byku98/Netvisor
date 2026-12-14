@@ -46,6 +46,7 @@ quick filter), #45 (analyze/explain-packet endpoints + FE counterparts).
 
 ## Done (shipped — full stories in session logs + CHANGELOG)
 
+- [x] #5 FE counterpart — sessions-API calls send credentials (d3f1502, 2026-12-14); style unification deferred until packet endpoints get authz
 - [x] Live Capture UI (capture page, missions list, stop controls, live SSE graph, i18n EN/PL) — v1.14.1 (46de066) + dropdown rework 102b873; Wave-2 UI (#28/#29) shipped with 6fc19fb (v1.16.0 content, push pending user OK)
 - [x] GA4 analytics — v1.13.0 implementation + v1.13.1 CI-secret delivery; only the Realtime verification remains (→ #62)
 - [x] Packet search v1.5.0 · TCP flag chips v1.7.0 · stream focus v1.6.0 · constant edge width v1.6.0 · AI insights v1.2.6 (#1) · timeline filtering v1.2.7 · starfield + filename header v1.3.0 · ARP-phantom icon v1.4.0 · multi-PCAP upload v1.8.0 · upload-limit badge + deploy-incident prevention v1.0.1/v1.1.x
