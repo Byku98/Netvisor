@@ -2638,6 +2638,7 @@ class TestSessionLoop:
         conn = dialer_module.AgentConnection("agent-x")
 
         async def scenario():
+            ping_sent = asyncio.Event()
             next_read_started = asyncio.Event()
             read_calls = 0
             cancelled_reads = 0
@@ -2650,22 +2651,25 @@ class TestSessionLoop:
                     if read_calls == 3:
                         next_read_started.set()
                     try:
+                        if read_calls == 2:
+                            await ping_sent.wait()
                         return await super().readexactly(count)
                     except asyncio.CancelledError:
                         cancelled_reads += 1
                         raise
 
             reader = TrackingReader()
-
-            async def respond_to_ping():
-                reader.feed_data(
-                    frame_codec.encode_frame(
-                        frame_codec.PONG, _json_bytes({"type": "pong", "seq": 1})
-                    )
+            reader.feed_data(
+                frame_codec.encode_frame(
+                    frame_codec.PONG, _json_bytes({"type": "pong", "seq": 1})
                 )
+            )
+
+            async def signal_ping():
+                ping_sent.set()
 
             writer = _StubWriter()
-            monkeypatch.setattr(writer, "drain", respond_to_ping)
+            monkeypatch.setattr(writer, "drain", signal_ping)
             task = asyncio.create_task(conn._session_loop(reader, writer))
             try:
                 await asyncio.wait_for(next_read_started.wait(), timeout=5.0)
