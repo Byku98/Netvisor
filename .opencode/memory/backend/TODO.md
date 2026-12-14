@@ -71,6 +71,20 @@
 - [ ] #51 — Supergateway bridge resilience + minipc network stability (Todo)
 - [ ] #62 — User actions pending on prod/demo (umbrella: encryption key, Docker pull-run, prod verifications, deploy-target deliberation) (needs-triage)
 
+### Vendor PoC package 2026-12-14 (v1.15.0 acceptance test — 7 new issues, sub-issues of epic #68)
+
+> Source: `~/transfer/netvisor-vendor-package-2026-12-14.zip` on the minipc
+> (vendor MDs attached to #75; raw logs kept local, never committed).
+> Root causes of #75/#76 verified in code by explorer research same day.
+
+- [ ] #75 — Dialer frame desync: ping-timeout cancels frame read mid-body → FrameError kills ALL agent connections on multi-host missions (root cause verified: `dialer.py` `_session_loop` `wait_for(read_frame)`; live on main) (Todo — P1)
+- [ ] #76 — Agent: `buffer_bytes` (2 MiB) < `chunk_max_bytes` (5 MiB) in shipped config → oversize drops of 2–5 MB chunks during outages (Todo — P1)
+- [ ] #77 — Dropped chunks not reflected in task final state + byte-counter mismatch (agent/bundled/disk/merged) (Todo — P2)
+- [ ] #78 — Self-capture feedback loop: unfiltered capture ingests the agent→NV chunk stream (Todo — P2)
+- [ ] #79 — Ansible agent role fixes (openssl_csr param, become for CSR lookup, systemd unit, README CA claim) (Todo — P2)
+- [ ] #80 — New agent can never become online: liveness probe skips status `unknown` + UI gray-out (verify vs current main / #35) (Todo — P2)
+- [ ] #81 — Misleading task detail for tasks whose offer was never dispatched (Todo — P3)
+
 ## Already tracked (no new issue — reference only)
 
 - [ ] #2 / #3 / #4 — External DB: env-driven selection → one-shot migration tool → compose/docs (Todo; #3/#4 blocked by #2)
