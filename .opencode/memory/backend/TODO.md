@@ -26,8 +26,22 @@
 - Live-capture design spec is FROZEN (main @ 26ae594): implementation must not
   re-litigate settled decisions (`plans/2026-12-02-live-capture-design.md`).
 
+## Release status
+
+- **v1.16.0 SHIPPED 2026-12-14** — tag + release pipeline run 49306557240
+  (Gates/Build/GitHub Release/FTP/Docker ✓; final Smoke job CANCELLED because
+  the demo hung mid-deploy → #67; all release artifacts valid). Demo + local
+  cluster verified `/api/config` 1.16.0 (digest `cec81025`); pack
+  `netvisor-deploy-pack-all-2026-12-14-1535.zip` sent to the minipc (rebuilt
+  agent binary — NV + agents must deploy together).
+- **Next feature: #32 — per-host stop buttons (P1).** Per status discipline,
+  set its project Status → In Progress when its branch is created.
+- main @ `25c21f2`, in sync with origin.
+
 ## Open items (indexed by issue)
 
+- [ ] #32 — Per-task (per-host) stop: backend endpoint + dialer plumbing + FE TaskRow (Todo — NEXT, P1)
+- [ ] #67 — Shared hosting: v1.16.0 FTP deploy caused a transient full-app hang (needs-triage)
 - [ ] #33 — Mission start/stop reliability remainder (stuck stopping, slot hold, sweep blind spot) (Todo)
 - [ ] #34 — cBPF capture filter does not match on WiFi interfaces (Todo)
 - [ ] #35 — First-mission chicken-and-egg (needs-triage; largely resolved by #15/#16 + liveness probe — verify, then close)
@@ -53,8 +67,7 @@
 - [ ] #2 / #3 / #4 — External DB: env-driven selection → one-shot migration tool → compose/docs (Todo; #3/#4 blocked by #2)
 - [ ] #30 — dialer: `send_pending_offers` awaits `writer.drain()` without a timeout (Todo)
 - [ ] #31 — logging: no rotation on `/app/logs/netvisor.log` (Todo)
-- [ ] #32 — Per-task (per-host) stop: backend endpoint + dialer plumbing + FE TaskRow (Todo)
-- [ ] #8 — Multi-host live-capture reliability campaign (parent, CLOSED; Wave 1 shipped v1.15.0; Wave 2 merged 6fc19fb — v1.16.0 push/release pending user OK per the warn+wait rule)
+- [x] #8 — Multi-host live-capture reliability campaign (parent; Wave 1 = v1.15.0, Wave 2 = v1.16.0 SHIPPED 2026-12-14)
 
 ## Done (shipped — closed issues where created; full stories in session logs + CHANGELOG)
 

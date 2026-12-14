@@ -3,6 +3,98 @@
 Running log of work sessions for the NetVisor backend.
 Read this file at the start of every session for context.
 
+## 2026-12-14 — v1.16.0 RELEASED (Wave 2 → prod) + demo incident + TODO corpus migrated to GitHub issues (main @ `25c21f2`)
+
+> Continuation of the 2026-12-13 close-out: the user OK'd the
+> push/release, Wave 2 shipped to prod as v1.16.0, the demo had a
+> transient full-app hang around the deploy, and the whole TODO
+> corpus became GitHub issues + a populated roadmap board.
+
+**Theme 1 — v1.16.0 RELEASED:** version bump + CHANGELOG v1.16.0
+(`51d4d66`); upkeep round (README + diagrams: multi-host dispatch
+diagram fully FIXED, agent mission-run flow updated to
+prepare→release, live-capture end-to-end with
+pre-flight/arm/release) (`11fe156`); pack README template upgraded
+(v1.16.0 notes + VERSION COUPLING warning + updated acceptance
+tests) (`3ea1501`→`31f0aee`). main pushed, **tag v1.16.0** → release
+pipeline run 49306557240. Outcome: Gates ✓, Build ✓, GitHub Release
+created (2 assets), FTP deploy ✓, Docker build+smoke+push ✓ — the
+final Smoke test job ended CANCELLED (the demo was hanging at that
+moment; run conclusion "cancelled"). **All release artifacts are
+valid.**
+
+**Theme 2 — Demo incident + recovery:** after the FTP deploy the
+demo TIMED OUT on every endpoint — a transient full-app hang
+(suspected mid-deploy restart race or stdout-pipe blocking). The
+operator restarted the backend ("had to restart be") — recovered.
+Verified live: /health ok, /api/config = 1.16.0 with the three new
+caps fields (maxMissionDurationSec 900 / maxHostsPerMission 10 /
+maxMissionBytes 314572800). Follow-up issue **#67** (filed at this
+close-out — see Gotchas). The Google OAuth login break reported
+earlier: root cause UNRESOLVED (backend endpoint verified alive +
+config serving the client ID; backend log evidence still needed from
+the operator if it recurs).
+
+**Theme 3 — Deployments + pack:** local cluster redeployed to
+v1.16.0 (digest `cec81025`, verified /api/config 1.16.0). Pack sent
+to the minipc: `netvisor-deploy-pack-all-2026-12-14-1535.zip` (128M,
+digest `cec81025`, git SHA `a8dc058`) — carries the REBUILT agent
+binary (self-traffic exclusion + arm/release protocol) and the
+updated pack README with the VERSION COUPLING warning (NV + agents
+must deploy together).
+
+**Theme 4 — TODO corpus → GitHub issues:** 34 issues **#33–#66**
+created; shipped items closed as Done; TODO files rewritten as
+INDEXES (backend 1246→60 lines, frontend 692→45); AGENTS.md rule
+"TODO files are an index, not a tracker" (`a8dc058`). Bogus **#63**
+closed (claimed capture-host-selection unmerged — it was
+squash-merged `34f64b4`). Project board "NetVisor roadmap" fully
+populated with Area/Layer/Status/P1–P3 labels (required a classic
+PAT one-shot via `GH_TOKEN`; the fine-grained PAT lacks Projects
+V2). Per-host stop buttons = issue **#32** (P1 — next feature).
+
+**Theme 5 — Agent config:** global AGENTS.md created
+(`C:\Users\Byczki\.config\opencode\AGENTS.md`): portable rules
+(branch lifecycle, review gate, verification discipline,
+TODO-as-index + status discipline, upkeep loop, memory pattern, prod
+safety) — new projects inherit automatically. New repo AGENTS.md
+rule "Status discipline" (project Status → In Progress the moment a
+branch is created; Done on merge) committed `25c21f2`.
+
+**Gotchas (new this session):**
+
+- `gh issue create` with a multi-line `--body` breaks in PowerShell
+  (argument splitting) — use `--body-file`.
+- The orchestrator's follow-up issue creation failed SILENTLY: at
+  close-out time no hang issue existed (max issue was #66) — #67 was
+  created retroactively by the session-log agent. LESSON: verify the
+  `gh issue create` URL output before assuming an issue exists.
+- A release-run conclusion of "cancelled" (smoke job) does NOT mean
+  broken artifacts — the v1.16.0 run's artifacts were all green;
+  only the post-deploy smoke died with the hanging demo.
+- Board population again required the classic PAT (fine-grained PAT
+  lacks Projects V2) — same constraint as 2026-12-13.
+
+**Branch state:** main @ `25c21f2` = pushed (in sync with origin).
+Tag `v1.16.0` → release green modulo the cancelled smoke job. No
+work branches open. Issues open: #2–#6, #30–#62, #64, #67 (closed
+this round: #63 bogus, #65/#66 done).
+
+**Next:**
+
+1. **#32 per-host stop buttons (P1)** — next feature; per status
+   discipline, set its project Status → In Progress when the branch
+   is created.
+2. **#67** — if the demo hang recurs: capture backend logs BEFORE
+   restarting; verify `NETVISOR_LOG_STDOUT=false` in /backend/.env
+   at deploy time. Needs a project-board entry (classic-PAT
+   one-shot).
+3. OAuth login break: get backend log evidence from the operator if
+   it recurs (tracked under the #62 umbrella).
+4. Outstanding user TODOs from 2026-12-13: revoke the classic PAT
+   (once no more board one-shots are needed); SSH-verify the demo
+   `.env` fix.
+
 ## 2026-12-13 — MULTI-HOST CAMPAIGN: Wave 1 shipped + RELEASED v1.15.0; Wave 2 ALL MERGED LOCALLY (main @ `6fc19fb`, 3 commits ahead of origin — push HELD for user OK)
 
 > Orchestrator session. One massive session: session export →
