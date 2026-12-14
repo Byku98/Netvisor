@@ -39,16 +39,14 @@
   cluster verified `/api/config` 1.16.0 (digest `cec81025`); pack
   `netvisor-deploy-pack-all-2026-12-14-1535.zip` sent to the minipc (rebuilt
   agent binary — NV + agents must deploy together).
-- **Next (Fire Brigade order): #76 → #75 → #33.** Per status discipline, set
-  the issue's project Status → In Progress at branch creation — NOTE:
-  currently blocked, the active fine-grained PAT lacks user-Projects scope
-  (see session log 2026-12-14 evening).
+- **Fire Brigade complete:** 4 of 4 issues closed. Next milestone:
+  Don't Ship Garbage (#38, #42, #67).
 - **Priority ladder = milestones (2026-12-14 evening):** 🔥 Fire Brigade →
   🧯 Don't Ship Garbage → 🎣 Finish What We Started → 🚰 Plumbing & Wires →
   🪚 Sanding the Edges → 🏺 The Attic (🤙 Waiting on You = user-blocked).
   Epics remain as grouping issues #68–#74.
-- main @ `d3f1502` (code: #5 squash-merge) + close-out docs commits on top,
-  pushed to origin.
+- `98603e3` (#76), `acf5998` (#75), and `241287c` (#33 diagram)
+  were pushed to `main` after v1.16.0. No new release tag.
 
 ## Open items (indexed by issue)
 
@@ -58,7 +56,7 @@
 
 - [ ] #32 — Per-task (per-host) stop: backend endpoint + dialer plumbing + FE TaskRow (Todo — NEXT, P1)
 - [ ] #67 — Shared hosting: v1.16.0 FTP deploy caused a transient full-app hang (needs-triage)
-- [ ] #33 — Mission start/stop reliability remainder (stuck stopping, slot hold, sweep blind spot) (Todo)
+- [x] #33 — Mission start/stop reliability remainder (fixed in v1.14.2; verified and closed)
 - [ ] #34 — cBPF capture filter does not match on WiFi interfaces (Todo)
 - [ ] #35 — First-mission chicken-and-egg (needs-triage; largely resolved by #15/#16 + liveness probe — verify, then close)
 - [ ] #36 — External-CA mode: config switch + dialer client cert + rotation docs (Todo)
@@ -85,8 +83,7 @@
 > (vendor MDs attached to #75; raw logs kept local, never committed).
 > Root causes of #75/#76 verified in code by explorer research same day.
 
-- [ ] #75 — Dialer frame desync: ping-timeout cancels frame read mid-body → FrameError kills ALL agent connections on multi-host missions (root cause verified: `dialer.py` `_session_loop` `wait_for(read_frame)`; live on main) (Todo — P1)
-- [ ] #76 — Agent: `buffer_bytes` (2 MiB) < `chunk_max_bytes` (5 MiB) in shipped config → oversize drops of 2–5 MB chunks during outages (Todo — P1)
+- [x] #75 — Dialer frame desync: preserve frame reads across heartbeat ticks (merged `acf5998`, closed)
 - [ ] #77 — Dropped chunks not reflected in task final state + byte-counter mismatch (agent/bundled/disk/merged) (Todo — P2)
 - [ ] #78 — Self-capture feedback loop: unfiltered capture ingests the agent→NV chunk stream (Todo — P2)
 - [ ] #79 — Ansible agent role fixes (openssl_csr param, become for CSR lookup, systemd unit, README CA claim) (Todo — P2)
@@ -102,6 +99,7 @@
 
 ## Done (shipped — closed issues where created; full stories in session logs + CHANGELOG)
 
+- [x] #76 — Agent chunk buffer default and startup validation (closed, merged to main as `98603e3`)
 - [x] #65 — Capture limits in /api/config — shipped in v1.16.0 (6fc19fb)
 - [x] #66 — Manifest API path to the agent registry — shipped via #14 (v1.15.0)
 - [x] Capture branches 1–3 + agent liveness probe + stage-3 deploy pack + 10-secret fix — merged (873bdff / 63c62fe / 46de066 / 67192f6 / 418617e / 930bc46), releases v1.14.1–v1.15.0

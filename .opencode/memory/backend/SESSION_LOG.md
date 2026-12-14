@@ -3,6 +3,27 @@
 Running log of work sessions for the NetVisor backend.
 Read this file at the start of every session for context.
 
+## 2026-12-14 — Fire Brigade complete
+
+- **Done.** #76 and #75 were fixed and merged as `98603e3` and `acf5998`.
+  #33 was confirmed fixed by `8e0023a` in v1.14.2; its stale mission-stop
+  diagram was corrected in `241287c`. All three issues are closed and
+  marked Done on the personal roadmap. Fire Brigade is 4 of 4 closed.
+- **Verification.** Agent `go test ./... -count=1` passed 11 test packages
+  for #76. Backend `pytest -q` passed 626 tests and Ruff passed for #75.
+  Final #75 heartbeat regression passed with the real in-memory codec.
+  For #33, the Go unknown-stop wire test and three focused backend tests
+  passed. Frontend `npx.cmd tsc --noEmit` and `npx.cmd vite build` passed
+  during #76. The #75 review findings were addressed before merge.
+- **Branch state.** `main` is pushed through `241287c`; local work
+  branches were deleted after their squash merges and their origin refs
+  remain. No release tag or deployment was created.
+- **Gotchas.** GitHub rejected draft PR creation despite the classic PAT
+  reporting `repo` and `project` scopes. Reviewed branches were merged
+  locally. #76's archived PoC did not contain the deployed agent config.
+- **Next.** Don't Ship Garbage: #38, #42, and #67. The repository's
+  production/demo approval gate applies before any release tag.
+
 ## 2026-12-14 (evening) — vendor PoC package parsed → 7 issues #75–#81; backlog tiered into funny milestones; #5 DELETE-no-auth fixed & merged
 
 **Done:**
