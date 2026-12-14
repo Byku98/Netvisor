@@ -93,6 +93,13 @@ prod/demo" umbrella issue (#62), not into TODO prose. Binding operational
 rules (warn-before-prod-push, migration-CHANGELOG flag, deploy stages) stay
 in the TODO files under "Operational rules".
 
+**Status discipline (2026-12-14):** the moment work starts on an issue —
+i.e. BEFORE or at the same step as creating its branch — set the issue's
+project **Status to "In Progress"** (via `gh`/GraphQL on the "NetVisor
+roadmap" project). When the work merges, set **"Done"** (or close the
+issue). An issue sitting in "Todo" while a branch for it exists is a bug
+in our process.
+
 ### Triage labels
 
 Default five-role triage vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
