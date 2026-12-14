@@ -3,7 +3,7 @@
 Running log of work sessions for the NetVisor backend.
 Read this file at the start of every session for context.
 
-## 2026-12-14 (later) — ADDENDUM: roadmap board COMPLETE + labeling discipline rule (docs @ `c49fb91`)
+## 2026-12-14 (later) — ADDENDUM: roadmap board COMPLETE + labeling discipline rule (docs-only)
 
 > Post-close-out addendum to the v1.16.0 entry below — only the events
 > AFTER that entry was written. No code changes; docs commits on main.
@@ -39,8 +39,8 @@ operations run one-shot via the classic PAT + `GH_TOKEN`; straggler
 item-add/field failures needed retries before the board was truly
 complete (verify the board, don't trust one pass).
 
-**Branch state:** main @ `c49fb91`, HEAD == origin/main after this
-docs commit (all docs commits pushed). Branch lifecycle already
+**Branch state:** main in sync with origin/main, including this
+entry's own docs commit (sha in `git log`). Branch lifecycle already
 settled earlier today: 138 archive branches deleted;
 push-at-creation / delete-after-merge is convention.
 
