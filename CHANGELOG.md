@@ -2,7 +2,77 @@
 
 All notable changes to NetVisor. Format: keep-a-changelog; semver tags.
 
-## v1.15.0 — 2026-12-13 (unreleased)
+## v1.16.0 — 2026-12-14 (unreleased)
+
+> **DATABASE MIGRATIONS**: none beyond v1.14.0.
+>
+> **VERSION COUPLING**: this release changes the capture mission flow
+> (arm → release). NetVisor and the capture agents must be deployed
+> TOGETHER — the new agent prepares on accept and waits for the release
+> frame; the new NV always sends it. Older agents paired with this NV
+> (or vice versa) will not complete missions.
+
+> Wave 2 of the multi-host live-capture campaign (GitHub parent #8):
+> synchronized start, the finalize memory fix, and capture self-traffic
+> exclusion. Every fix landed through the two-axis review gate.
+
+### Added
+
+- **Two-phase synchronized mission start (#16)**: a multi-host mission
+  now ARMS first — every selected agent accepts and prepares its capture
+  — and when all have armed (or the 60 s arm timeout fires), NetVisor
+  sends the new `MISSION_RELEASE` frame and all hosts start capturing
+  together. The "simultaneous snapshot of the whole tenant" is no longer
+  defeated by dial/backoff stagger. Partial arm: the armed hosts release
+  and stragglers fail with a distinct `did not arm within {N}s` detail
+  (no more misleading "mission unknown to this agent"); zero armed fails
+  the whole mission. Refusals settle the arm phase immediately so healthy
+  hosts are never delayed by a host that can never arm. One arm phase per
+  mission lifetime, enforced (a post-release re-dispatch can never re-arm
+  a timer that would fail live captures). The release frame is
+  mTLS-authenticated but not ed25519-signed — the signed offer already
+  authorized window/limits; the release only chooses the start moment.
+- **Pre-flight hard block at mission create (#16)**: every task's agent
+  must be `online` at create time; otherwise the API returns a per-host
+  reason list (`[{agent_cn, reason}]`) that the UI renders as a panel —
+  no more queued-to-offline tasks ending in confusing failures.
+- **N-host caps (#29)**: `capture_max_hosts_per_mission` (default 10)
+  enforced at create; per-task `max_bytes` is now mission-budget-aware —
+  `min(capture_max_mission_bytes, capture_max_mission_bytes_total /
+  host_count)` with `capture_max_mission_bytes_total` default 300 MiB —
+  so an 11-host mission can no longer commit to 11 × 100 MB. `/api/config`
+  serves `maxMissionDurationSec`, `maxHostsPerMission`,
+  `maxMissionBytes` and the UI consumes them (no more hardcoded 900 s).
+- **Armed-state UI (#28)**: the mission view labels the arm phase
+  ("Armed / awaiting start"), renders per-host pre-flight failure
+  reasons, and shows arm-timeout notes in task details.
+
+### Changed
+
+- **Agent capture self-traffic exclusion (#18)**: the agent no longer
+  captures its own NV transport (both directions on its listen port) —
+  including for capture-everything missions. Previously the chunk stream
+  fed back into the capture (18 KB → 244 KB chunks in 30 s; a DB host
+  hit the 5 MB chunk cap in seconds). Enforced at BOTH capture layers
+  (kernel BPF + userspace matcher); the signed mission payload is
+  unchanged; the agent's config now rejects `listen_addr` values whose
+  port the agent cannot identify (`:0`, service-name ports like
+  `:http`), which would silently disable the exclusion and make the
+  agent undialable.
+- **Logging behavior on container/shared-host deployments** (carried
+  from v1.15.0's stdout change): `NETVISOR_LOG_STDOUT=false` remains the
+  documented escape hatch for shared hosting.
+
+### Fixed
+
+- **Finalize memory (#17)**: mission finalize no longer loads the merged
+  pcap and the full parsed packet list into RAM (peak went from ≥ 200% of
+  capture size to ~13%) — the root cause of the 11-host OOM crash loop.
+  Merge (mergecap or a streaming scapy fallback), hashing, blob storage
+  and the topology fold are all streaming; the boot retry-finalize path
+  uses the same pipeline.
+
+## v1.15.0 — 2026-12-13
 
 > **DATABASE MIGRATIONS**: none beyond v1.14.0.
 
