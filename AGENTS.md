@@ -80,6 +80,19 @@ Nothing is "done" until all six surfaces agree.
 
 GitHub Issues in `Byku98/Netvisor` (via `gh` CLI); repo memory (`.opencode/memory/*/SESSION_LOG.md` + `TODO.md`) stays separate — see the sync rules in the tracker doc. See `docs/agents/issue-tracker.md`.
 
+#### TODO files are an index, not a tracker (2026-12-14)
+
+Every actionable TODO item lives as a GitHub issue (the TODO files in
+`.opencode/memory/*/TODO.md` are an index of issues with statuses, not a
+tracker — open or historical, nothing actionable may exist only in a TODO
+file). New work: create the issue first, then reference it in the TODO index
+(`- [ ] #<n> — <short title> (status)`). The GitHub Project ("NetVisor
+roadmap", users/Byku98/projects/1) carries Area/Wave/Status for every item.
+Items that only the human can perform go into the "User actions pending on
+prod/demo" umbrella issue (#62), not into TODO prose. Binding operational
+rules (warn-before-prod-push, migration-CHANGELOG flag, deploy stages) stay
+in the TODO files under "Operational rules".
+
 ### Triage labels
 
 Default five-role triage vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
