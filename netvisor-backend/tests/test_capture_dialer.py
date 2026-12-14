@@ -2633,6 +2633,48 @@ async def _run_session_briefly(conn, reader, writer, seconds: float) -> None:
 
 
 class TestSessionLoop:
+    def test_pending_read_survives_ping_and_shuts_down_cleanly(self, monkeypatch):
+        monkeypatch.setattr(settings, "capture_heartbeat_interval_sec", 1)
+        conn = dialer_module.AgentConnection("agent-x")
+
+        async def scenario():
+            ping_sent = asyncio.Event()
+            next_read_started = asyncio.Event()
+            next_read_exited = asyncio.Event()
+            read_calls = 0
+
+            async def read_frame(_reader):
+                nonlocal read_calls
+                read_calls += 1
+                if read_calls == 1:
+                    await ping_sent.wait()
+                    return frame_codec.PONG, _json_bytes({"type": "pong", "seq": 1})
+                next_read_started.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    next_read_exited.set()
+
+            async def signal_ping():
+                ping_sent.set()
+
+            writer = _StubWriter()
+            monkeypatch.setattr(frame_codec, "read_frame", read_frame)
+            monkeypatch.setattr(writer, "drain", signal_ping)
+            task = asyncio.create_task(conn._session_loop(asyncio.StreamReader(), writer))
+            try:
+                await asyncio.wait_for(next_read_started.wait(), timeout=5.0)
+                assert _frame_types(writer) == [frame_codec.PING]
+                assert conn._pings_outstanding == {}
+                assert conn._pong_mismatches == 0
+            finally:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+            assert next_read_exited.is_set()
+
+        asyncio.run(scenario())
+
     def test_ping_fires_on_fixed_interval_despite_traffic(self, monkeypatch):
         """Unit-level regression for the fixed-interval cadence: buffered
         agent frames are consumed instantly while pings still fire every

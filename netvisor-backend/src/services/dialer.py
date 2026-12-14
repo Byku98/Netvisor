@@ -1752,53 +1752,61 @@ class AgentConnection:
         heartbeat = max(1, settings.capture_heartbeat_interval_sec)
         next_ping = time.monotonic() + heartbeat
         last_flush = time.monotonic()
-        while True:
-            now = time.monotonic()
-            timeout = max(0.0, next_ping - now)
-            if self._pings_outstanding:
-                pong_deadline = min(self._pings_outstanding.values())
-                timeout = min(timeout, max(0.0, pong_deadline - now))
-            try:
-                frame_type, payload = await asyncio.wait_for(
-                    frame_codec.read_frame(reader), timeout=timeout
-                )
-            except TimeoutError:
+        # A heartbeat can fall between reading the header and the body.
+        # Keep that read pending across ticks so the next read starts at a
+        # frame boundary.
+        frame_read = asyncio.create_task(frame_codec.read_frame(reader))
+        try:
+            while True:
                 now = time.monotonic()
-                if self._pings_outstanding and now >= min(
-                    self._pings_outstanding.values()
-                ):
-                    raise _SessionFailed(
-                        f"no pong within {PONG_TIMEOUT_SEC}s (dead connection)"
-                    ) from None
-                # Fixed-interval ping (PROTOCOL.md section 2): sent
-                # regardless of inbound traffic.
-                self._ping_seq += 1
-                self._pings_outstanding[self._ping_seq] = now + PONG_TIMEOUT_SEC
-                await self._send_json(
-                    writer,
-                    frame_codec.PING,
-                    {
-                        "type": "ping",
-                        "seq": self._ping_seq,
-                        "ts": mission_protocol.rfc3339_utc(datetime.now(UTC)),
-                    },
-                )
-                next_ping = time.monotonic() + heartbeat
-                continue
-            except ConnectionError:
-                # Transport EOF/reset after a working session: a CLEAN
-                # session end (the reconnect backoff resets); protocol
-                # errors take the _SessionFailed path instead.
-                return
-            self._last_seen = datetime.now(UTC)
-            if frame_type != frame_codec.PONG:
-                # Any non-pong frame proves the pipe alive: pings that
-                # were in flight count as answered-by-implication.
-                self._pings_outstanding.clear()
-            if time.monotonic() - last_flush >= LAST_SEEN_FLUSH_SEC:
-                last_flush = time.monotonic()
-                await asyncio.to_thread(_refresh_last_seen, self.cn)
-            await self._handle_frame(writer, frame_type, payload)
+                timeout = max(0.0, next_ping - now)
+                if self._pings_outstanding:
+                    pong_deadline = min(self._pings_outstanding.values())
+                    timeout = min(timeout, max(0.0, pong_deadline - now))
+                frame_ready = False
+                if timeout > 0:
+                    done, _ = await asyncio.wait((frame_read,), timeout=timeout)
+                    frame_ready = bool(done)
+                if not frame_ready:
+                    now = time.monotonic()
+                    if self._pings_outstanding and now >= min(
+                        self._pings_outstanding.values()
+                    ):
+                        raise _SessionFailed(
+                            f"no pong within {PONG_TIMEOUT_SEC}s (dead connection)"
+                        )
+                    # Send the fixed-interval ping even when frames are ready.
+                    self._ping_seq += 1
+                    self._pings_outstanding[self._ping_seq] = now + PONG_TIMEOUT_SEC
+                    await self._send_json(
+                        writer,
+                        frame_codec.PING,
+                        {
+                            "type": "ping",
+                            "seq": self._ping_seq,
+                            "ts": mission_protocol.rfc3339_utc(datetime.now(UTC)),
+                        },
+                    )
+                    next_ping = time.monotonic() + heartbeat
+                    continue
+                try:
+                    frame_type, payload = frame_read.result()
+                except ConnectionError:
+                    # A transport EOF/reset ends a working session cleanly.
+                    return
+                self._last_seen = datetime.now(UTC)
+                if frame_type != frame_codec.PONG:
+                    # Any non-pong frame proves the pipe alive: pings that
+                    # were in flight count as answered-by-implication.
+                    self._pings_outstanding.clear()
+                if time.monotonic() - last_flush >= LAST_SEEN_FLUSH_SEC:
+                    last_flush = time.monotonic()
+                    await asyncio.to_thread(_refresh_last_seen, self.cn)
+                await self._handle_frame(writer, frame_type, payload)
+                frame_read = asyncio.create_task(frame_codec.read_frame(reader))
+        finally:
+            frame_read.cancel()
+            await asyncio.gather(frame_read, return_exceptions=True)
 
     async def _handle_frame(
         self, writer: asyncio.StreamWriter, frame_type: int, payload: bytes

@@ -379,7 +379,8 @@ is pending).
   row.
 - ✅ **Live graph & session handoff** — chunks stream into one merged growing
   graph (SSE); on stop, chunks are assembled into a standard session browsable
-  with all the existing tooling.
+  with all the existing tooling. NetVisor keeps receiving the current chunk
+  when it sends a heartbeat.
 - ✅ **Synchronized start (arm → release)** — after you start a mission it
   first **arms**: every selected agent accepts and prepares its capture, and
   only when all hosts are armed (or the 60 s arm timeout fires) does NetVisor

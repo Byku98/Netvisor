@@ -8,6 +8,8 @@ All notable changes to NetVisor. Format: keep-a-changelog; semver tags.
   the 5 MiB chunk cap. Before upgrading an agent with an explicit smaller
   buffer, set `buffer_bytes` to at least `chunk_max_bytes`. The agent rejects
   incompatible settings at startup.
+- **Capture heartbeat (#75)**: a heartbeat tick no longer interrupts a
+  frame that NetVisor is still receiving.
 
 ## v1.16.0 — 2026-12-14
 
