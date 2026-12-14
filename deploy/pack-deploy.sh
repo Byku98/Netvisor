@@ -395,37 +395,44 @@ EOF
     if [ "${WANT_IMAGE}" -eq 1 ]; then
       cat <<'EOF'
 
-## What is new in this image (v1.15.0 - multi-host reliability)
+## What is new in this image (v1.16.0 - synchronized capture start)
 
-Fixes for the multi-host mission failures reported from this deployment
-on 2026-12-10 (all validated against your bug report):
-- Offer race fixed: a multi-host mission now offers to EVERY selected
-  agent (the first accept used to strand the others as failed
-  "mission unknown to this agent").
-- Settlement race fixed: simultaneous stop confirmations no longer leave
-  a mission stuck "running" with no session; stop always settles
-  honestly (second stop returns 409).
-- Orphan sweep heals stranded missions (non-terminal aggregate with all
-  tasks terminal) - your existing stuck missions will finalize
-  themselves after upgrade.
-- Probe/mission connection conflict fixed: the 30s liveness probe no
-  longer occupies the agent's single connection slot when a mission dial
-  must reach it; a busy refusal no longer marks the agent offline.
-- Post-restart recovery: stranded pending offers are re-dispatched by
-  the sweep after an NV restart.
-- Unknown agents (CSR issued, never connected) are now probed: a
-  freshly installed agent flips "online" within one sweep automatically.
-- Logging: the app logs to stdout (kubectl/docker logs work); logs also
-  persist on a new netvisor-logs PVC mounted at /app/logs. NOTE: on
-  shared hosting (Passenger), set NETVISOR_LOG_STDOUT=false - not needed
-  on plain k8s/docker.
+**VERSION COUPLING - READ FIRST: this NV build changed the mission
+flow (arm -> release). Deploy the agent binaries from THIS pack
+together with the NV upgrade - an old agent paired with this NV (or
+the reverse) will NOT complete missions.** NetVisor and the agents
+must move together.
+
+New since v1.15.0 (your deployment reported the underlying failures on
+2026-12-10; all validated and fixed through the two-axis review gate):
+- Two-phase synchronized start: a multi-host mission ARMS first (every
+  selected agent accepts and prepares), then NetVisor releases all of
+  them at once - hosts start capturing together instead of staggered
+  by dial/backoff. Partial arm: the armed hosts release and stragglers
+  fail with a distinct "did not arm within {N}s" detail.
+- Pre-flight at mission create: every task's agent must be online,
+  else the API returns a per-host reason list (the UI renders it).
+- N-host caps: max 10 hosts per mission (configurable); per-host byte
+  budget is now mission-aware (min(100 MB, 300 MB / hosts)).
+- Streaming finalize: mission finalize no longer loads the merged pcap
+  + full packet list into RAM (the 11-host OOM root cause) - large
+  missions finalize in flat memory.
+- Agent self-traffic exclusion: the agent never captures its own NV
+  transport (this killed the chunk-volume feedback loop you observed).
+- Agents in status "unknown" join the probe sweep: a freshly installed
+  agent flips online within one sweep automatically.
+- Manifest approval API (see the Approve section above) - your agents
+  must be approved before missions.
+
+Cluster acceptance tests: see the "Cluster acceptance tests" section
+below (in yamls/netvisor/all packs).
 EOF
     fi
     if [ "${WANT_YAMLS}" -eq 1 ]; then
       cat <<'EOF'
 
 ## Cluster acceptance tests (run after deploy)
-1. Version identity: `GET /api/config` -> "version": "1.15.0" (the tag
+1. Version identity: `GET /api/config` -> "version": "1.16.0" (the tag
    lies - only this field identifies the bytes; do not trust `latest`).
 2. Health: `GET /health` -> {"status":"ok"}; pod Running, no restarts
    after 5 minutes.
@@ -438,13 +445,15 @@ EOF
    connection or probe sweep).
 7. Manifest approval: PUT the manifest for the canary (see above);
    verify `approved_manifest` appears in the agents list.
-8. THE regression test - multi-host mission: create ONE mission
-   selecting 3+ hosts with a port filter; within ~30s ALL tasks must be
-   `running` (this is the exact scenario that failed before: 1 of 11).
+8. THE regression test - multi-host synchronized mission: create ONE
+   mission selecting 3+ hosts with a port filter; the mission should
+   ARM (tasks "starting") and then RELEASE, with hosts starting capture
+   within ~1 second of each other. Within ~45s ALL tasks must be
+   `running` (the pre-v1.16.0 failure was: 1 of 11, the rest stranded).
    Stop it; the mission must finalize into a browsable session.
-9. Simultaneity is still approximate (per-host start may differ by
-   seconds); TRUE synchronized start is planned (issue #16) - do not
-   report stagger as a regression, it is a known planned item.
+9. Re-deploy the AGENT binaries from this pack together with the NV
+   upgrade (version coupling - old agents cannot complete missions
+   against the new NV flow).
 EOF
     fi
     if [ "${WANT_AGENT}" -eq 1 ]; then
