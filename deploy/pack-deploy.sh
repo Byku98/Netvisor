@@ -395,13 +395,23 @@ EOF
     if [ "${WANT_IMAGE}" -eq 1 ]; then
       cat <<'EOF'
 
-## What is new in this image (v1.16.0 - synchronized capture start)
+## v1.16.1 release notes (check the packed image version below)
+
+This pack snapshots the locally available `latest` image without rebuilding
+it. These notes apply only if `/api/config` reports version `1.16.1` after
+deployment. Check the image before using it as a v1.16.1 release pack.
 
 **VERSION COUPLING - READ FIRST: this NV build changed the mission
 flow (arm -> release). Deploy the agent binaries from THIS pack
 together with the NV upgrade - an old agent paired with this NV (or
 the reverse) will NOT complete missions.** NetVisor and the agents
 must move together.
+
+Patch fixes since v1.16.0:
+- Session deletion requires ownership; session API requests send credentials.
+- Heartbeat ticks no longer interrupt frames still being received by NetVisor.
+- Agent default and Ansible buffers now hold a full 5 MiB capture chunk;
+  an explicitly smaller buffer must be raised before upgrading the agent.
 
 New since v1.15.0 (your deployment reported the underlying failures on
 2026-12-10; all validated and fixed through the two-axis review gate):
@@ -432,8 +442,8 @@ EOF
       cat <<'EOF'
 
 ## Cluster acceptance tests (run after deploy)
-1. Version identity: `GET /api/config` -> "version": "1.16.0" (the tag
-   lies - only this field identifies the bytes; do not trust `latest`).
+1. Version identity: `GET /api/config` must report the intended image version
+   (`1.16.1` for this patch). The image tag is mutable; do not trust `latest`.
 2. Health: `GET /health` -> {"status":"ok"}; pod Running, no restarts
    after 5 minutes.
 3. Logs reach the platform: `kubectl logs` (or `docker logs`) shows
