@@ -7,7 +7,7 @@
 //     would exceed the limit, the oldest buffered chunks are dropped
 //     (audit event per drop) until it fits. A single chunk LARGER than the
 //     whole buffer cannot be retained (audit "chunk_oversize_unbuffered");
-//     production configs should set buffer_bytes >= chunk_max_bytes.
+//     agent configuration requires buffer_bytes >= chunk_max_bytes.
 //   - Next yields the oldest non-parked chunk for delivery.
 //   - MarkFailed counts a failed delivery attempt; at max_retries the
 //     chunk is "parked" (kept, but not actively retried).

@@ -12,7 +12,7 @@ func TestDefaultsValidate(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("defaults must validate: %v", err)
 	}
-	if cfg.ChunkSeconds != 5 || cfg.BufferBytes != 2<<20 || cfg.MaxRetries != 4 {
+	if cfg.ChunkSeconds != 5 || cfg.ChunkMaxBytes != 5<<20 || cfg.BufferBytes != 5<<20 || cfg.MaxRetries != 4 {
 		t.Fatalf("design defaults drifted: %+v", cfg)
 	}
 	if cfg.MaxMissionSeconds != 900 || cfg.MaxMissionBytes != 100<<20 || cfg.MaxConcurrent != 2 {
@@ -43,7 +43,7 @@ func TestLoadFileOverridesDefaults(t *testing.T) {
 		t.Fatalf("overrides not applied: %+v", cfg)
 	}
 	// Untouched fields keep defaults.
-	if cfg.BufferBytes != 2<<20 {
+	if cfg.BufferBytes != 5<<20 {
 		t.Fatalf("default buffer lost: %d", cfg.BufferBytes)
 	}
 }
@@ -58,6 +58,29 @@ func TestEnvOverrides(t *testing.T) {
 	}
 	if cfg.ChunkSeconds != 7 || cfg.ListenAddr != ":8443" || cfg.MaxMissionBytes != 200<<20 {
 		t.Fatalf("env overrides not applied: %+v", cfg)
+	}
+}
+
+func TestLoadValidatesEffectiveBufferLimit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agent.json")
+	raw := []byte(`{"chunk_max_bytes": 5242880, "buffer_bytes": 2097152}`)
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NV_AGENT_BUFFER_BYTES", "")
+	t.Setenv("NV_AGENT_CHUNK_MAX_BYTES", "")
+	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "buffer_bytes (2097152) must be at least chunk_max_bytes (5242880)") {
+		t.Fatalf("expected a buffer and chunk size validation error, got %v", err)
+	}
+
+	t.Setenv("NV_AGENT_BUFFER_BYTES", "5242880")
+	if _, err := Load(path); err != nil {
+		t.Fatalf("equal effective buffer and chunk limits must validate: %v", err)
+	}
+
+	t.Setenv("NV_AGENT_CHUNK_MAX_BYTES", "6291456")
+	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "buffer_bytes (5242880) must be at least chunk_max_bytes (6291456)") {
+		t.Fatalf("expected the environment chunk limit to be validated, got %v", err)
 	}
 }
 

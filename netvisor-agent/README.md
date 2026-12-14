@@ -122,7 +122,7 @@ overrides on top. Reference template: `deploy/ansible/templates/agent.json.j2`.
 | `chunk_seconds` | `5` | chunk rotation by time |
 | `chunk_max_bytes` | `5242880` | chunk rotation by compressed size |
 | `snaplen` | `65535` | capture snap length |
-| `buffer_bytes` | `2097152` | per-mission rolling buffer (2 MiB) |
+| `buffer_bytes` | `5242880` | per-mission rolling buffer (5 MiB) |
 | `max_retries` | `4` | delivery attempts per chunk before parking |
 | `ack_timeout_ms` | `3000` | per-chunk ack wait |
 | `orphan_buffer_seconds` | `300` | retention of orphaned buffers |
@@ -137,6 +137,11 @@ overrides on top. Reference template: `deploy/ansible/templates/agent.json.j2`.
 Validation is strict (see `internal/config/config.go`) — invalid values are
 rejected at startup, never silently clamped.
 
+The agent requires `buffer_bytes >= chunk_max_bytes` so the rolling buffer
+can hold a full-size chunk if delivery fails. Before upgrading a deployment
+that still explicitly sets `buffer_bytes` to 2 MiB with the 5 MiB chunk cap,
+update its JSON or environment configuration.
+
 ### Allowlist manifest
 
 ```json
@@ -149,9 +154,7 @@ rejected at startup, never silently clamped.
 
 `allow_unfiltered_capture` (default **false**) is the only way a
 `capture_all` mission may run. Keep it false wherever the approved-port
-guarantee matters. Note `buffer_bytes` should be ≥ `chunk_max_bytes` so a
-single undelivered chunk always fits the buffer (an oversized chunk is
-dropped with an audit event instead of being retained).
+guarantee matters.
 
 ## Runtime behavior (what NV sees)
 
@@ -166,9 +169,9 @@ watchdog timing and refusal codes. Summary:
    refuses (refusal = explicit error + audit).
 3. During a mission the agent captures on the requested interfaces (AF_PACKET,
    optional compiled BPF attached + userspace matcher always applied), cuts
-   gzipped pcap chunks (5 s / 5 MB, whichever first) and streams them to NV;
+   gzipped pcap chunks (5 s / 5 MiB, whichever first) and streams them to NV;
    chunks are freed **only after NV acks** (ack-then-delete, 4 retries,
-   2 MiB rolling buffer, overflow drops oldest + audit).
+   5 MiB rolling buffer, overflow drops oldest + audit).
 4. NV must ping at least every 5 s; 3 missed pings → the agent stops the
    capture itself, keeps buffered chunks, marks the mission orphaned.
 5. Every transition is audited locally (JSONL) and to syslog/journald.

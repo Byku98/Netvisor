@@ -357,6 +357,9 @@ version-stamped from the git tag, and **NetVisor and the agents must be
 deployed together** — the mission flow changed to arm → release in v1.16.0,
 and mixed old/new versions will not complete missions.
 
+Before upgrading an agent with a custom configuration, set `buffer_bytes`
+to at least `chunk_max_bytes`. The shipped defaults use 5 MiB for both.
+
 **Agent status is fully automatic** — no manual refresh or restart needed:
 online agents are probed every 30 s, a freshly installed agent comes
 **online within one sweep**, and not-yet-installed agents stay **unknown**

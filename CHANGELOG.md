@@ -2,6 +2,13 @@
 
 All notable changes to NetVisor. Format: keep-a-changelog; semver tags.
 
+## Unreleased
+
+- **Agent chunk buffering (#76)**: the default and Ansible buffer now match
+  the 5 MiB chunk cap. Before upgrading an agent with an explicit smaller
+  buffer, set `buffer_bytes` to at least `chunk_max_bytes`. The agent rejects
+  incompatible settings at startup.
+
 ## v1.16.0 — 2026-12-14
 
 > **DATABASE MIGRATIONS**: none beyond v1.14.0.
