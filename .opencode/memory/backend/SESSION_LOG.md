@@ -3,6 +3,43 @@
 Running log of work sessions for the NetVisor backend.
 Read this file at the start of every session for context.
 
+## 2026-12-14 (end of day) — ADDENDUM 2: issue board reorganized into 7 epics + milestones (docs-only)
+
+> Post-close-out addendum to the "roadmap board COMPLETE" entry below —
+> only the epic reorganization that happened after it. No code changes;
+> pure issue-board work.
+
+**Done:**
+
+- **Board reorganized into 7 epics + milestones** (user request:
+  "validate open issues, group them, create milestones, tasks as
+  subtasks"). Epics created, all on "NetVisor roadmap" Status=Todo:
+  **#68** Capture reliability & agent hardening (children #33 #34 #35
+  #36 #37 #39) · **#69** Capture UX completion (#32 #52 #40 #53) ·
+  **#70** AI analysis (AIA) (#45 #54) · **#71** Frontend quality &
+  polish (#56 #41 #43 #61 #64 #57 #59 #58, #55 deferred) · **#72**
+  Platform & data (#2 #3 #4 #49) · **#73** Security hardening (#5
+  #44) · **#74** Infra & release hygiene (#38 #42 #46 #47 #50 #51 #60
+  #67 #6).
+- **7 matching milestones** created (same names, no due dates); all 36
+  children assigned and verified as native sub-issues (6/4/2/9/4/2/9 —
+  all read back correct). #62 (user-actions umbrella) and
+  #30/#31/#48 deliberately left standalone.
+- **Hygiene:** temp scripts containing the classic PAT deleted from
+  `%TEMP%\opencode\epics\`.
+
+**Gotchas:** classic-PAT revocation still pending on the user side.
+
+**Branch state:** main @ latest docs commit (HEAD == origin/main,
+clean). Nothing code-side changed in this addendum — pure issue-board
+reorganization.
+
+**Next:** #32 per-host stop (P1, Epic B) or #5 DELETE-no-auth (P1,
+Epic F) — per status discipline, set project Status → In Progress at
+branch creation.
+
+---
+
 ## 2026-12-14 (later) — ADDENDUM: roadmap board COMPLETE + labeling discipline rule (docs-only)
 
 > Post-close-out addendum to the v1.16.0 entry below — only the events

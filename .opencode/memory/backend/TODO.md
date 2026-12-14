@@ -45,6 +45,10 @@
 
 ## Open items (indexed by issue)
 
+> Epic grouping (2026-12-14 EOD): open issues are native sub-issues of
+> epics #68–#74 (matching milestones, no due dates) on "NetVisor
+> roadmap"; #62 and #30/#31/#48 deliberately standalone.
+
 - [ ] #32 — Per-task (per-host) stop: backend endpoint + dialer plumbing + FE TaskRow (Todo — NEXT, P1)
 - [ ] #67 — Shared hosting: v1.16.0 FTP deploy caused a transient full-app hang (needs-triage)
 - [ ] #33 — Mission start/stop reliability remainder (stuck stopping, slot hold, sweep blind spot) (Todo)
