@@ -36,7 +36,7 @@
   agent binary — NV + agents must deploy together).
 - **Next feature: #32 — per-host stop buttons (P1).** Per status discipline,
   set its project Status → In Progress when its branch is created.
-- main @ `25c21f2`, in sync with origin.
+- main @ `37df564` (close-out log committed), in sync with origin.
 
 ## Open items (indexed by issue)
 

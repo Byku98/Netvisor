@@ -75,7 +75,9 @@ branch is created; Done on merge) committed `25c21f2`.
 - Board population again required the classic PAT (fine-grained PAT
   lacks Projects V2) — same constraint as 2026-12-13.
 
-**Branch state:** main @ `25c21f2` = pushed (in sync with origin).
+**Branch state:** main @ `37df564` = pushed (in sync with origin;
+includes `25c21f2` status-discipline docs + `f03e078` CHANGELOG
+"v1.16.0 released" marker that landed between sessions).
 Tag `v1.16.0` → release green modulo the cancelled smoke job. No
 work branches open. Issues open: #2–#6, #30–#62, #64, #67 (closed
 this round: #63 bogus, #65/#66 done).
