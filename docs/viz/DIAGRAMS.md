@@ -30,7 +30,7 @@ Edit the JSON, then regenerate with this project's `project-viz` renderer.
 9. [Process: capture agent mission run (implemented)](#9-process-capture-agent-mission-run-implemented)
 10. [Process: live capture end-to-end](#10-process-live-capture-end-to-end)
 11. [Process: NV mission pipeline (Branch 2 backend)](#11-process-nv-mission-pipeline-branch-2-backend)
-12. [Process: mission stop & known gaps (live findings)](#12-process-mission-stop--known-gaps-live-findings)
+12. [Process: mission stop and recovery](#12-process-mission-stop-and-recovery)
 13. [Process: multi-host mission dispatch (POC findings)](#13-process-multi-host-mission-dispatch-poc-findings)
 
 ---
@@ -413,36 +413,33 @@ flowchart TB
 ```
 </details>
 
-## 12. Process: mission stop &amp; known gaps (live findings)
+## 12. Process: mission stop and recovery
 
-*stop-semantics + sweep-criteria fixes shipped in v1.15.0 (stop force-settle #21, sweep heal #20) — see 'Process: multi-host mission dispatch (POC findings)'*
+*Mission stop reliability shipped in v1.14.2 (8e0023a): unknown-stop terminal status, connectivity-independent sweep, and slot release; #33 closed after focused verification.*
 
-![Process: mission stop &amp; known gaps (live findings)](svg/12-mission-stop-known-gaps.svg)
+![Process: mission stop and recovery](svg/12-mission-stop-and-recovery.svg)
 <details><summary>Mermaid source</summary>
 ```mermaid
 flowchart TB
   classDef impl fill:#e9f7ef,stroke:#2f9e5f,color:#14532d
-  classDef planned fill:#e8f0fc,stroke:#4a7fd4,color:#1e3a8a
-  classDef future fill:#fdf5e0,stroke:#c99a35,color:#854d0e,stroke-dasharray:5 4
   classDef ext fill:#f1f3f7,stroke:#aab2bf,color:#374151
 
-  U(["Operator presses STOP"])
-  U --> API["POST /missions/id/stop"]
-  API --> LIVE{"Agent connection alive?"}
-  LIVE -->|"yes"| SEND["mission_stop frame"]
-  LIVE -->|"down"| PEND["stopping queued for reconnect"]
+  U(["Operator stops mission"]) --> API["POST /missions/id/stop"]
+  API --> MARK["Tasks enter stopping<br/>audit records request time"]
+  MARK --> LIVE{"Agent connected?"}
+  LIVE -->|"yes"| SEND["Send mission_stop"]
+  LIVE -->|"no"| QUEUE["Retry stop on reconnect"]
+  QUEUE --> SEND
   SEND --> KN{"Agent knows mission?"}
-  KN -->|"yes"| OK["Graceful stop - status stopped\n-> complete -> session"]
-  KN -->|"NO - agent restarted"| UNKNOWN["mission_stop_unknown:\naudit only, NO frame back"]
-  UNKNOWN --> STUCK["Task stuck 'stopping'\n- slot held - further missions 409"]
-  PEND --> STUCK2["Stuck until agent reconnects\nand stop is re-sent"]
-  STUCK --> SWEEP["Orphan sweep (300s):\nchecks CONNECTION state only"]
-  SWEEP -->|"connection alive"| MISS["NOT swept - gap\n(fix: mission-known criteria)"]
-  MISS --> UNSTICK(["Current workaround: manual DB unstick"])
+  KN -->|"yes"| OK["Stop capture and report result"]
+  KN -->|"no"| UNKNOWN["Report failed status"]
+  MARK -.-> SWEEP["Sweep unconfirmed stops after grace<br/>even when the agent is online"]
+  OK --> SET["Settle task and free agent slot"]
+  UNKNOWN --> SET
+  SWEEP --> SET
 
-  class U,UNSTICK ext
-  class API,LIVE,SEND,PEND,KN,OK,UNKNOWN,STUCK,STUCK2,SWEEP impl
-  class MISS future
+  class U ext
+  class API,MARK,LIVE,SEND,QUEUE,KN,OK,UNKNOWN,SWEEP,SET impl
 ```
 </details>
 
