@@ -40,7 +40,7 @@ export interface FilteredPacketsResponse {
 
 /** Fetch all sessions (metadata only). */
 export async function fetchSessions(): Promise<SessionListItem[]> {
-  const response = await fetch(`${API_BASE}/sessions`);
+  const response = await fetch(`${API_BASE}/sessions`, { credentials: "include" });
   if (!response.ok) throw new Error("Failed to fetch sessions");
   return response.json() as Promise<SessionListItem[]>;
 }
@@ -54,10 +54,12 @@ export async function fetchSessionTopology(
   return response.json() as Promise<TopologyResponse>;
 }
 
-/** Delete a session and all its data. */
+/** Delete a session and all its data. Owner-only (issue #5) — the auth
+ * cookie must travel with the request. */
 export async function deleteSession(sessionId: string): Promise<void> {
   const response = await fetch(`${API_BASE}/sessions/${sessionId}`, {
     method: "DELETE",
+    credentials: "include",
   });
   if (!response.ok) throw new Error("Failed to delete session");
 }
@@ -75,6 +77,7 @@ export async function renameSession(
   const response = await fetch(`${API_BASE}/sessions/${sessionId}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
+    credentials: "include",
     body: JSON.stringify({ filename }),
   });
   if (!response.ok) {

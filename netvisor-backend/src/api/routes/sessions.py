@@ -163,11 +163,46 @@ def rename_session(
 
 
 @router.delete("/sessions/{session_id}")
-def delete_session(session_id: str, db: DbSession = Depends(get_db)):
+def delete_session(
+    session_id: str,
+    db: DbSession = Depends(get_db),
+    current_user: User | None = Depends(get_current_user),
+    netvisor_session: str | None = Cookie(None),
+):
     """Delete session, its PCAP file (or release the shared blob), and
-    topology JSON file."""
+    topology JSON file.
+
+    Owner-only, scoped like GET /sessions: a logged-in user owns their
+    sessions (user_id match); an anonymous caller owns a cookie-owned
+    session when their netvisor_session cookie matches.
+
+    Status codes:
+    - 200: deleted ({"detail": "Session deleted", "sessionId": ...}).
+    - 401: unauthenticated and not the anonymous cookie owner (a
+      foreign/absent cookie answers 401 even for existing ids — no
+      existence leak).
+    - 404: session doesn't exist or belongs to another user (owner-only
+      404, no existence leak across owners; a logged-in caller never
+      sees anonymous cookie-only sessions).
+    """
     session = db.query(SessionModel).filter(SessionModel.id == session_id).first()
-    if not session:
+
+    if current_user is None:
+        # The anonymous netvisor_session cookie owner of a cookie-owned
+        # session may delete it (same scoping as GET /sessions and the
+        # upload dedup); every other unauthenticated caller gets the
+        # generic 401 — no existence leak.
+        is_cookie_owner = (
+            session is not None
+            and session.user_id is None
+            and session.cookie_id
+            and netvisor_session == session.cookie_id
+        )
+        if not is_cookie_owner:
+            raise HTTPException(status_code=401, detail="Not authenticated")
+    elif session is None or session.user_id != current_user.id:
+        # Owner-scoped 404 (same pattern as rename/export): a session
+        # owned by someone else is indistinguishable from a missing one.
         raise HTTPException(status_code=404, detail="Session not found")
 
     pcap_path = session.pcap_path
