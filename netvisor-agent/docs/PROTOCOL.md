@@ -336,7 +336,7 @@ Delivery semantics (decision #16, **ack-then-delete**):
 - The agent sends a chunk and waits up to `ack_timeout_ms` (default 3000)
   for the ack. On success the chunk is freed immediately.
 - On failure (send error or ack timeout) the chunk enters the per-mission
-  rolling buffer (default 2 MiB) and is retried every ~2 s while a
+  rolling buffer (default 5 MiB) and is retried every ~2 s while a
   connection is alive.
 - **4 retries** (`max_retries`) per chunk: after the 4th failed attempt the
   chunk is *parked* — retained in the buffer but not actively retried.
@@ -349,8 +349,8 @@ Delivery semantics (decision #16, **ack-then-delete**):
   **oldest** buffered chunk and writes an audit event (`chunk_drop`,
   reason `overflow`); NV learns of it via the `chunks_dropped` counter.
 - A single chunk larger than the whole buffer cannot be retained: it is
-  dropped immediately (audit reason `oversize`). Production configs
-  should set `buffer_bytes >= chunk_max_bytes`.
+  dropped immediately (audit reason `oversize`). Agent startup validates
+  `buffer_bytes >= chunk_max_bytes`.
 - Ordering: buffered retries may deliver out of order; NV MUST order by
   `seq` per mission. Duplicate chunks are possible (ack lost after NV
   processed it); NV MUST treat re-acking as a no-op (idempotent).
@@ -529,7 +529,7 @@ before.
 | missed_pings | 3 | watchdog trip threshold (~15 s) |
 | chunk_seconds | 5 | chunk rotation (time) |
 | chunk_max_bytes | 5 MiB | chunk rotation (compressed size) |
-| buffer_bytes | 2 MiB | per-mission rolling buffer |
+| buffer_bytes | 5 MiB | per-mission rolling buffer |
 | max_retries | 4 | per-chunk delivery attempts |
 | ack_timeout_ms | 3000 | chunk ack wait |
 | orphan_buffer_seconds | 300 | retention of orphaned buffers |

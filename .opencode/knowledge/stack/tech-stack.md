@@ -23,7 +23,7 @@ Capture agent (`netvisor-agent/`, added 2026-12-04, live capture Branch 1):
 - One static binary, cross-compiled `CGO_ENABLED=0 GOOS=linux` (amd64+arm64); target
   hosts need NOTHING installed (systemd unit grants CAP_NET_RAW + CAP_NET_ADMIN)
 - AF_PACKET capture, structured filters → cBPF + userspace double-check; gzip
-  classic-pcap chunks; 2MB rolling buffer, ack-then-delete; mTLS TLS 1.3 listener;
+  classic-pcap chunks; 5 MiB rolling buffer, ack-then-delete; mTLS TLS 1.3 listener;
   ed25519 signed missions (canonical JSON, pinned by test); mission-scoped watchdog;
   panic-file killswitch; JSONL audit + syslog. Wire contract:
   `netvisor-agent/docs/PROTOCOL.md` — the mission service (Branch 2) implements

@@ -50,7 +50,7 @@ type Config struct {
 	Snaplen       int `json:"snaplen"`         // default 65535
 
 	// Delivery / rolling buffer (decision #16).
-	BufferBytes         int `json:"buffer_bytes"`          // default 2 MiB
+	BufferBytes         int `json:"buffer_bytes"`          // default 5 MiB
 	MaxRetries          int `json:"max_retries"`           // default 4
 	AckTimeoutMS        int `json:"ack_timeout_ms"`        // per-chunk ack wait, default 3000
 	OrphanBufferSeconds int `json:"orphan_buffer_seconds"` // keep orphaned buffer this long, default 300
@@ -96,7 +96,7 @@ func Default() Config {
 		ChunkSeconds:             5,
 		ChunkMaxBytes:            5 << 20,
 		Snaplen:                  65535,
-		BufferBytes:              2 << 20,
+		BufferBytes:              5 << 20,
 		MaxRetries:               4,
 		AckTimeoutMS:             3000,
 		OrphanBufferSeconds:      300,
@@ -227,6 +227,9 @@ func (c Config) Validate() error {
 	}
 	if c.BufferBytes < 256<<10 || c.BufferBytes > 512<<20 {
 		return fmt.Errorf("buffer_bytes must be in [256KiB,512MiB], got %d", c.BufferBytes)
+	}
+	if c.BufferBytes < c.ChunkMaxBytes {
+		return fmt.Errorf("buffer_bytes (%d) must be at least chunk_max_bytes (%d) so a maximum-sized chunk can be buffered", c.BufferBytes, c.ChunkMaxBytes)
 	}
 	if c.MaxRetries < 0 || c.MaxRetries > 16 {
 		return fmt.Errorf("max_retries must be in [0,16], got %d", c.MaxRetries)
