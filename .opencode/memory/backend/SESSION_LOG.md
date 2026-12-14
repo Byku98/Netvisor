@@ -3,6 +3,54 @@
 Running log of work sessions for the NetVisor backend.
 Read this file at the start of every session for context.
 
+## 2026-12-14 (later) — ADDENDUM: roadmap board COMPLETE + labeling discipline rule (docs @ `c49fb91`)
+
+> Post-close-out addendum to the v1.16.0 entry below — only the events
+> AFTER that entry was written. No code changes; docs commits on main.
+
+**Done:**
+
+- **Roadmap board COMPLETE:** "NetVisor roadmap" now carries EVERY
+  TODO-corpus issue (#33–#66) plus the pre-existing ones (#2–#6,
+  #30–#32, #67), each with **Layer** (new field: BE/FE/DB/Agent/Infra),
+  **Area**, **Status** (Todo/Done; #65/#66 Done) and P1/P2/P3 priority
+  labels. Straggler failures (#30/#50 item-adds, #67 fields) retried
+  and completed. Bogus **#63** confirmed closed (capture-host-selection
+  WAS squash-merged as `34f64b4` — the migration agent misread the
+  squash flow).
+- **New rule — "Labeling discipline" (global AGENTS.md):** every new
+  issue gets type + P1/P2/P3 labels at creation; unclear type or
+  priority → ASK the user. Audit result: all open issues labeled
+  except #62 (umbrella, by design) and **#53** (priority genuinely
+  unclear — user ASKED, awaiting answer). "Status discipline" (repo
+  AGENTS.md, `25c21f2`) already recorded in the entry below.
+- **Global AGENTS.md** created at `C:\Users\Byczki\.config\opencode\AGENTS.md`
+  (fuller picture than Theme 5 below): branch lifecycle (push at
+  creation, squash with real messages, delete after merge), two-axis
+  review gate, verification discipline, TODO-as-index + issue-first,
+  status discipline, upkeep loop, memory pattern, prod safety — new
+  projects inherit automatically.
+- **CHANGELOG marker:** v1.16.0 marked as released (`f03e078`).
+- Backend TODO index: pointer line for the labeling/status discipline
+  rules added under Operational rules (rules live in AGENTS.md).
+
+**Gotchas:** the fine-grained PAT still lacks Projects V2 — board
+operations run one-shot via the classic PAT + `GH_TOKEN`; straggler
+item-add/field failures needed retries before the board was truly
+complete (verify the board, don't trust one pass).
+
+**Branch state:** main @ `c49fb91`, HEAD == origin/main after this
+docs commit (all docs commits pushed). Branch lifecycle already
+settled earlier today: 138 archive branches deleted;
+push-at-creation / delete-after-merge is convention.
+
+**Next:** #32 per-host stop (P1, next feature; per status discipline,
+set project Status → In Progress at branch creation) · #53 priority
+pending the user's answer · #67 diagnostics need operator SSH · demo
+Google-OAuth evidence pending · classic-PAT revocation pending.
+
+---
+
 ## 2026-12-14 — v1.16.0 RELEASED (Wave 2 → prod) + demo incident + TODO corpus migrated to GitHub issues (main @ `25c21f2`)
 
 > Continuation of the 2026-12-13 close-out: the user OK'd the

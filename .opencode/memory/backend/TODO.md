@@ -10,6 +10,11 @@
 
 - **WARN + WAIT rule (BINDING, user 2026-12-05):** before every tag/push
   touching prod/demo, the orchestrator WARNS the user and WAITS for OK.
+- **Issue hygiene (2026-12-14, rules live in AGENTS.md):** every new
+  issue gets type + P1/P2/P3 labels at creation (unclear → ASK the
+  user — "labeling discipline", global AGENTS.md); project Status →
+  "In Progress" the moment the issue's branch is created, "Done" on
+  merge ("status discipline", repo AGENTS.md `25c21f2`).
 - A CHANGELOG section must flag any new alembic migration (rule from the
   2026-11-27 prod outage).
 - Fixture-dependent tests MUST use the shared `require_fixture_pcap()`
