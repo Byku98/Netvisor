@@ -33,20 +33,23 @@
 
 ## Release status
 
-- **v1.16.0 SHIPPED 2026-12-14** — tag + release pipeline run 49306557240
-  (Gates/Build/GitHub Release/FTP/Docker ✓; final Smoke job CANCELLED because
-  the demo hung mid-deploy → #67; all release artifacts valid). Demo + local
-  cluster verified `/api/config` 1.16.0 (digest `cec81025`); pack
-  `netvisor-deploy-pack-all-2026-12-14-1535.zip` sent to the minipc (rebuilt
-  agent binary — NV + agents must deploy together).
+- **v1.16.2 SHIPPED 2026-12-15** — release run 49503491741 all green
+  (Gates/Build/Release/FTP/Docker/Smoke ✓); demo verified
+  `/backend/api/config` = 1.16.2. Content: #5 session-delete auth,
+  #75 heartbeat frame fix, #76 agent buffer sizing + startup validation,
+  #38 CI gate isolation. **v1.16.1 was cut before the gate fix, failed CI at
+  Gates (3 mission-create 400s), never deployed — superseded by v1.16.2.**
 - **Fire Brigade complete:** 4 of 4 issues closed. Next milestone:
   Don't Ship Garbage (#38, #42, #67).
 - **Priority ladder = milestones (2026-12-14 evening):** 🔥 Fire Brigade →
   🧯 Don't Ship Garbage → 🎣 Finish What We Started → 🚰 Plumbing & Wires →
   🪚 Sanding the Edges → 🏺 The Attic (🤙 Waiting on You = user-blocked).
   Epics remain as grouping issues #68–#74.
-- `98603e3` (#76), `acf5998` (#75), and `241287c` (#33 diagram)
-  were pushed to `main` after v1.16.0. No new release tag.
+- **VERSION COUPLING:** v1.16.2 changed the agent (buffer sizing) — the
+  minipc lab cluster and the vendor PoC still run 1.16.0 agents; redeploy
+  NV + agents together (stage 2/3) before the next capture testing round.
+- main @ `00efbf3` (release prep) + docs `d23a28d`. #60 cleanup done 2026-12-15
+  (stale bb worktrees + branches removed, stray diagrams.html deleted).
 
 ## Open items (indexed by issue)
 
@@ -54,7 +57,7 @@
 > epics #68–#74 (matching milestones, no due dates) on "NetVisor
 > roadmap"; #62 and #30/#31/#48 deliberately standalone.
 
-- [ ] #32 — Per-task (per-host) stop: backend endpoint + dialer plumbing + FE TaskRow (Todo — NEXT, P1)
+- [ ] #32 — Per-task (per-host) stop: backend endpoint + dialer plumbing + FE TaskRow (Todo — 🎣 Finish What We Started, P1)
 - [ ] #67 — Shared hosting: v1.16.0 FTP deploy caused a transient full-app hang (needs-triage)
 - [x] #33 — Mission start/stop reliability remainder (fixed in v1.14.2; verified and closed)
 - [ ] #34 — cBPF capture filter does not match on WiFi interfaces (Todo)

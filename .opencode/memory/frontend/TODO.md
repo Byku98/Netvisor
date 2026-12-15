@@ -34,7 +34,7 @@ Work on `fix/`, `ux/`, `feat/` or `refactor/` branches — one logical change pe
 - [ ] #57 — Graph export to PNG / SVG (Todo)
 - [ ] #58 — Packet decryption, multi-method (parked branch `feat/packet-decryption`) (Todo)
 - [ ] #59 — FE test framework: vitest + testing-library (+ decide optional eslint) (Todo)
-- [ ] #60 — Cleanup: stray gitignored `docs/viz/diagrams.html` + stale bb worktree `thr_dp3hwb58ua-1` (Todo)
+- [x] #60 — Cleanup: stray gitignored `docs/viz/diagrams.html` + stale bb worktrees `thr_ajmmnr2qb9-1` / `thr_dp3hwb58ua-1` (Done — cleaned & closed 2026-12-15)
 - [ ] #61 — FE deferred: responsive layout + routing (needs-triage)
 - [ ] #63 — `ux/capture-host-selection` implemented but unmerged — review gate + squash-merge + cluster image state (needs-triage)
 - [ ] #64 — Cytoscape bundle size warning (772 KB) — code splitting (Todo)
