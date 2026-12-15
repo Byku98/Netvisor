@@ -218,6 +218,9 @@ What's inside (`kubectl apply -f` order):
   stored captures untouched); renaming requires an account.
 - ✅ **Session list** — My Sessions page for accounts, inline recent list
   under the upload box for anonymous users.
+- ✅ **Session deletion** — signed-in users can delete their own sessions;
+  anonymous users can delete sessions owned by their current browser cookie.
+  Other users cannot delete those sessions.
 - ✅ **Session PCAP export** — My Sessions rows have an **Export** action
   (download icon, between Load and Delete) that downloads the session's
   capture as a PCAP file named after the session (extension appended when
@@ -460,7 +463,8 @@ Packet filtering + drill-down: `GET /api/sessions/{id}/packets`,
 `/packets/endpoints` (graph pruning), `/packets/{index}/payload` and
 `/detail`, `/tshark-status`. Multi-upload: `POST /api/pcap/upload`
 (1..N files), `POST /api/pcap/checksums` (owned-dup lookup),
-`PATCH /api/sessions/{id}` (rename). Full semantics:
+`PATCH /api/sessions/{id}` (rename), `DELETE /api/sessions/{id}`
+(owner-only deletion). Full semantics:
 `.opencode/knowledge/contract/api-contract.md`.
 
 AI endpoints (also in the OpenAPI schema): `POST /api/sessions/{id}/ask`,

@@ -4,6 +4,17 @@ All notable changes to NetVisor. Format: keep-a-changelog; semver tags.
 
 ## Unreleased
 
+## v1.16.1 — 2026-12-15
+
+> **DATABASE MIGRATIONS**: none.
+>
+> **VERSION COUPLING**: deploy NetVisor and capture agents together. The
+> v1.16.0 arm → release protocol still requires matching versions.
+
+### Fixed
+
+- **Session deletion authorization (#5)**: deleting a session now requires
+  ownership; the frontend sends credentials with session API requests.
 - **Agent chunk buffering (#76)**: the default and Ansible buffer now match
   the 5 MiB chunk cap. Before upgrading an agent with an explicit smaller
   buffer, set `buffer_bytes` to at least `chunk_max_bytes`. The agent rejects
