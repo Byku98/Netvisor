@@ -41,6 +41,8 @@ os.environ["NETVISOR_PCAPSTORE_DIR"] = os.path.join(_TMP, "pcapstore")
 os.environ["NETVISOR_TOPOLOGY_DIR"] = os.path.join(_TMP, "topology")
 # Mission chunk store (slice 3): keep chunk files out of the repo data dir.
 os.environ["NETVISOR_CAPTURE_CHUNKS_DIR"] = os.path.join(_TMP, "capture-chunks")
+# Each xdist worker has its own encryption key, so its CA files must be private too.
+os.environ["NETVISOR_CAPTURE_CA_DIR"] = os.path.join(_TMP, "capture-ca")
 os.environ["NETVISOR_ENCRYPTION_KEY"] = Fernet.generate_key().decode()
 os.environ["NETVISOR_LLM_API_KEY"] = ""
 # GA4 analytics OFF by default in tests (demo-only setting; tests that

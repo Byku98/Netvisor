@@ -579,6 +579,7 @@ class TestPreFlight:
 
 class TestConcurrencyCap:
     def test_409_when_cap_reached(self, client, db, user, monkeypatch):
+        monkeypatch.setattr(dialer_module, "notify_mission_created", lambda _id: None)
         monkeypatch.setattr(settings, "capture_max_concurrent_per_agent", 2)
         cn = _unique_cn()
         _make_agent(db, cn)
@@ -595,6 +596,7 @@ class TestConcurrencyCap:
         assert resp.json()["detail"] == f"agent {cn} busy: concurrency cap 2 reached"
 
     def test_terminal_tasks_free_the_slot(self, client, db, user, monkeypatch):
+        monkeypatch.setattr(dialer_module, "notify_mission_created", lambda _id: None)
         monkeypatch.setattr(settings, "capture_max_concurrent_per_agent", 1)
         cn = _unique_cn()
         _make_agent(db, cn)
@@ -649,6 +651,7 @@ class TestMissionOwnership:
         assert resp.status_code == 404
 
     def test_owner_sees_mission_in_list_newest_first(self, client, db, user, monkeypatch):
+        monkeypatch.setattr(dialer_module, "notify_mission_created", lambda _id: None)
         monkeypatch.setattr(settings, "capture_max_mission_duration_sec", 900)
         cn = _unique_cn()
         _make_agent(db, cn)
