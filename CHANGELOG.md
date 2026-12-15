@@ -4,12 +4,15 @@ All notable changes to NetVisor. Format: keep-a-changelog; semver tags.
 
 ## Unreleased
 
-## v1.16.1 — 2026-12-15
+## v1.16.2 — 2026-12-15
 
 > **DATABASE MIGRATIONS**: none.
 >
 > **VERSION COUPLING**: deploy NetVisor and capture agents together. The
 > v1.16.0 arm → release protocol still requires matching versions.
+>
+> **RELEASE STATUS**: the v1.16.1 tag failed its CI test gate before build or
+> deployment. v1.16.2 includes the same fixes plus test isolation for that gate.
 
 ### Fixed
 
@@ -21,6 +24,9 @@ All notable changes to NetVisor. Format: keep-a-changelog; semver tags.
   incompatible settings at startup.
 - **Capture heartbeat (#75)**: a heartbeat tick no longer interrupts a
   frame that NetVisor is still receiving.
+- **Release gate test isolation (#38)**: mission API tests no longer start a
+  background dialer against fake agents, and each xdist worker has separate
+  capture CA files matching its encryption key.
 
 ## v1.16.0 — 2026-12-14
 
