@@ -61,7 +61,7 @@
 - [ ] #35 — First-mission chicken-and-egg (needs-triage; largely resolved by #15/#16 + liveness probe — verify, then close)
 - [ ] #36 — External-CA mode: config switch + dialer client cert + rotation docs (Todo)
 - [ ] #37 — Session-name dedup edge: date-tag suffix defeats step-1 dedup (Todo)
-- [ ] #38 — Test suite: runtime audit + timing-test hardening + coverage push (Todo)
+- [ ] #38 — Test suite: runtime audit + timing-test hardening + coverage push (In Progress; CI mission-test isolation merged as `77b6859`, broader audit open)
 - [ ] #39 — display_hostname never populated (needs-triage — NOT agreed, do not start)
 - [ ] #41 — Consolidate formatBytes (3rd FE copy) + split CapturePage (Todo)
 - [ ] #42 — Packet engine parity harness + CI wiring (Todo)

@@ -395,11 +395,11 @@ EOF
     if [ "${WANT_IMAGE}" -eq 1 ]; then
       cat <<'EOF'
 
-## v1.16.1 release notes (check the packed image version below)
+## v1.16.2 release notes (check the packed image version below)
 
 This pack snapshots the locally available `latest` image without rebuilding
-it. These notes apply only if `/api/config` reports version `1.16.1` after
-deployment. Check the image before using it as a v1.16.1 release pack.
+it. These notes apply only if `/api/config` reports version `1.16.2` after
+deployment. Check the image before using it as a v1.16.2 release pack.
 
 **VERSION COUPLING - READ FIRST: this NV build changed the mission
 flow (arm -> release). Deploy the agent binaries from THIS pack
@@ -443,7 +443,7 @@ EOF
 
 ## Cluster acceptance tests (run after deploy)
 1. Version identity: `GET /api/config` must report the intended image version
-   (`1.16.1` for this patch). The image tag is mutable; do not trust `latest`.
+   (`1.16.2` for this patch). The image tag is mutable; do not trust `latest`.
 2. Health: `GET /health` -> {"status":"ok"}; pod Running, no restarts
    after 5 minutes.
 3. Logs reach the platform: `kubectl logs` (or `docker logs`) shows
