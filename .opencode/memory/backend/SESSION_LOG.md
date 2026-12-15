@@ -24,6 +24,34 @@ Read this file at the start of every session for context.
 - **Next.** Don't Ship Garbage: #38, #42, and #67. The repository's
   production/demo approval gate applies before any release tag.
 
+## 2026-12-14 — Fire Brigade #76 merged
+
+- **Done.** Moved #76 to In Progress before branching. The Go and Ansible
+  defaults now provide a 5 MiB buffer matching the chunk cap. Startup
+  validates the effective limits, and the upgrade note and capture diagram
+  are current. GitHub shows #76 closed as completed. Fire Brigade is 2 of 4
+  closed.
+- **Verification.** `go test ./... -count=1` passed (11 tested Go packages).
+  `npx.cmd tsc --noEmit` and `npx.cmd vite build` passed. Verified the shipped
+  template limits and rendered docs, and addressed the independent standards
+  and spec review notes on documentation.
+- **Branch state.** Squash-merged and pushed as `98603e3` on `main`. Deleted
+  the local `fix/agent-chunk-buffer` branch and retained its origin ref.
+  No tag or deployment was created.
+- **Gotchas.** The archived PoC lacked the effective deployed agent config.
+  The roadmap API denied access with the temporary fine-grained PAT. The
+  roadmap status after closing #76 was not verified.
+- **Next.** #75 is open and awaits the roadmap status change before branch
+  creation. Then resolve open #33. Its fix shipped in v1.14.2 (`8e0023a`),
+  and the focused Go wire test and three backend tests passed outside the
+  sandbox.
+
+## 2026-12-14 — Local Codex configuration
+
+- Added NetVisor Codex role definitions and a bootstrap section in AGENTS.md. Codex loads the project and global guidance and discovers project-viz.
+- The deployment MCP endpoint is configured but its bridge did not accept connections on port 8931. GitHub rejected the active local PAT with HTTP 401, so roadmap access was not verified.
+- The changes are local and uncommitted on main. No app, issue, release, or deployment work was performed. The desktop project still needs to be added from this folder.
+
 ## 2026-12-14 (evening) — vendor PoC package parsed → 7 issues #75–#81; backlog tiered into funny milestones; #5 DELETE-no-auth fixed & merged
 
 **Done:**

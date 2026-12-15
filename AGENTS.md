@@ -107,3 +107,8 @@ Default five-role triage vocabulary (`needs-triage`, `needs-info`, `ready-for-ag
 ### Domain docs
 
 Single-context: one `GLOSSARY.md` + `docs/adr/` at the repo root, shared by frontend and backend. See `docs/agents/domain.md`.
+
+
+## Codex execution
+
+For Codex, the main session acts as the NetVisor orchestrator. Read `.opencode/agents/netvisor.md` for the role, then the latest backend and frontend session logs and TODO indexes in `.opencode/memory/`. Use the applicable documents under `.opencode/knowledge/`, especially the API contract and workflow notes, before non-trivial work. Delegate using the roles in `.codex/agents/` and independently verify the results. This AGENTS.md governs branch cleanup when older role or workflow notes disagree. Keep the existing production and demo approval gate.

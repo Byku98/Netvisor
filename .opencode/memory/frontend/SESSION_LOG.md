@@ -13,6 +13,18 @@ and never interpret a "disappeared feature" as lost work before checking
 `git branch --show-current`.
 ---
 
+## 2026-12-14 — Project agent inventory
+
+- Reviewed the seven repository Codex role definitions in `.codex/agents/` and their OpenCode counterparts in `.opencode/agents/`.
+- The Codex definitions were untracked in the local `main` checkout. This session made no application, issue, release, or deployment changes.
+- Sandboxed `gh` failed before receiving an HTTP response. With approved network access, GitHub accepted the stored fine-grained PAT for `Byku98` and allowed NetVisor repository reads. GitHub rejected the roadmap GraphQL request because fine-grained PATs do not support user-owned Projects.
+
+## 2026-12-14 — Local Codex configuration
+
+- Added NetVisor Codex role definitions and a bootstrap section in AGENTS.md. Codex loads the project and global guidance and discovers project-viz.
+- The deployment MCP endpoint is configured but its bridge did not accept connections on port 8931. GitHub rejected the active local PAT with HTTP 401, so roadmap access was not verified.
+- The changes are local and uncommitted on main. No app, issue, release, or deployment work was performed. The desktop project still needs to be added from this folder.
+
 ## 2026-12-14 (evening) — sessions-API `credentials: include` fix shipped with #5 (d3f1502)
 
 > FE-relevant slice of the evening orchestrator session; the full
