@@ -4,7 +4,7 @@ All notable changes to NetVisor. Format: keep-a-changelog; semver tags.
 
 ## Unreleased
 
-## v1.16.1 — 2026-12-14
+## v1.16.1 — 2026-12-15
 
 > **DATABASE MIGRATIONS**: none.
 >
