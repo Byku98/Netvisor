@@ -48,7 +48,8 @@
 - **VERSION COUPLING:** v1.16.2 changed the agent (buffer sizing) — the
   minipc lab cluster and the vendor PoC still run 1.16.0 agents; redeploy
   NV + agents together (stage 2/3) before the next capture testing round.
-- main @ `00efbf3` (release prep) + docs `d23a28d`. #60 cleanup done 2026-12-15
+- main @ `00efbf3` (v1.16.2 tag) + docs `d23a28d`, `1abe5ec` + this
+  close-out commit. #60 cleanup done 2026-12-15
   (stale bb worktrees + branches removed, stray diagrams.html deleted).
 
 ## Open items (indexed by issue)

@@ -3,6 +3,42 @@
 Running log of work sessions for the NetVisor backend.
 Read this file at the start of every session for context.
 
+## 2026-12-15 — v1.16.2 shipped (v1.16.1 gate failure → #38 CI isolation)
+
+- **Done.** v1.16.1 was cut (`823a3c2`: CHANGELOG for the session-delete
+  auth + capture-reliability fixes, README acceptance guidance, API version
+  bump, deploy-pack stage updates) but FAILED its CI test gate at Gates
+  (3 mission-create 400s) before build or deploy. Root cause (an #38 slice):
+  repeated mission-create API tests raced the background dialer — a fake
+  agent got marked offline between assertions — and xdist workers shared CA
+  files across differing encryption keys. Fixed in `77b6859` (dialer
+  stubbed in `netvisor-backend/tests/conftest.py` +
+  `tests/test_capture_missions.py`; per-worker private CA files). v1.16.2
+  (`00efbf3`) shipped the same content plus the gate fix. #60 cleanup done:
+  stale bb worktrees (`thr_ajmmnr2qb9-1`, `thr_dp3hwb58ua-1`) and the stray
+  gitignored `docs/viz/diagrams.html` removed. Codex role definitions +
+  AGENTS.md bootstrap landed as `d23a28d`; TODO indexes refreshed in
+  `00efbf3`/`1abe5ec`.
+- **Verification.** v1.16.2 release run 49503491741 all green
+  (Gates/Build/Release/FTP/Docker/Smoke ✓); demo verified serving
+  `/backend/api/config` = 1.16.2. v1.16.1 never built or deployed and was
+  superseded.
+- **Branch state.** `main` @ `1abe5ec` + this close-out docs commit, clean,
+  synced with origin; tags `v1.16.1` + `v1.16.2` on origin; only the main
+  worktree remains. Three fully-merged local branches
+  (`feat/packet-decryption`, `ux/isolate-to-quick-fill`,
+  `ux/packet-focus-marker`) are deletion candidates under the
+  post-squash-merge rule.
+- **Gotchas.** The mission-create race only fired under repeated/parallel
+  CI runs — invisible locally, fatal at the release gate; the dialer is now
+  stubbed in those tests. **VERSION COUPLING:** v1.16.2 changed the agent
+  (buffer sizing) — the minipc lab cluster and the vendor PoC still run
+  1.16.0 agents; redeploy NV + agents together (stages 2/3) before the next
+  capture testing round.
+- **Next.** Don't Ship Garbage: #38 broader runtime audit (In Progress),
+  #42 packet-engine parity harness, #67 shared-hosting FTP hang
+  (needs-triage). The warn-before-prod gate still applies to any tag/push.
+
 ## 2026-12-14 — Fire Brigade complete
 
 - **Done.** #76 and #75 were fixed and merged as `98603e3` and `acf5998`.

@@ -13,6 +13,23 @@ and never interpret a "disappeared feature" as lost work before checking
 `git branch --show-current`.
 ---
 
+## 2026-12-15 — v1.16.2 shipped (FE-relevant slice)
+
+> Backend-owned release session; the full story (v1.16.1 CI gate failure →
+> #38 test isolation → v1.16.2 ship + demo verification) lives in the BE
+> session log, same date.
+
+- **Done.** No FE code changes this session. The shipped v1.16.2 demo now
+  serves the sessions-API `credentials: include` fix (`d3f1502`, #5,
+  2026-12-14). FE TODO: #60 marked Done — stale bb worktrees
+  (`thr_ajmmnr2qb9-1` / `thr_dp3hwb58ua-1`) + stray `docs/viz/diagrams.html`
+  cleaned and closed 2026-12-15 (`1abe5ec`).
+- **Branch state.** `main` @ `1abe5ec` + this close-out docs commit, clean,
+  synced with origin. Leftover fully-merged local branches
+  (`feat/packet-decryption` = parked #58, `ux/isolate-to-quick-fill`,
+  `ux/packet-focus-marker`) are deletion candidates; nothing unmerged, so
+  no dev-server branch-switch risk this close.
+
 ## 2026-12-14 — Project agent inventory
 
 - Reviewed the seven repository Codex role definitions in `.codex/agents/` and their OpenCode counterparts in `.opencode/agents/`.
