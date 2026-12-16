@@ -355,13 +355,13 @@ def mission_to_dict(mission: CaptureMission, db: DbSession) -> dict:
     }
 
 
-def _notify_dialer(notify, mission_id: str) -> None:
+def _notify_dialer(notify, *args) -> None:
     """Fire-and-forget dialer notification: a dispatch failure must never
     fail an already-committed request (the dialer owns retries/reconnects)."""
     try:
-        notify(mission_id)
+        notify(*args)
     except Exception:
-        log.exception("dialer notification failed for mission %s", mission_id)
+        log.exception("dialer notification failed (args: %s)", args)
 
 
 @router.post("/capture/missions", status_code=201, response_model=MissionOut)
@@ -454,6 +454,49 @@ def stop_mission(
         # already un-expired the row as of pre-finalize).
         db.refresh(mission)
     log.info("Mission %s stop requested by user %s", mission.id, current_user.username)
+    return mission_to_dict(mission, db)
+
+
+@router.post(
+    "/capture/missions/{mission_id}/stop/{agent_cn}", response_model=MissionOut
+)
+def stop_mission_task(
+    mission_id: str,
+    agent_cn: str,
+    db: DbSession = Depends(get_db),
+    current_user: User = Depends(require_auth),
+) -> dict:
+    """Per-host stop (issue #32): stop ONLY this host's task of the
+    mission — the whole-mission stop endpoint above (STOP ALL) is
+    unchanged and still flips EVERY non-terminal task.
+
+    Owner-scoped exactly like stop_mission (404 for a foreign or missing
+    mission, no existence leak); 404 when the mission has no task for
+    agent_cn; 409 when THAT task is already terminal (an honest conflict
+    — the stranded-aggregate force-settle stays whole-mission-only, and
+    a terminal task needs no stop). Only the targeted task flips to the
+    NV-internal "stopping" state and the dialer delivers mission_stop to
+    only that agent (re-sent on reconnect like any "stopping" task); the
+    agent's mission_status frames drive the actual transition.
+    """
+    mission = mission_service.get_own_mission(db, mission_id, current_user.id)
+    if mission is None:
+        raise HTTPException(status_code=404, detail="Mission not found")
+    mission_service.stop_mission_task(db, mission, agent_cn, current_user)
+    _notify_dialer(dialer.notify_mission_stop_task, agent_cn, mission.id)
+    # No finalize tail here (unlike stop_mission): flipping one task to
+    # the non-terminal "stopping" state can never terminalize the
+    # aggregate, and the mission state column is written ONLY by
+    # settle_mission (recomputed from ALL tasks), so a terminal column
+    # coexisting with a non-terminal task cannot exist here. The dialer
+    # handlers run the shared settle -> finalize -> publish tail when the
+    # agent's confirmation terminalizes the last task.
+    log.info(
+        "Mission %s stop requested for agent %s by user %s",
+        mission.id,
+        agent_cn,
+        current_user.username,
+    )
     return mission_to_dict(mission, db)
 
 

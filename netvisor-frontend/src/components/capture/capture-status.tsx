@@ -142,6 +142,11 @@ export function StateChip({
  * state. Non-stoppable missions render nothing by default — a
  * permanently-disabled ghost button is noise; the page-level STOP ALL opts
  * out of that with showWhenDisabled.
+ *
+ * Per-host variant (issue #32): `label` + `inFlightLabel` rename both
+ * states ("Stop host" / "Stopping host...") and `confirmTitle` swaps the
+ * ready-state tooltip — the mission-level confirm text would read wrong
+ * on a single-host row.
  */
 export function StopButton({
   stoppable,
@@ -150,6 +155,8 @@ export function StopButton({
   size = "sm",
   showWhenDisabled = false,
   label,
+  inFlightLabel,
+  confirmTitle,
   disabledTitle,
 }: {
   /** Whether the mission can still be stopped (pending/running). */
@@ -163,6 +170,11 @@ export function StopButton({
   showWhenDisabled?: boolean;
   /** Label override (e.g. STOP ALL); defaults to Stop / Stopping... */
   label?: string;
+  /** In-flight label override; defaults to captureStopping (or `label`). */
+  inFlightLabel?: string;
+  /** Ready-state tooltip override (per-host stop names its scope);
+   *  defaults to captureStopConfirm. */
+  confirmTitle?: string;
   /** Tooltip for the disabled state (e.g. "No active missions to stop"). */
   disabledTitle?: string;
 }) {
@@ -178,8 +190,8 @@ export function StopButton({
         !stoppable
           ? disabledTitle ?? t("captureStopTerminal")
           : inFlight
-            ? t("captureStopping")
-            : t("captureStopConfirm")
+            ? inFlightLabel ?? t("captureStopping")
+            : confirmTitle ?? t("captureStopConfirm")
       }
       className={cn(
         "flex items-center gap-1.5 rounded-lg font-medium bg-rose-600 text-white",
@@ -188,7 +200,9 @@ export function StopButton({
         size === "lg" ? "px-4 py-2 text-sm" : "px-2.5 py-1.5 text-xs",
       )}
     >
-      {label ?? (inFlight ? t("captureStopping") : t("captureStop"))}
+      {inFlight
+        ? inFlightLabel ?? label ?? t("captureStopping")
+        : label ?? t("captureStop")}
     </button>
   );
 }
@@ -272,16 +286,50 @@ const COUNTER_LABELS: Array<{ key: keyof MissionTaskDetail; labelKey: TKey }> = 
   { key: "chunks_dropped", labelKey: "counterChunksDropped" },
 ];
 
-/** One per-host task line (used in the missions list and the detail view). */
-export function TaskRow({ task }: { task: MissionTaskOut }) {
+/**
+ * One per-host task line (used in the missions list and the detail view).
+ * The detail view additionally wires the per-host stop (issue #32): a
+ * small StopButton next to the state chip for tasks that can still be
+ * stopped (starting/running — the backend answers 409 for a terminal
+ * task, so the control only shows when it can succeed). The missions
+ * list renders rows WITHOUT the stop props: no per-host control there,
+ * the list keeps its whole-mission StopButton only.
+ */
+export function TaskRow({
+  task,
+  stopping = false,
+  onStopTask,
+}: {
+  task: MissionTaskOut;
+  /** Per-host stop request in flight for THIS task (button in-flight). */
+  stopping?: boolean;
+  /** Request a stop for this host's task ONLY (issue #32). Absent in the
+   *  missions list — per-host stops are a detail-view control. */
+  onStopTask?: (agentCn: string) => void;
+}) {
   const { t } = useI18n();
+  const taskStoppable =
+    onStopTask != null &&
+    (task.state === "starting" || task.state === "running");
   return (
     <div className="rounded-lg bg-zinc-800/50 border border-zinc-700/50 p-3 space-y-1.5">
       <div className="flex items-center justify-between gap-2">
         <span className="text-sm font-medium text-zinc-200 truncate">
           {task.agent_cn}
         </span>
-        <StateChip state={task.state} />
+        <div className="flex items-center gap-2">
+          {taskStoppable && (
+            <StopButton
+              stoppable
+              inFlight={stopping}
+              label={t("captureStopTask")}
+              inFlightLabel={t("captureStoppingTask")}
+              confirmTitle={t("captureStopTaskTitle")}
+              onClick={() => onStopTask?.(task.agent_cn)}
+            />
+          )}
+          <StateChip state={task.state} />
+        </div>
       </div>
       <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-zinc-500">
         <span>

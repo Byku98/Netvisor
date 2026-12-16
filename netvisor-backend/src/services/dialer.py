@@ -2729,3 +2729,23 @@ def notify_mission_stop(mission_id: str) -> None:
             dialer.deliver_stop(cn, mission_id)
     except Exception:
         log.exception("mission %s stop dispatch failed", mission_id)
+
+
+def notify_mission_stop_task(agent_cn: str, mission_id: str) -> None:
+    """Deliver mission_stop to ONE agent — the per-host stop (issue #32):
+    the service flipped ONLY the targeted host's task to "stopping", so
+    only this agent is dispatched (the whole-mission notify_mission_stop
+    above stays unchanged).
+
+    Same delivery posture as notify_mission_stop: direct send on the live
+    connection when one exists, otherwise dial a fresh connection — its
+    post-hello dispatch re-sends stops for this agent's "stopping" tasks
+    (_pending_stops), so the per-host stop survives reconnects with no
+    new queueing logic. Never raises.
+    """
+    try:
+        _get_dialer().deliver_stop(agent_cn, mission_id)
+    except Exception:
+        log.exception(
+            "mission %s stop dispatch to agent %s failed", mission_id, agent_cn
+        )

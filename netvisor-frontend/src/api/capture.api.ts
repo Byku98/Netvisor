@@ -179,6 +179,23 @@ export async function stopMission(missionId: string): Promise<MissionOut> {
 }
 
 /**
+ * Request a stop for ONE host's task of a mission (issue #32): only that
+ * task flips to the NV-internal "stopping" state — the whole-mission stop
+ * (stopMission above) is unchanged. The agent's frames still drive the
+ * actual transition. 404 when the mission is foreign/missing or has no
+ * task for agent_cn; 409 when THAT task is already terminal.
+ */
+export async function stopMissionTask(
+  missionId: string,
+  agentCn: string,
+): Promise<MissionOut> {
+  return captureFetch<MissionOut>(
+    `/capture/missions/${missionId}/stop/${encodeURIComponent(agentCn)}`,
+    { method: "POST" },
+  );
+}
+
+/**
  * SSE stream URL for one mission's live merged topology
  * (GET /capture/missions/{id}/stream). Same API-base convention as every
  * other capture call: `/api` in dev (Vite proxy), `/backend/api` in prod.

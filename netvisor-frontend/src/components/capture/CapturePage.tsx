@@ -12,6 +12,7 @@ import {
   fetchMission,
   fetchMissions,
   stopMission,
+  stopMissionTask,
 } from "@/api/capture.api";
 import type {
   CaptureAgentOut,
@@ -125,6 +126,14 @@ export function CapturePage({
   const [stoppingId, setStoppingId] = useState<string | null>(null);
   const [stopAllRunning, setStopAllRunning] = useState(false);
   const [stopError, setStopError] = useState<string | null>(null);
+  // ── Per-host stop controls (issue #32) ──────────────────────
+  /** Per-host stop requests in flight: one entry per requested host, so
+   *  concurrent per-task stops (host A while host B) each keep their own
+   *  in-flight marker. Keyed by mission id because the per-host buttons
+   *  live in the detail view of exactly one mission. */
+  const [stoppingTasks, setStoppingTasks] = useState<
+    Array<{ missionId: string; agentCn: string }>
+  >([]);
 
   const loadAgents = useCallback(() => {
     setAgentsLoading(true);
@@ -311,23 +320,29 @@ export function CapturePage({
   }, []);
 
   /**
-   * Armed → running progression (issue #28): the SSE stream carries no
-   * per-task states, so while the open mission is in its start phase
-   * (non-terminal, at least one task still pending/starting) the mission
-   * detail endpoint is re-fetched quietly every 2s and the per-host
-   * chips advance live. Polling stops once every task is running or
-   * terminal — the stream then owns the live view again.
+   * Per-task state progression without SSE noise (issues #28 and #32):
+   * the SSE stream carries no per-task states, so while the open mission
+   * is non-terminal and at least one task still sits in a TRANSIENT
+   * state — pending/starting (the start phase) or stopping (a stop
+   * request awaiting the agent's confirmation frame; a per-host stop
+   * that does NOT terminalize the mission emits NO SSE event) — the
+   * mission detail endpoint is re-fetched quietly every 2s and the
+   * per-host chips advance live. Polling stops once every task is
+   * running or terminal — the stream then owns the live view again.
    */
   const detailId = detailMission?.id ?? null;
-  const detailInStartPhase =
+  const detailTasksInFlux =
     detailMission != null &&
     !isTerminalMissionState(detailMission.state) &&
     detailMission.tasks.some(
-      (task) => task.state === "pending" || task.state === "starting",
+      (task) =>
+        task.state === "pending" ||
+        task.state === "starting" ||
+        task.state === "stopping",
     );
 
   useEffect(() => {
-    if (!detailId || !detailInStartPhase) return;
+    if (!detailId || !detailTasksInFlux) return;
     let failures = 0;
     const timer = window.setInterval(() => {
       fetchMission(detailId)
@@ -345,7 +360,7 @@ export function CapturePage({
         });
     }, 2000);
     return () => window.clearInterval(timer);
-  }, [detailId, detailInStartPhase]);
+  }, [detailId, detailTasksInFlux]);
 
   const stopOne = async (missionId: string) => {
     if (!confirm(t("captureStopConfirm"))) return;
@@ -364,7 +379,43 @@ export function CapturePage({
     }
   };
 
-  /** Big STOP ALL: request a stop for every non-terminal own mission. */
+  /**
+   * Per-host stop (issue #32): confirm naming the host, POST the targeted
+   * stop, then fold the returned mission into the detail + list views —
+   * the response already carries the flipped task. A per-host stop that
+   * does NOT terminalize the mission emits NO SSE event, so the
+   * stopping→terminal transition shows up via the detail polling above.
+   */
+  const stopTaskOne = async (missionId: string, agentCn: string) => {
+    if (!confirm(t("captureStopTaskConfirm").replace("{host}", agentCn))) return;
+    setStopError(null);
+    setStoppingTasks((prev) => [...prev, { missionId, agentCn }]);
+    try {
+      const updated = await stopMissionTask(missionId, agentCn);
+      setDetailMission((prev) => (prev?.id === missionId ? updated : prev));
+      setMissions((prev) => prev.map((m) => (m.id === missionId ? updated : m)));
+      void loadMissions();
+    } catch (e) {
+      // 404 "Host not part of this mission" / 409 "task already <state>"
+      // surface through the same stop-error banner as the mission-level
+      // stop errors.
+      setStopError((e as Error).message);
+      void loadMissions();
+    } finally {
+      setStoppingTasks((prev) =>
+        prev.filter((s) => !(s.missionId === missionId && s.agentCn === agentCn)),
+      );
+    }
+  };
+
+  /**
+   * Big STOP ALL: request a stop for every non-terminal own mission.
+   * Deliberately NOT blocked while a per-host stop is in flight (issue
+   * #32): the whole-mission flip sets every non-terminal task to
+   * "stopping" — including a task already in "stopping", an idempotent
+   * re-set, terminal tasks are skipped — so the overlap is harmless, and
+   * a page-wide panic button must not wait on a single-host request.
+   */
   const stopAll = async () => {
     if (!confirm(t("captureStopAllConfirm"))) return;
     setStopError(null);
@@ -686,6 +737,16 @@ export function CapturePage({
                 mission={detailMission}
                 stopping={stoppingId === detailMission.id}
                 onStop={stopOne}
+                // Per-host stops in flight for THIS mission (issue #32):
+                // the detail view owns the per-host buttons, keyed by CN.
+                stoppingTaskCns={
+                  new Set(
+                    stoppingTasks
+                      .filter((s) => s.missionId === detailMission.id)
+                      .map((s) => s.agentCn),
+                  )
+                }
+                onStopTask={stopTaskOne}
                 onOpenSession={onLoadSession}
                 onNewMission={newMission}
                 // The live stream saw the mission go terminal: refresh so

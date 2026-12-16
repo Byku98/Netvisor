@@ -21,9 +21,14 @@ import { ArrowLeft, Plus, Radio } from "lucide-react";
 
 interface MissionDetailProps {
   mission: MissionOut;
-  /** Stop request in flight for this mission. */
+  /** Whole-mission stop request in flight. */
   stopping: boolean;
+  /** Request a whole-mission stop (every non-terminal task). */
   onStop: (missionId: string) => void;
+  /** CNs of THIS mission's tasks with a per-host stop in flight (#32). */
+  stoppingTaskCns: ReadonlySet<string>;
+  /** Request a stop for ONE host's task only (issue #32). */
+  onStopTask: (missionId: string, agentCn: string) => void;
   /** Open the session the mission finalized into (normal session UI). */
   onOpenSession: (sessionId: string) => void;
   /** Discard the detail view and return to the mission composer. */
@@ -36,7 +41,9 @@ interface MissionDetailProps {
 export function MissionDetail({
   mission,
   stopping,
+  stoppingTaskCns,
   onStop,
+  onStopTask,
   onOpenSession,
   onNewMission,
   onTerminal,
@@ -44,7 +51,18 @@ export function MissionDetail({
 }: MissionDetailProps) {
   const { t } = useI18n();
   const stoppable = isMissionStoppable(mission.state);
-  const stopInFlight = stopping || isMissionStopRequested(mission);
+  /**
+   * Whole-mission stop in-flight state. A per-host stop request in
+   * flight (issue #32) ALSO holds this button: firing the whole-mission
+   * stop now would re-target the host whose stop is already being
+   * requested — the backend tolerates the overlap (its flip re-sets an
+   * already-"stopping" task idempotently), but a second confirm dialog
+   * + request for the same host within one round-trip reads as a UI
+   * bug, so the button shows its in-flight state for that window. The
+   * page-level STOP ALL stays enabled regardless (see CapturePage).
+   */
+  const stopInFlight =
+    stopping || stoppingTaskCns.size > 0 || isMissionStopRequested(mission);
 
   return (
     <div className="space-y-4">
@@ -143,11 +161,17 @@ export function MissionDetail({
         onTerminal={onTerminal}
       />
 
-      {/* Per-host tasks */}
+      {/* Per-host tasks — each row carries its own stop control while
+          the task can still be stopped (issue #32). */}
       <div className="space-y-2">
         <p className="text-sm font-medium text-zinc-300">{t("captureTasksTitle")}</p>
         {mission.tasks.map((task) => (
-          <TaskRow key={task.id} task={task} />
+          <TaskRow
+            key={task.id}
+            task={task}
+            stopping={stoppingTaskCns.has(task.agent_cn)}
+            onStopTask={(agentCn) => onStopTask(mission.id, agentCn)}
+          />
         ))}
       </div>
     </div>

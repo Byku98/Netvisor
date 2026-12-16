@@ -210,6 +210,19 @@ ownership — foreign or missing ids answer 404, no existence leak):
   aggregate instead (terminal state + ended_at), finalizes into the
   standard session, and publishes the terminal status — the response
   carries the settled state; a repeat stop meets the honest 409.
+- `POST /api/capture/missions/{id}/stop/{agent_cn}` — per-host stop
+  (#32): flips ONLY the targeted host's task to `stopping` (the
+  whole-mission stop above is UNCHANGED — still flips every non-terminal
+  task, STOP ALL semantics). Owner-scoped 404 like the other mission
+  endpoints, 404 when the mission has no task for `agent_cn`, 409 when
+  THAT task is already terminal (honest conflict — the stranded-aggregate
+  force-settle stays whole-mission-only). Audit `mission_stop_requested`
+  with `agent_cn` set (the whole-mission row carries no agent_cn);
+  dialer delivery goes to that agent only and is re-sent on reconnect
+  like any `stopping` task; the `stopping` task keeps holding its
+  per-agent concurrency slot until the agent confirms terminal. No SSE
+  event unless the AGGREGATE transitions (a per-task stop alone never
+  terminalizes it — the FE refetches).
 - `GET  /api/capture/missions/{id}/stream` — SSE live topology stream,
   owner-scoped like the other mission endpoints (cookie auth works with
   EventSource), media type text/event-stream. Events:

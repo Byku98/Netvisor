@@ -763,11 +763,13 @@ def _stop_request_stale(db: DbSession, task: CaptureMissionTask, cutoff: datetim
     mission_stop_requested audit row = the moment the task entered
     "stopping") is older than ``cutoff``. The row is MISSION-scoped
     (mission_service.stop_mission records it once with a "hosts" detail
-    list, no agent_cn) — matching by mission_id is the timestamp source
-    for every task of the mission, and the dialer's reconnect re-sends
-    never write another row. Conservative on missing data: without the
-    audit row the time in "stopping" cannot be measured and the task is
-    NEVER swept by this criterion."""
+    list, no agent_cn; the per-host stop of issue #32 records one WITH
+    agent_cn) — matching by mission_id and taking the LATEST row is the
+    timestamp source for every task of the mission, so a later per-host
+    stop conservatively extends the grace for the whole mission, and the
+    dialer's reconnect re-sends never write another row. Conservative on
+    missing data: without the audit row the time in "stopping" cannot be
+    measured and the task is NEVER swept by this criterion."""
     row = (
         db.query(CaptureAudit)
         .filter(

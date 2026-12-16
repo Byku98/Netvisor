@@ -282,6 +282,53 @@ def stop_mission(db: DbSession, mission: CaptureMission, owner_user: User) -> Ca
     return mission
 
 
+def stop_mission_task(
+    db: DbSession, mission: CaptureMission, agent_cn: str, owner_user: User
+) -> CaptureMission:
+    """Per-host stop REQUEST (issue #32): flip ONLY the targeted host's
+    task to the NV-internal "stopping" state — the whole-mission
+    stop_mission above (STOP ALL) is unchanged.
+
+    404 when the mission has no task for agent_cn (the route already
+    answered 404 for foreign/missing missions); 409 when the TARGETED
+    task is already terminal — an honest conflict with NO
+    stranded-aggregate force-settle (that path exists on the
+    whole-mission endpoint only: a per-task stop must never settle a
+    mission whose OTHER hosts may still be capturing, and a terminal
+    task needs no stop).
+
+    The flip reuses the ordinary stop machinery: the task keeps holding
+    its per-agent concurrency slot in "stopping"
+    (SLOT_HOLDING_TASK_STATES), the dialer re-sends mission_stop across
+    reconnects (services.dialer._pending_stops), and the agent's
+    mission_status frames drive the terminal transition — nothing in the
+    frame handlers had to change.
+
+    Audit: reuses the `mission_stop_requested` kind WITH agent_cn set
+    (the whole-mission row carries no agent_cn and a "hosts" detail list
+    of every task). Deliberate: the orphan sweep's stale-stop anchor
+    (capture_lifecycle._stop_request_stale) matches exactly this action
+    by mission_id and takes the latest row — a fresh per-host stop
+    extends the grace window like any other stop request instead of
+    silently dodging it."""
+    task = next((t for t in mission.tasks if t.agent_cn == agent_cn), None)
+    if task is None:
+        raise HTTPException(status_code=404, detail="Host not part of this mission")
+    if task.state in TERMINAL_TASK_STATES:
+        raise HTTPException(status_code=409, detail=f"task already {task.state}")
+    task.state = STOPPING_TASK_STATE
+    capture_audit.record_audit(
+        db,
+        "mission_stop_requested",
+        actor_user_id=owner_user.id,
+        mission_id=mission.id,
+        agent_cn=agent_cn,
+        detail={"hosts": [agent_cn]},
+    )
+    db.commit()
+    return mission
+
+
 def compute_mission_state(tasks) -> str:
     """Aggregate task states into the mission state (pure function).
 

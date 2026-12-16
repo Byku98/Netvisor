@@ -347,6 +347,11 @@ const dict = {
     captureStopping: "Stopping...",
     captureStopAllNone: "No active missions to stop",
     captureStopTerminal: "Mission already ended",
+    captureStopTask: "Stop host",
+    captureStopTaskTitle: "Stop capture on this host only",
+    captureStopTaskConfirm:
+      "Request a stop for host {host} only? Other hosts keep capturing.",
+    captureStoppingTask: "Stopping host...",
     captureRefresh: "Refresh",
     captureDetail: "Open mission detail",
     captureTasksTitle: "Hosts",
@@ -752,6 +757,11 @@ const dict = {
     captureStopping: "Zatrzymywanie...",
     captureStopAllNone: "Brak aktywnych misji do zatrzymania",
     captureStopTerminal: "Misja już się zakończyła",
+    captureStopTask: "Zatrzymaj hosta",
+    captureStopTaskTitle: "Zatrzymaj przechwytywanie tylko na tym hoście",
+    captureStopTaskConfirm:
+      "Zażądać zatrzymania tylko hosta {host}? Pozostałe hosty będą przechwytywać dalej.",
+    captureStoppingTask: "Zatrzymywanie hosta...",
     captureRefresh: "Odśwież",
     captureDetail: "Otwórz szczegóły misji",
     captureTasksTitle: "Hosty",

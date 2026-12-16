@@ -996,6 +996,159 @@ class TestMissionStopReliability:
             assert mission.finalized_at is not None
 
 
+# ── Per-host stop (issue #32) ──────────────────────────────────────────
+
+
+class TestPerHostStop:
+    @staticmethod
+    def _two_host_body(cn1: str, cn2: str) -> dict:
+        return {
+            "reason": "investigate prometheus scrape path",
+            "duration_sec": 300,
+            "tasks": [
+                {"agent_cn": cn1, "filter": {"proto": "tcp", "ports": [443]}},
+                {"agent_cn": cn2, "filter": {"proto": "tcp", "ports": [443]}},
+            ],
+        }
+
+    def test_per_host_stop_targets_one_agent_only(
+        self, dialer_env, db, user, client
+    ):
+        """The per-host stop dispatches mission_stop to ONLY the targeted
+        agent (whole-mission stop fans out to every non-terminal host):
+        only that task flips terminal, the other host keeps capturing and
+        the mission stays active."""
+        _, token = user
+        cn1, cn2 = _unique_cn(), _unique_cn()
+        with FakeAgent(cn1) as agent1, FakeAgent(cn2) as agent2:
+            _make_dial_agent(db, cn1, agent1.port)
+            _make_dial_agent(db, cn2, agent2.port)
+            resp = client.post(
+                "/api/capture/missions",
+                json=self._two_host_body(cn1, cn2),
+                cookies=_auth_cookie(token),
+            )
+            assert resp.status_code == 201
+            mission_id = resp.json()["id"]
+            wait_task_state(cn1, "running")
+            wait_task_state(cn2, "running")
+
+            resp = client.post(
+                f"/api/capture/missions/{mission_id}/stop/{cn1}",
+                cookies=_auth_cookie(token),
+            )
+            assert resp.status_code == 200
+            # FakeAgent answers mission_stop with mission_status(stopped):
+            # only the targeted task leaves the slot-holding states.
+            wait_task_state(cn1, "stopped")
+            assert _latest_task(cn2).state == "running"
+            stops1 = [m for m in agent1.received if m.get("type") == "mission_stop"]
+            stops2 = [m for m in agent2.received if m.get("type") == "mission_stop"]
+            assert [m["mission_id"] for m in stops1] == [mission_id]
+            assert stops2 == []
+            # The mission still aggregates as active (cn2 keeps running).
+            mission = _db_read(
+                lambda s: s.query(CaptureMission).filter_by(id=mission_id).first()
+            )
+            assert mission.state == "running"
+            assert mission.ended_at is None
+
+    def test_per_host_stop_confirmation_finalizes_mission(
+        self, dialer_env, db, user, client
+    ):
+        """The last non-terminal task confirmed terminal through a
+        per-host stop finalizes the mission via the SHARED agent-frame
+        path (no handler changes were needed): user stop -> task
+        "stopped" with stopped_by_user -> aggregate "completed" ->
+        finalized; the per-task stop audit row carries agent_cn."""
+        _, token = user
+        cn = _unique_cn()
+        with FakeAgent(cn) as agent:
+            _make_dial_agent(db, cn, agent.port)
+            resp = client.post(
+                "/api/capture/missions", json=_mission_body(cn), cookies=_auth_cookie(token)
+            )
+            assert resp.status_code == 201
+            mission_id = resp.json()["id"]
+            wait_task_state(cn, "running")
+
+            resp = client.post(
+                f"/api/capture/missions/{mission_id}/stop/{cn}",
+                cookies=_auth_cookie(token),
+            )
+            assert resp.status_code == 200
+            wait_task_state(cn, "stopped")
+            task = _latest_task(cn)
+            assert task.stopped_by_user is True
+            stops = [m for m in agent.received if m.get("type") == "mission_stop"]
+            assert [m["mission_id"] for m in stops] == [mission_id]
+
+        mission = _latest_mission(cn)
+        assert mission.state == "completed"
+        assert mission.ended_at is not None
+        # Finalize runs on the worker thread AFTER the task-state commit —
+        # poll instead of asserting once (race window under xdist load).
+        wait_until(
+            lambda: _latest_mission(cn).finalized_at is not None,
+            timeout=15.0,
+            message="per-host stopped mission never finalized",
+        )
+
+        def stop_audit(session):
+            return (
+                session.query(CaptureAudit)
+                .filter_by(mission_id=mission_id, action="mission_stop_requested")
+                .one()
+            )
+
+        row = _db_read(stop_audit)
+        assert row.agent_cn == cn
+        assert row.detail["hosts"] == [cn]
+
+    def test_per_host_stop_redelivered_on_reconnect(
+        self, dialer_env, db, user, client
+    ):
+        """The per-host stop survives reconnects exactly like a
+        whole-mission stop: the "stopping" task's mission_stop is re-sent
+        by the fresh connection's post-hello dispatch (_pending_stops) —
+        no new queueing logic — and confirmed by the next agent."""
+        _, token = user
+        cn = _unique_cn()
+        with FakeAgent(cn, silent_stop=True) as agent1:
+            _make_dial_agent(db, cn, agent1.port)
+            resp = client.post(
+                "/api/capture/missions", json=_mission_body(cn), cookies=_auth_cookie(token)
+            )
+            assert resp.status_code == 201
+            mission_id = resp.json()["id"]
+            wait_task_state(cn, "running")
+
+            resp = client.post(
+                f"/api/capture/missions/{mission_id}/stop/{cn}",
+                cookies=_auth_cookie(token),
+            )
+            assert resp.status_code == 200
+            # The silent agent never confirms: the task sticks in the
+            # NV-internal "stopping" state (the stop request survived).
+            wait_task_state(cn, "stopping", timeout=10)
+            stops1 = [m for m in agent1.received if m.get("type") == "mission_stop"]
+            assert [m["mission_id"] for m in stops1] == [mission_id]
+
+        # agent1 is GONE; cycle 2: the fresh connection re-sends the stop
+        # for the still-"stopping" task and this agent confirms it.
+        with FakeAgent(cn) as agent2:
+            with SessionLocal() as session:
+                agent_registry.upsert_agent(
+                    session, cn, listen_addr="127.0.0.1", listen_port=agent2.port
+                )
+                session.commit()
+            wait_task_state(cn, "stopped", timeout=25)
+            stops2 = [m for m in agent2.received if m.get("type") == "mission_stop"]
+            assert [m["mission_id"] for m in stops2] == [mission_id]
+            mission = _latest_mission(cn)
+            assert mission.state == "completed"
+
+
 # ── Heartbeat (PROTOCOL.md section 2) ──────────────────────────────────
 
 

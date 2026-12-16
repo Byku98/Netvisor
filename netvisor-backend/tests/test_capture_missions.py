@@ -909,6 +909,207 @@ class TestMissionStop:
         assert published == []
 
 
+class TestMissionTaskStop:
+    """Per-host stop endpoint (issue #32): ONLY the targeted host's task
+    flips to "stopping"; the whole-mission stop above (STOP ALL) is
+    untouched."""
+
+    def test_per_task_stop_flips_only_the_targeted_task(
+        self, client, db, user, monkeypatch
+    ):
+        monkeypatch.setattr(settings, "capture_max_mission_duration_sec", 900)
+        dispatched: list[tuple] = []
+        monkeypatch.setattr(
+            dialer_module,
+            "notify_mission_stop_task",
+            lambda cn, mid: dispatched.append((cn, mid)),
+        )
+        cn1, cn2 = _unique_cn(), _unique_cn()
+        _make_agent(db, cn1)
+        _make_agent(db, cn2)
+        owner, token = user
+        mission = CaptureMission(owner_user_id=owner.id, reason="x", state="running")
+        db.add(mission)
+        db.flush()
+        mission_id = mission.id  # the PK exists after flush
+        db.add(
+            CaptureMissionTask(
+                mission_id=mission_id, agent_cn=cn1, filter_json={}, state="running"
+            )
+        )
+        db.add(
+            CaptureMissionTask(
+                mission_id=mission_id, agent_cn=cn2, filter_json={}, state="running"
+            )
+        )
+        db.commit()
+
+        resp = client.post(
+            f"/api/capture/missions/{mission_id}/stop/{cn1}",
+            cookies=_auth_cookie(token),
+        )
+        assert resp.status_code == 200
+        # The route committed in its own session; drop the objects this
+        # session cached at setup before asserting the committed outcome
+        # (same pattern as the whole-mission stop tests).
+        db.expire_all()
+        task1 = (
+            db.query(CaptureMissionTask)
+            .filter_by(mission_id=mission_id, agent_cn=cn1)
+            .one()
+        )
+        task2 = (
+            db.query(CaptureMissionTask)
+            .filter_by(mission_id=mission_id, agent_cn=cn2)
+            .one()
+        )
+        assert task1.state == "stopping"  # the targeted host flips...
+        assert task2.state == "running"  # ...the other host does not
+        mission = db.query(CaptureMission).filter_by(id=mission_id).one()
+        assert mission.state == "running"  # aggregate still active
+        assert mission.ended_at is None
+        assert mission.finalized_at is None
+        # Dispatch reached ONLY the targeted agent.
+        assert dispatched == [(cn1, mission_id)]
+        # The per-task audit row: same kind as the whole-mission stop,
+        # but with agent_cn set and only that host in the detail.
+        audit = db.query(CaptureAudit).filter_by(
+            action="mission_stop_requested", mission_id=mission_id
+        ).one()
+        assert audit.actor_user_id == owner.id
+        assert audit.agent_cn == cn1
+        assert audit.detail["hosts"] == [cn1]
+
+    def test_per_task_stop_404_unknown_agent_or_mission(
+        self, client, db, user, monkeypatch
+    ):
+        monkeypatch.setattr(settings, "capture_max_mission_duration_sec", 900)
+        monkeypatch.setattr(dialer_module, "notify_mission_stop_task", lambda cn, mid: None)
+        cn = _unique_cn()
+        _make_agent(db, cn)
+        owner, token = user
+        mission = CaptureMission(owner_user_id=owner.id, reason="x", state="running")
+        db.add(mission)
+        db.flush()
+        mission_id = mission.id
+        db.add(
+            CaptureMissionTask(
+                mission_id=mission_id, agent_cn=cn, filter_json={}, state="running"
+            )
+        )
+        db.commit()
+
+        # Unknown agent_cn on an own mission: 404, nothing flipped.
+        resp = client.post(
+            f"/api/capture/missions/{mission_id}/stop/{_unique_cn('stranger')}",
+            cookies=_auth_cookie(token),
+        )
+        assert resp.status_code == 404
+        assert resp.json()["detail"] == "Host not part of this mission"
+        db.expire_all()
+        task = db.query(CaptureMissionTask).filter_by(mission_id=mission_id).one()
+        assert task.state == "running"
+
+        # Unknown mission id: the same 404 shape as the other mission
+        # endpoints (no existence leak).
+        resp = client.post(
+            f"/api/capture/missions/{uuid.uuid4()}/stop/{cn}",
+            cookies=_auth_cookie(token),
+        )
+        assert resp.status_code == 404
+        assert resp.json()["detail"] == "Mission not found"
+
+    def test_per_task_stop_409_when_task_terminal_no_force_settle(
+        self, client, db, user, monkeypatch
+    ):
+        """A terminal TARGETED task is an honest 409 with NO
+        stranded-aggregate force-settle (issue #32): even the stranded
+        ACTIVE aggregate whose every task already reads terminal — the
+        shape the whole-mission stop force-settles (#21) — is left
+        as-is here; that heal stays whole-mission-only."""
+        finalize_calls: list[str] = []
+        monkeypatch.setattr(
+            capture_lifecycle,
+            "finalize_terminal_mission",
+            lambda mission_id, retry=False: finalize_calls.append(mission_id),
+        )
+        published: list[tuple] = []
+        monkeypatch.setattr(
+            mission_live, "publish_status", lambda *args, **kw: published.append(args)
+        )
+        monkeypatch.setattr(dialer_module, "notify_mission_stop_task", lambda cn, mid: None)
+        cn1, cn2 = _unique_cn(), _unique_cn()
+        _make_agent(db, cn1)
+        _make_agent(db, cn2)
+        owner, token = user
+        mission = CaptureMission(owner_user_id=owner.id, reason="x", state="running")
+        db.add(mission)
+        db.flush()
+        mission_id = mission.id
+        db.add(
+            CaptureMissionTask(
+                mission_id=mission_id, agent_cn=cn1, filter_json={}, state="completed"
+            )
+        )
+        db.add(
+            CaptureMissionTask(
+                mission_id=mission_id, agent_cn=cn2, filter_json={}, state="stopped"
+            )
+        )
+        db.commit()
+
+        resp = client.post(
+            f"/api/capture/missions/{mission_id}/stop/{cn1}",
+            cookies=_auth_cookie(token),
+        )
+        assert resp.status_code == 409
+        assert resp.json()["detail"] == "task already completed"
+        db.expire_all()
+        mission = db.query(CaptureMission).filter_by(id=mission_id).one()
+        assert mission.state == "running"  # NOT settled
+        assert mission.ended_at is None
+        assert mission.finalized_at is None
+        tasks = db.query(CaptureMissionTask).filter_by(mission_id=mission_id).all()
+        assert sorted(t.state for t in tasks) == ["completed", "stopped"]
+        assert finalize_calls == []  # no force-settle tail
+        assert published == []
+        # The refused stop wrote no audit row.
+        assert (
+            db.query(CaptureAudit)
+            .filter_by(action="mission_stop_requested", mission_id=mission_id)
+            .count()
+            == 0
+        )
+
+    def test_second_user_cannot_per_task_stop(self, client, db, user, monkeypatch):
+        monkeypatch.setattr(settings, "capture_max_mission_duration_sec", 900)
+        monkeypatch.setattr(dialer_module, "notify_mission_stop_task", lambda cn, mid: None)
+        cn = _unique_cn()
+        _make_agent(db, cn)
+        owner, token = user
+        mission = CaptureMission(owner_user_id=owner.id, reason="x", state="running")
+        db.add(mission)
+        db.flush()
+        mission_id = mission.id
+        db.add(
+            CaptureMissionTask(
+                mission_id=mission_id, agent_cn=cn, filter_json={}, state="running"
+            )
+        )
+        db.commit()
+
+        _, other_token = _make_user(db)
+        resp = client.post(
+            f"/api/capture/missions/{mission_id}/stop/{cn}",
+            cookies=_auth_cookie(other_token),
+        )
+        assert resp.status_code == 404
+        assert resp.json()["detail"] == "Mission not found"
+        db.expire_all()
+        task = db.query(CaptureMissionTask).filter_by(mission_id=mission_id).one()
+        assert task.state == "running"  # untouched
+
+
 class TestMissionSessionFilename:
     """MissionOut.session_filename: the finalized session's ACTUAL display
     filename (with the date-dedupe suffix), resolved from the session row
