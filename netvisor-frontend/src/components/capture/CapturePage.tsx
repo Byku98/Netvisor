@@ -4,7 +4,7 @@
  * (live graph placeholder — milestone B wires the SSE stream).
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   CaptureApiError,
   createMission,
@@ -246,6 +246,13 @@ export function CapturePage({
    *  re-evaluates the gate automatically. */
   const hasActiveMission = missions.some((m) => isMissionStoppable(m.state));
 
+  /** The topbar shortcut mirrors the START gate: disabled while any own
+   *  mission is live, or while a live (non-terminal) mission's detail is
+   *  open — same one-capture-at-a-time rule, same busy tooltip. */
+  const startShortcutDisabled =
+    hasActiveMission ||
+    (detailMission != null && !isTerminalMissionState(detailMission.state));
+
   /**
    * Mission-level hosts cap (GET /api/config maxHostsPerMission; 10
    * fallback for older backends). The backend re-validates with the same
@@ -318,6 +325,37 @@ export function CapturePage({
     setDetailError(null);
     window.scrollTo({ top: 0, behavior: "smooth" });
   }, []);
+
+  // ── "Start mission" topbar shortcut ──────────────────────────
+  /** Ref on the composer section — the topbar "Start mission" button
+   *  reveals it and focuses its first field (quick access, NOT a second
+   *  submit; the composer's own START button stays the only submit). */
+  const composerRef = useRef<HTMLElement | null>(null);
+  /** Bumped by the shortcut click; the effect below runs after the
+   *  commit, so a terminal detail closing (which re-mounts the composer
+   *  in the main flow) is settled before scrolling/focusing. */
+  const [composerFocusTick, setComposerFocusTick] = useState(0);
+  useEffect(() => {
+    if (composerFocusTick === 0) return;
+    const node = composerRef.current;
+    if (node) {
+      node.scrollIntoView({ behavior: "smooth", block: "start" });
+      node
+        .querySelector<HTMLElement>("input, select, textarea")
+        ?.focus({ preventScroll: true });
+    }
+  }, [composerFocusTick]);
+
+  /** Topbar "Start mission": close a finished mission's detail (the same
+   *  reset the detail's back button performs), then reveal + focus the
+   *  composer. Never submits. */
+  const startMissionShortcut = () => {
+    if (detailMission && isTerminalMissionState(detailMission.state)) {
+      setDetailMission(null);
+      setDetailError(null);
+    }
+    setComposerFocusTick((n) => n + 1);
+  };
 
   /**
    * Per-task state progression without SSE noise (issues #28 and #32):
@@ -447,7 +485,10 @@ export function CapturePage({
   /** The mission composer, extracted so it can render both on its own
    *  (default view) and below a finished mission's detail view. */
   const composer = (
-    <section className="bg-zinc-900 border border-zinc-800 rounded-lg p-5 space-y-5">
+    <section
+      ref={composerRef}
+      className="bg-zinc-900 border border-zinc-800 rounded-lg p-5 space-y-5"
+    >
       <div>
         <h3 className="text-lg font-semibold text-zinc-100">
           {t("captureNewMission")}
@@ -687,15 +728,32 @@ export function CapturePage({
                 {t("captureOperator")}: <span className="text-zinc-300">{user.username}</span>
               </span>
             </div>
-            <StopButton
-              size="lg"
-              stoppable={stoppableCount > 0}
-              inFlight={stopAllRunning}
-              showWhenDisabled
-              label={stopAllRunning ? t("captureStopping") : t("captureStopAll")}
-              disabledTitle={stoppableCount === 0 ? t("captureStopAllNone") : undefined}
-              onClick={stopAll}
-            />
+            {/* [Start mission] [STOP ALL] — quick access to the composer
+                (scroll + focus, never a submit) next to the panic button. */}
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={startMissionShortcut}
+                disabled={startShortcutDisabled}
+                title={startShortcutDisabled ? t("captureBusyHint") : undefined}
+                className={
+                  startShortcutDisabled
+                    ? "flex items-center gap-2 px-4 py-2 bg-blue-600/40 text-white/60 text-sm rounded-lg cursor-not-allowed"
+                    : "flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-sm rounded-lg transition-colors"
+                }
+              >
+                {t("captureStart")}
+              </button>
+              <StopButton
+                size="lg"
+                stoppable={stoppableCount > 0}
+                inFlight={stopAllRunning}
+                showWhenDisabled
+                label={stopAllRunning ? t("captureStopping") : t("captureStopAll")}
+                disabledTitle={stoppableCount === 0 ? t("captureStopAllNone") : undefined}
+                onClick={stopAll}
+              />
+            </div>
           </div>
           <p className="text-sm text-zinc-500 mb-6">{t("captureSubtitle")}</p>
 
