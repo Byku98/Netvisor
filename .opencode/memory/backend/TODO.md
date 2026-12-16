@@ -33,6 +33,12 @@
 
 ## Release status
 
+- **v1.16.3 SHIPPED 2026-12-16** — release run 49872922870 all green
+  (Gates/Build/Release/FTP/Docker/Smoke ✓); demo verified
+  `/backend/api/config` = 1.16.3. Test/CI-only patch: #42 parity gate
+  (tshark now installed in CI; parity matrix ran live at the gate) +
+  #38 runtime audit. CI pytest 532→674 passed while 52.5s→38.3s.
+  No app/agent changes, no migrations.
 - **v1.16.2 SHIPPED 2026-12-15** — release run 49503491741 all green
   (Gates/Build/Release/FTP/Docker/Smoke ✓); demo verified
   `/backend/api/config` = 1.16.2. Content: #5 session-delete auth,
@@ -47,9 +53,8 @@
 - **VERSION COUPLING:** v1.16.2 changed the agent (buffer sizing) — the
   minipc lab cluster and the vendor PoC still run 1.16.0 agents; redeploy
   NV + agents together (stage 2/3) before the next capture testing round.
-- main @ `00efbf3` (v1.16.2 tag) + docs `d23a28d`, `1abe5ec` + this
-  close-out commit. #60 cleanup done 2026-12-15
-  (stale bb worktrees + branches removed, stray diagrams.html deleted).
+- main @ `17fe7b4` (v1.16.3 release commit) + `09313bc`/`73874f2`/`e674798`
+  (stage-2 merges) — tag `v1.16.3` pushed 2026-12-16.
 
 ## Open items (indexed by issue)
 

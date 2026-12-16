@@ -3,6 +3,43 @@
 Running log of work sessions for the NetVisor backend.
 Read this file at the start of every session for context.
 
+## 2026-12-16 — Stage 2 (Don't Ship Garbage) complete; v1.16.3 shipped
+
+- **Done.** #67 closed (user-confirmed resolved). #42 parity harness merged
+  as `e674798` (branch `feat/packet-parity-harness`): 46-case dual-engine
+  parity matrix over a runtime-generated synthetic PCAP in
+  `tests/test_packet_parity.py`; release.yml gates now install tshark so
+  parity runs live in CI. #38 runtime audit merged as `73874f2` (branch
+  `refactor/test-runtime-audit`): all fixed sleeps in dialer/probe tests
+  replaced with event-driven/direct-drive sync, ping-cadence redesigned via
+  `TestSessionLoop` direct drive (12-17s -> ~3s), same-seq race ->
+  deterministic forced `os.replace` interleaving, pytest-cov wired
+  (opt-in), 45 new fixture-free tests (wsgi_bridge/tshark-errors/topology/
+  parser-synthetic), coverage measured 85% -> 87%. Both merged after the
+  two-axis review gate (standards + spec PASS-WITH-NOTES) and independent
+  verification (765 passed x2 locally). Cleanup: 3 fully-merged local
+  branches deleted (`feat/packet-decryption`, `ux/isolate-to-quick-fill`,
+  `ux/packet-focus-marker`). v1.16.3 tagged and shipped (below).
+- **Verification.** Full suite locally 720->765 tests, ~194s -> ~170-187s.
+  CI (run 49872922870 all green): pytest 532 passed/52.5s (v1.16.2) ->
+  674 passed/38.3s — parity ran live at the gate for the first time.
+  Demo `/backend/api/config` = 1.16.3; Docker image smoke confirmed
+  1.16.3. No manual DirectAdmin restart needed (smoke + probe green).
+- **New issues.** #82 (P2, bug): protocol=https/http/ssh filter results
+  diverge between engines (surfaced by the #42 harness; documented in its
+  docstring). #83 (P3, bug): third flaky test
+  `test_concurrent_stop_confirmations_finalize_once` discovered by the
+  #38 audit.
+- **Gotchas.** Project-board updates remain PAT-blocked
+  (`user.projectV2`) — TODO indexes carry status instead. pack-deploy.sh
+  release-notes template updated: v1.16.3 explicitly states no agent
+  change (v1.16.2-or-newer agents pair fine; older agents still need the
+  joint upgrade).
+- **Next.** Finish What We Started: #32 (P1, ready-for-agent), #34, #52.
+  VERSION COUPLING unchanged: minipc lab + vendor PoC still run 1.16.0
+  agents — joint NV+agent redeploy before the next capture testing round
+  (deferred by user).
+
 ## 2026-12-15 — v1.16.2 shipped (v1.16.1 gate failure → #38 CI isolation)
 
 - **Done.** v1.16.1 was cut (`823a3c2`: CHANGELOG for the session-delete

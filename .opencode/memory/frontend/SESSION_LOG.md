@@ -13,6 +13,18 @@ and never interpret a "disappeared feature" as lost work before checking
 `git branch --show-current`.
 ---
 
+## 2026-12-16 — v1.16.3 shipped (test/CI-only patch)
+
+> Backend-owned release session; full story (stage-2 completion: #67
+> closed, #42 parity harness, #38 runtime audit, v1.16.3 tag) lives in
+> the BE session log, same date.
+
+- **Done.** No FE code changes. Housekeeping: fully-merged local branches
+  deleted per the post-squash-merge rule (incl. `feat/packet-decryption`
+  = parked #58; origin refs remain, #58 stays open in The Attic).
+- **Branch state.** `main` @ release commit `17fe7b4` + memory docs
+  commit, clean, synced. Demo verified 1.16.3.
+
 ## 2026-12-15 — v1.16.2 shipped (FE-relevant slice)
 
 > Backend-owned release session; the full story (v1.16.1 CI gate failure →
