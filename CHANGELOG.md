@@ -4,6 +4,35 @@ All notable changes to NetVisor. Format: keep-a-changelog; semver tags.
 
 ## Unreleased
 
+## v1.16.3 — 2026-12-16
+
+> **DATABASE MIGRATIONS**: none.
+>
+> **VERSION COUPLING**: unchanged from v1.16.2 — this release does NOT change
+> the agent binary. Deployments jumping from ≤ v1.16.1 must still deploy
+> NetVisor and capture agents together (v1.16.0 arm → release protocol).
+>
+> **RELEASE STATUS**: test and CI infrastructure only — no application
+> behavior changes.
+
+### Changed
+
+- **Packet-engine parity harness (#42)**: a 46-case parity matrix runs BOTH
+  packet engines (tshark + scapy) through the production dispatcher over the
+  same synthetic capture (ARP, TCP SYN/ACK/FIN/RST streams, DNS, UDP, TLS)
+  and asserts identical totals and row identity; the release gate now
+  installs tshark so parity tests actually execute in CI (they previously
+  silently skipped). Known intentional engine differences are documented in
+  the harness; the `protocol=https` filter divergence is tracked separately
+  (#82).
+- **Test-suite runtime audit (#38)**: wall-clock sleeps in the dialer and
+  probe tests replaced with event-driven sync; the two timing-sensitive
+  tests (ping cadence, concurrent same-seq chunk race) are now
+  deterministic; 45 new fixture-free tests (wsgi bridge, tshark error
+  branches, topology build semantics, synthetic parser paths); coverage
+  tooling wired (opt-in) and measured at 87%. Suite is faster despite 45
+  more tests.
+
 ## v1.16.2 — 2026-12-15
 
 > **DATABASE MIGRATIONS**: none.
