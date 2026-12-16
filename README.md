@@ -367,15 +367,18 @@ to at least `chunk_max_bytes`. The shipped defaults use 5 MiB for both.
 online agents are probed every 30 s, a freshly installed agent comes
 **online within one sweep**, and not-yet-installed agents stay **unknown**
 (they are never shown as down). Before an agent can run missions it needs an
-**approved manifest** (allowlisted ports + interfaces) — approvable via
-`PUT /api/capture/agents/{cn}/manifest` (any logged-in user; a UI affordance
-is pending).
+**approved manifest** (allowlisted ports + interfaces) — manifests are
+**managed on the server** via `PUT /api/capture/agents/{cn}/manifest`; the
+UI shows them **read-only** by design (approval is a manual operator step,
+never editable from a browser session).
 
 - ✅ **Per-host mission composer** — each agent renders as a slim row with an
   include checkbox: **no hosts are selected by default**, and only **online**
   agents are selectable. **Select all / Clear all** and an "n of m" counter
-  help pick hosts, and **Start stays disabled until at least one online host
-  is selected** — a mission never silently targets all agents.
+  help pick hosts. The top-bar **Start mission** submits the composer with
+  the same field validation; if the capture name or a host selection is
+  missing, the button stays active and the missing fields are **highlighted
+  in red** until fixed — a mission never silently targets all agents.
 - ✅ **Interfaces & approved ports per host** — every host row exposes its
   interface and approved-port pickers up front (disabled until the host is
   included in the mission); connection status sits at the far right of the
@@ -383,7 +386,10 @@ is pending).
 - ✅ **Live graph & session handoff** — chunks stream into one merged growing
   graph (SSE); on stop, chunks are assembled into a standard session browsable
   with all the existing tooling. NetVisor keeps receiving the current chunk
-  when it sends a heartbeat.
+  when it sends a heartbeat. Stop controls: a big **STOP ALL** plus a
+  **per-host stop button on every armed/running task row** (`POST
+  /api/capture/missions/{id}/stop/{agent_cn}`) — stopping one host never
+  touches the others, and the mission finalizes when the last task confirms.
 - ✅ **Synchronized start (arm → release)** — after you start a mission it
   first **arms**: every selected agent accepts and prepares its capture, and
   only when all hosts are armed (or the 60 s arm timeout fires) does NetVisor
