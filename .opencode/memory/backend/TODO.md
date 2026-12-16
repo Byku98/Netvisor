@@ -39,8 +39,7 @@
   #75 heartbeat frame fix, #76 agent buffer sizing + startup validation,
   #38 CI gate isolation. **v1.16.1 was cut before the gate fix, failed CI at
   Gates (3 mission-create 400s), never deployed — superseded by v1.16.2.**
-- **Fire Brigade complete:** 4 of 4 issues closed. Next milestone:
-  Don't Ship Garbage (#38, #42, #67).
+- **Don't Ship Garbage COMPLETE (2026-12-16):** #38 (runtime audit, merged 73874f2), #42 (parity harness, merged e674798), #67 (closed). Next milestone: 🎣 Finish What We Started (#32 P1 ready-for-agent, #34, #52).
 - **Priority ladder = milestones (2026-12-14 evening):** 🔥 Fire Brigade →
   🧯 Don't Ship Garbage → 🎣 Finish What We Started → 🚰 Plumbing & Wires →
   🪚 Sanding the Edges → 🏺 The Attic (🤙 Waiting on You = user-blocked).
@@ -65,7 +64,7 @@
 - [ ] #35 — First-mission chicken-and-egg (needs-triage; largely resolved by #15/#16 + liveness probe — verify, then close)
 - [ ] #36 — External-CA mode: config switch + dialer client cert + rotation docs (Todo)
 - [ ] #37 — Session-name dedup edge: date-tag suffix defeats step-1 dedup (Todo)
-- [ ] #38 — Test suite: runtime audit + timing-test hardening + coverage push (In Progress — branch `refactor/test-runtime-audit`, 2026-12-16; CI mission-test isolation merged as `77b6859`)
+- [x] #38 — Test suite: runtime audit + timing-test hardening + coverage push (Done — merged 73874f2 2026-12-16; 87% coverage measured; third flaky test → #83)
 - [ ] #39 — display_hostname never populated (needs-triage — NOT agreed, do not start)
 - [ ] #41 — Consolidate formatBytes (3rd FE copy) + split CapturePage (Todo)
 - [x] #42 — Packet engine parity harness + CI wiring (Done — merged e674798 2026-12-16; follow-up #82)
@@ -95,6 +94,9 @@
 - [ ] #81 — Misleading task detail for tasks whose offer was never dispatched (Todo — P3)
 
 ## Already tracked (no new issue — reference only)
+
+- [ ] #82 — protocol=https/http/ssh filter results diverge between engines (surfaced by #42 parity harness) (Todo — P2)
+- [ ] #83 — Flaky: test_concurrent_stop_confirmations_finalize_once (discovered by #38 audit) (Todo — P3)
 
 - [ ] #2 / #3 / #4 — External DB: env-driven selection → one-shot migration tool → compose/docs (Todo; #3/#4 blocked by #2)
 - [ ] #30 — dialer: `send_pending_offers` awaits `writer.drain()` without a timeout (Todo)
