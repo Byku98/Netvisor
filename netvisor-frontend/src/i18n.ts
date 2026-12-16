@@ -375,37 +375,20 @@ const dict = {
     captureLiveTerminalSummary:
       "This mission has ended. Its full capture is available as a standard session.",
     captureViewLive: "View live graph",
-    captureManifestApprove: "Approve manifest",
-    captureManifestApproveTitle:
-      "Approve the allowlist this host may capture under.",
     captureManifestView: "View manifest",
-    captureManifestViewTitle: "View or replace the approved allowlist.",
+    captureManifestViewTitle: "View the approved allowlist.",
     captureManifestTitle: "Agent manifest",
     captureManifestSubtitle:
       "The allowlist every capture mission on this host must stay within.",
     captureManifestCurrentTitle: "Current manifest",
     captureManifestPortsLabel: "Approved ports",
-    captureManifestPortsPlaceholder: "e.g. 443, 8080 53",
-    captureManifestPortsHint:
-      "Port numbers, comma- or space-separated (1-65535), at most 64.",
-    captureManifestPortsInvalid:
-      "Ports must be whole numbers between 1 and 65535.",
-    captureManifestPortsTooMany: "At most 64 ports can be approved.",
     captureManifestInterfacesLabel: "Approved interfaces",
-    captureManifestInterfacesPlaceholder: "e.g. eth0, wlp1s0",
-    captureManifestInterfacesHint:
-      "Interface names, comma-separated, at most 32.",
-    captureManifestInterfacesTooMany:
-      "At most 32 interfaces can be approved.",
-    captureManifestNotesLabel: "Notes (optional)",
-    captureManifestNotesHint: "Up to 500 characters.",
-    captureManifestReplaceWarning:
-      "Approving replaces the previous manifest in full — anything not re-entered here is dropped.",
-    captureManifestEmptyNote:
-      "Nothing approved — no capture will be allowed on this host until the manifest is approved again.",
+    captureManifestNotesLabel: "Notes",
     captureManifestNone: "none",
-    captureManifestReplace: "Replace manifest",
-    captureManifestSaving: "Approving...",
+    captureManifestEmpty:
+      "No manifest has been approved for this host yet.",
+    captureManifestReadOnlyHint:
+      "Manifests are managed on the server and cannot be changed from the UI.",
     browseCapturedTraffic: "Browse captured traffic",
     counterPackets: "Packets",
     counterBytes: "Bytes",
@@ -785,37 +768,20 @@ const dict = {
     captureLiveTerminalSummary:
       "Ta misja się zakończyła. Pełne przechwytywanie jest dostępne jako zwykła sesja.",
     captureViewLive: "Zobacz graf na żywo",
-    captureManifestApprove: "Zatwierdź manifest",
-    captureManifestApproveTitle:
-      "Zatwierdź listę reguł, w ramach których ten host może przechwytywać ruch.",
     captureManifestView: "Podejrzyj manifest",
-    captureManifestViewTitle: "Zobacz lub zastąp zatwierdzoną listę reguł.",
+    captureManifestViewTitle: "Zobacz zatwierdzoną listę reguł.",
     captureManifestTitle: "Manifest agenta",
     captureManifestSubtitle:
       "Lista reguł, w ramach których musi mieścić się każda misja przechwytywania na tym hoście.",
     captureManifestCurrentTitle: "Obecny manifest",
     captureManifestPortsLabel: "Zatwierdzone porty",
-    captureManifestPortsPlaceholder: "np. 443, 8080 53",
-    captureManifestPortsHint:
-      "Numery portów po przecinku lub spacji (1-65535), najwyżej 64.",
-    captureManifestPortsInvalid:
-      "Porty muszą być liczbami całkowitymi z zakresu 1-65535.",
-    captureManifestPortsTooMany: "Można zatwierdzić najwyżej 64 porty.",
     captureManifestInterfacesLabel: "Zatwierdzone interfejsy",
-    captureManifestInterfacesPlaceholder: "np. eth0, wlp1s0",
-    captureManifestInterfacesHint:
-      "Nazwy interfejsów po przecinku, najwyżej 32.",
-    captureManifestInterfacesTooMany:
-      "Można zatwierdzić najwyżej 32 interfejsy.",
-    captureManifestNotesLabel: "Notatki (opcjonalnie)",
-    captureManifestNotesHint: "Do 500 znaków.",
-    captureManifestReplaceWarning:
-      "Zatwierdzenie zastępuje cały poprzedni manifest — czego nie wpiszesz ponownie, przepadnie.",
-    captureManifestEmptyNote:
-      "Nic nie zatwierdzono — na tym hoście nie będzie możliwe przechwytywanie, dopóki manifest nie zostanie ponownie zatwierdzony.",
+    captureManifestNotesLabel: "Notatki",
     captureManifestNone: "brak",
-    captureManifestReplace: "Zastąp manifest",
-    captureManifestSaving: "Zatwierdzanie...",
+    captureManifestEmpty:
+      "Dla tego hosta nie zatwierdzono jeszcze żadnego manifestu.",
+    captureManifestReadOnlyHint:
+      "Manifesty są zarządzane na serwerze i nie można ich zmieniać z poziomu interfejsu.",
     browseCapturedTraffic: "Przeglądaj przechwycony ruch",
     counterPackets: "Pakiety",
     counterBytes: "Bajty",

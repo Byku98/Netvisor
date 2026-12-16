@@ -173,12 +173,6 @@ export function CapturePage({
     setSelections((prev) => ({ ...prev, [cn]: next }));
   };
 
-  /** Manifest saves patch just the saved agent (the PUT response), so the
-   *  card's dropdown gating follows the new allowlist without a refetch. */
-  const applyAgentUpdate = useCallback((updated: CaptureAgentOut) => {
-    setAgents((prev) => prev.map((a) => (a.cn === updated.cn ? updated : a)));
-  }, []);
-
   const toggleIncluded = (cn: string, next: boolean) => {
     setIncludedCns((prev) => {
       const nextSet = new Set(prev);
@@ -246,10 +240,15 @@ export function CapturePage({
    *  re-evaluates the gate automatically. */
   const hasActiveMission = missions.some((m) => isMissionStoppable(m.state));
 
-  /** The topbar shortcut mirrors the START gate: disabled while any own
-   *  mission is live, or while a live (non-terminal) mission's detail is
-   *  open — same one-capture-at-a-time rule, same busy tooltip. */
+  /** The topbar Start mirrors the composer's start gates: disabled while
+   *  a submit is in flight, while any own mission is live, or while a
+   *  live (non-terminal) mission's detail is open (the composer — and
+   *  with it the form the button submits — is not rendered then). The
+   *  field-level requirements are deliberately NOT part of the disabled
+   *  state: the submit path (handleSubmit) enforces them, so a click
+   *  with invalid fields reveals the composer instead of dead-ending. */
   const startShortcutDisabled =
+    submitting ||
     hasActiveMission ||
     (detailMission != null && !isTerminalMissionState(detailMission.state));
 
@@ -326,14 +325,14 @@ export function CapturePage({
     window.scrollTo({ top: 0, behavior: "smooth" });
   }, []);
 
-  // ── "Start mission" topbar shortcut ──────────────────────────
-  /** Ref on the composer section — the topbar "Start mission" button
-   *  reveals it and focuses its first field (quick access, NOT a second
-   *  submit; the composer's own START button stays the only submit). */
-  const composerRef = useRef<HTMLElement | null>(null);
-  /** Bumped by the shortcut click; the effect below runs after the
-   *  commit, so a terminal detail closing (which re-mounts the composer
-   *  in the main flow) is settled before scrolling/focusing. */
+  // ── "Start mission" topbar submit ────────────────────────────
+  /** Ref on the composer form — the topbar "Start mission" button is the
+   *  form's submit button (type="submit" form="captureComposerForm"), so
+   *  it runs the exact composer submit path (handleSubmit with its full
+   *  field validation). There is no separate in-card START button. */
+  const composerRef = useRef<HTMLFormElement | null>(null);
+  /** Bumped by the topbar click; the effect below runs after the commit
+   *  so the scroll/focus lands on the settled DOM. */
   const [composerFocusTick, setComposerFocusTick] = useState(0);
   useEffect(() => {
     if (composerFocusTick === 0) return;
@@ -346,14 +345,13 @@ export function CapturePage({
     }
   }, [composerFocusTick]);
 
-  /** Topbar "Start mission": close a finished mission's detail (the same
-   *  reset the detail's back button performs), then reveal + focus the
-   *  composer. Never submits. */
-  const startMissionShortcut = () => {
-    if (detailMission && isTerminalMissionState(detailMission.state)) {
-      setDetailMission(null);
-      setDetailError(null);
-    }
+  /** Topbar "Start mission" click handler: reveals the composer (scroll +
+   *  focus) and lets the native submit proceed — the form's onSubmit runs
+   *  handleSubmit, so a click with invalid fields leaves the composer in
+   *  view with its inline errors visible. The open detail stays open;
+   *  the submit outcome decides what renders next (success opens the new
+   *  mission's detail). */
+  const revealComposer = () => {
     setComposerFocusTick((n) => n + 1);
   };
 
@@ -485,8 +483,13 @@ export function CapturePage({
   /** The mission composer, extracted so it can render both on its own
    *  (default view) and below a finished mission's detail view. */
   const composer = (
-    <section
+    <form
+      id="captureComposerForm"
       ref={composerRef}
+      onSubmit={(e) => {
+        e.preventDefault();
+        void handleSubmit();
+      }}
       className="bg-zinc-900 border border-zinc-800 rounded-lg p-5 space-y-5"
     >
       <div>
@@ -507,6 +510,7 @@ export function CapturePage({
           <p className="text-red-400">{agentsError}</p>
           <p className="text-xs text-zinc-600">{t("captureAgentsErrorHint")}</p>
           <button
+            type="button"
             onClick={loadAgents}
             className="px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs rounded-lg transition-colors"
           >
@@ -561,7 +565,6 @@ export function CapturePage({
                 included={includedCns.has(agent.cn)}
                 onIncludedChange={(next) => toggleIncluded(agent.cn, next)}
                 onChange={(next) => setSelection(agent.cn, next)}
-                onManifestSaved={applyAgentUpdate}
               />
             ))}
           </div>
@@ -630,32 +633,10 @@ export function CapturePage({
         </div>
       </div>
 
-      {/* Submit */}
+      {/* Create feedback only — the submit button itself lives in the top
+          bar (type="submit" form="captureComposerForm") so there is exactly
+          one start control for the mission. */}
       <div className="space-y-2">
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={handleSubmit}
-            disabled={!canSubmit}
-            title={
-              hasActiveMission
-                ? t("captureBusyHint")
-                : hostsCapExceeded
-                  ? hostsCapMessage
-                  : canSubmit
-                    ? t("captureStart")
-                    : t("captureSelectAgent")
-            }
-            className={
-              canSubmit
-                ? "flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-sm rounded-lg transition-colors"
-                : "flex items-center gap-2 px-4 py-2 bg-blue-600/40 text-white/60 text-sm rounded-lg cursor-not-allowed"
-            }
-          >
-            {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
-            {submitting ? t("captureStarting") : t("captureStart")}
-          </button>
-        </div>
         {/* Per-host pre-flight failures (issue #16): the create call was
             hard-blocked — name every host and why, dismissible. */}
         {preFlightIssues && preFlightIssues.length > 0 && (
@@ -690,7 +671,7 @@ export function CapturePage({
           </div>
         )}
       </div>
-    </section>
+    </form>
   );
 
   /** Composer with the one-capture-at-a-time gate: while any own mission is
@@ -728,12 +709,15 @@ export function CapturePage({
                 {t("captureOperator")}: <span className="text-zinc-300">{user.username}</span>
               </span>
             </div>
-            {/* [Start mission] [STOP ALL] — quick access to the composer
-                (scroll + focus, never a submit) next to the panic button. */}
+            {/* [Start mission] [STOP ALL] — Start is the composer form's
+                submit button (form-attribute association), so it enforces
+                the exact same field requirements the in-card START button
+                did; STOP ALL is the panic button. */}
             <div className="flex items-center gap-3">
               <button
-                type="button"
-                onClick={startMissionShortcut}
+                type="submit"
+                form="captureComposerForm"
+                onClick={revealComposer}
                 disabled={startShortcutDisabled}
                 title={startShortcutDisabled ? t("captureBusyHint") : undefined}
                 className={
@@ -742,7 +726,8 @@ export function CapturePage({
                     : "flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-sm rounded-lg transition-colors"
                 }
               >
-                {t("captureStart")}
+                {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
+                {submitting ? t("captureStarting") : t("captureStart")}
               </button>
               <StopButton
                 size="lg"

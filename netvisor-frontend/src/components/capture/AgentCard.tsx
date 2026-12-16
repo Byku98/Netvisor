@@ -16,7 +16,6 @@ import {
   ChevronDown,
   Cpu,
   FileCheck2,
-  FilePlus2,
   MonitorSmartphone,
   Trash2,
 } from "lucide-react";
@@ -236,10 +235,6 @@ interface AgentCardProps {
   /** Called with the next include state when the row checkbox toggles. */
   onIncludedChange: (included: boolean) => void;
   onChange: (next: HostSelection) => void;
-  /** Called with the PUT response after the manifest modal saves, so the
-   *  parent can refresh this agent (dropdown gating follows the new
-   *  allowlist immediately). */
-  onManifestSaved: (agent: CaptureAgentOut) => void;
 }
 
 /** Status dot + localized label for the agent connection state. */
@@ -270,7 +265,6 @@ export function AgentCard({
   included,
   onIncludedChange,
   onChange,
-  onManifestSaved,
 }: AgentCardProps) {
   const { t } = useI18n();
   const [manifestOpen, setManifestOpen] = useState(false);
@@ -426,14 +420,16 @@ export function AgentCard({
             {agent.cn}
           </p>
         </div>
-        {/* Manifest affordance (issue #52): opens the approve/view modal for
-            this host's allowlist. Absent manifest = first approval; present
-            manifest = view + full-replace form. The modal is mounted only
-            while open so its form always seeds from the current manifest. */}
+        {/* Manifest affordance (issue #52): opens the READ-ONLY manifest
+            view for this host. SECURITY: manifests are deliberately not
+            editable from the UI — approval/updates happen manually on the
+            server via the API, never in the browser. Hosts without a
+            manifest open the same modal, which shows a "no manifest
+            approved yet" empty state. */}
         <button
           type="button"
           onClick={() => setManifestOpen(true)}
-          title={t(hasManifest ? "captureManifestViewTitle" : "captureManifestApproveTitle")}
+          title={t("captureManifestViewTitle")}
           className={cn(
             "flex shrink-0 items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] transition-colors",
             hasManifest
@@ -441,12 +437,8 @@ export function AgentCard({
               : "border-zinc-700 bg-zinc-800 text-zinc-400 hover:bg-zinc-700 hover:text-zinc-200",
           )}
         >
-          {hasManifest ? (
-            <FileCheck2 className="h-3.5 w-3.5 shrink-0" />
-          ) : (
-            <FilePlus2 className="h-3.5 w-3.5 shrink-0" />
-          )}
-          {t(hasManifest ? "captureManifestView" : "captureManifestApprove")}
+          <FileCheck2 className="h-3.5 w-3.5 shrink-0" />
+          {t("captureManifestView")}
         </button>
         <div className="flex shrink-0 items-center gap-2">
           {/* Interfaces dropdown — disabled until the host is included;
@@ -589,13 +581,11 @@ export function AgentCard({
         </div>
       )}
 
-      {/* Manifest approve/view modal (mounted only while open — the form
-          seeds from the current manifest on each mount). */}
+      {/* Manifest view modal (mounted only while open). */}
       {manifestOpen && (
         <AgentManifestModal
           agent={agent}
           onClose={() => setManifestOpen(false)}
-          onSaved={onManifestSaved}
         />
       )}
     </div>

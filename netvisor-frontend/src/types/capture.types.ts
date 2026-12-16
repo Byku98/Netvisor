@@ -230,22 +230,6 @@ export interface ApprovedManifest {
   notes?: string;
 }
 
-/**
- * Body of PUT /api/capture/agents/{cn}/manifest (mirror: backend
- * AgentManifestRequest, netvisor-backend/src/schemas/capture.py). The
- * approval is a FULL REPLACE of the stored manifest. `allow_unfiltered_capture`
- * is deliberately NOT part of the body: the backend always stores False and
- * the schema forbids extra keys (extra="forbid" → 422 on unknown fields).
- */
-export interface AgentManifestRequest {
-  /** Port numbers 1-65535, unique (backend also caps at 64 and sorts). */
-  approved_ports: number[];
-  /** Interface names, non-empty and unique (backend also caps at 32). */
-  approved_interfaces: string[];
-  /** Optional context, at most 500 chars after trim (backend). */
-  notes?: string | null;
-}
-
 /** One registered capture agent (registry row + capability sheet). */
 export interface CaptureAgentOut {
   /** Certificate CN = host identity. */

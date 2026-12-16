@@ -1,7 +1,6 @@
 /** Capture API client — live-capture agents + owner-scoped missions. */
 
 import type {
-  AgentManifestRequest,
   CaptureAgentOut,
   MissionCreateRequest,
   MissionOut,
@@ -135,26 +134,6 @@ export async function createMission(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-}
-
-/**
- * Approve (upsert) a capture agent's allowlist manifest. FULL REPLACE —
- * the stored manifest is overwritten wholesale, and allow_unfiltered_capture
- * always lands as False (backend stores it; it is not part of the body).
- * Returns the updated CaptureAgentOut; 404 unknown CN, 422 invalid body.
- */
-export async function approveAgentManifest(
-  cn: string,
-  body: AgentManifestRequest,
-): Promise<CaptureAgentOut> {
-  return captureFetch<CaptureAgentOut>(
-    `/capture/agents/${encodeURIComponent(cn)}/manifest`,
-    {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    },
-  );
 }
 
 /** List the caller's own missions, newest first (backend enforces scope). */
