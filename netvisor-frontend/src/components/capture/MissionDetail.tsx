@@ -1,7 +1,7 @@
 /**
- * Mission detail view — mission state + per-host tasks + stop control,
- * plus the live merged topology graph fed by the mission's SSE stream
- * (milestone B: MissionLiveView).
+ * Mission detail view — mission state + per-host tasks (each row carries
+ * its own stop control), plus the live merged topology graph fed by the
+ * mission's SSE stream (milestone B: MissionLiveView).
  */
 
 import type { MissionOut } from "@/types/capture.types";
@@ -9,22 +9,16 @@ import { useI18n } from "@/i18n";
 import {
   formatBytes,
   formatDateTime,
-  isMissionStopRequested,
-  isMissionStoppable,
   StateChip,
   TaskRow,
 } from "@/components/capture/capture-status";
 import { MissionLiveView } from "@/components/capture/MissionLiveView";
-import { SessionCta, StopButton } from "@/components/capture/capture-status";
+import { SessionCta } from "@/components/capture/capture-status";
 import { isTerminalMissionState } from "@/lib/mission-topology";
 import { ArrowLeft, Plus, Radio } from "lucide-react";
 
 interface MissionDetailProps {
   mission: MissionOut;
-  /** Whole-mission stop request in flight. */
-  stopping: boolean;
-  /** Request a whole-mission stop (every non-terminal task). */
-  onStop: (missionId: string) => void;
   /** CNs of THIS mission's tasks with a per-host stop in flight (#32). */
   stoppingTaskCns: ReadonlySet<string>;
   /** Request a stop for ONE host's task only (issue #32). */
@@ -40,9 +34,7 @@ interface MissionDetailProps {
 
 export function MissionDetail({
   mission,
-  stopping,
   stoppingTaskCns,
-  onStop,
   onStopTask,
   onOpenSession,
   onNewMission,
@@ -50,19 +42,6 @@ export function MissionDetail({
   onBack,
 }: MissionDetailProps) {
   const { t } = useI18n();
-  const stoppable = isMissionStoppable(mission.state);
-  /**
-   * Whole-mission stop in-flight state. A per-host stop request in
-   * flight (issue #32) ALSO holds this button: firing the whole-mission
-   * stop now would re-target the host whose stop is already being
-   * requested — the backend tolerates the overlap (its flip re-sets an
-   * already-"stopping" task idempotently), but a second confirm dialog
-   * + request for the same host within one round-trip reads as a UI
-   * bug, so the button shows its in-flight state for that window. The
-   * page-level STOP ALL stays enabled regardless (see CapturePage).
-   */
-  const stopInFlight =
-    stopping || stoppingTaskCns.size > 0 || isMissionStopRequested(mission);
 
   return (
     <div className="space-y-4">
@@ -89,11 +68,6 @@ export function MissionDetail({
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <StateChip state={mission.state} />
-            <StopButton
-              stoppable={stoppable}
-              inFlight={stopInFlight}
-              onClick={() => onStop(mission.id)}
-            />
             {/* Composing the next capture makes sense only once this one
                 has reached a terminal state. */}
             {isTerminalMissionState(mission.state) && (

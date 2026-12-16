@@ -735,8 +735,6 @@ export function CapturePage({
               )}
               <MissionDetail
                 mission={detailMission}
-                stopping={stoppingId === detailMission.id}
-                onStop={stopOne}
                 // Per-host stops in flight for THIS mission (issue #32):
                 // the detail view owns the per-host buttons, keyed by CN.
                 stoppingTaskCns={
