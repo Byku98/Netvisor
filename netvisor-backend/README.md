@@ -97,6 +97,30 @@ alembic downgrade -1
 
 ---
 
+## Testing
+
+```bash
+# Full suite (pytest-xdist addopts apply automatically: -n auto, max 4 workers)
+pytest -q
+
+# Serial run (xdist off)
+pytest -q -n 0
+
+# Coverage (opt-in, NOT part of the CI gates job; pytest-cov combines
+# xdist worker data, but a serial run gives the most stable numbers)
+python -m pytest -q -n 0 --cov=src --cov-report=term-missing
+```
+
+Notes:
+
+- Fixture-gated parser/topology tests skip when `tests/fixtures/*.pcapng`
+  is absent (test data is never committed), so coverage measured in CI
+  would understate the parser paths — measure coverage locally.
+- Coverage is not wired into `addopts` on purpose: measuring on every
+  run would slow the suite and the release gates job.
+
+---
+
 ## Documentation
 
 - [Session Log](docs/SESSION_LOG.md) — Work history

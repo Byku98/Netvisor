@@ -11,7 +11,6 @@ import gzip
 import hashlib
 import struct
 import uuid
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -220,7 +219,11 @@ class TestIngestChunk:
         assert path.read_bytes() == gz1  # the FIRST stored capture wins
 
     def test_unknown_mission_not_stored_not_acked(self, ingest_env, tmp_path):
-        ghost = "f0000000-0000-0000-0000-00000000000f"
+        # Per-test ghost id: the test DB is shared across the whole run,
+        # and the dialer suite's unknown-mission test writes the same
+        # audit action for its own ghost mission — a hardcoded id would
+        # collide with those rows when both files share a worker.
+        ghost = f"f0000000-0000-0000-0000-{uuid.uuid4().hex[:12]}"
         result = chunk_ingest.ingest_chunk("worker-a", ghost, 3, _pcap_gz())
         assert result.outcome == "unknown_mission"
 
@@ -257,27 +260,66 @@ class TestIngestChunk:
         for seq in (0, 2, 5, 9):
             assert Path(chunk_ingest.chunk_file_path(mission_id, "worker-a", seq)).exists()
 
-    def test_concurrent_same_seq_single_row(self, ingest_env):
-        """Racing deliveries of the same (mission, agent, seq): the unique
-        constraint guarantees exactly one row; the loser is a duplicate.
-        On Windows the loser additionally loses the os.replace race
-        (WinError 5) — resolved as the same duplicate outcome instead of
-        a storage error."""
+    def test_commit_race_loser_resolves_as_duplicate(self, ingest_env, monkeypatch):
+        """POSIX-flavored same-seq race, deterministic (replaces the
+        former uncontrolled ThreadPoolExecutor variant): on Linux BOTH
+        os.replace calls succeed (atomic rename, last writer wins) and
+        the loser's INSERT hits the UNIQUE constraint at commit because
+        the winner's row committed in between. The loser must resolve as
+        a duplicate (re-ackable outcome, chunk_duplicate audit) and the
+        unique constraint itself must guarantee exactly one row — the
+        idempotency anchor. os.replace is patched through chunk_ingest's
+        module namespace (the binding ingest actually uses); the winner's
+        row commits from its OWN session inside the patched call, which
+        is exactly the interleaving that makes the loser's later commit
+        hit the constraint."""
         mission_id = ingest_env
         gz = _pcap_gz()
+        winner_sha = hashlib.sha256(gz).hexdigest()
 
-        def deliver():
-            return chunk_ingest.ingest_chunk("worker-a", mission_id, 0, gz)
+        real_replace = chunk_ingest.os.replace
+        winner_committed = False
 
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            results = [f.result() for f in (pool.submit(deliver), pool.submit(deliver))]
+        def replace_then_winner_commits(src, dst):
+            # The rename succeeds (the Linux race behavior); the rival's
+            # row commits from its own session while THIS call returns.
+            nonlocal winner_committed
+            result = real_replace(src, dst)
+            if not winner_committed:
+                winner_committed = True
+                with SessionLocal() as db:
+                    db.add(
+                        CaptureChunk(
+                            mission_id=mission_id,
+                            agent_cn="worker-a",
+                            seq=0,
+                            size_bytes=len(gz),
+                            sha256=winner_sha,
+                        )
+                    )
+                    db.commit()
+            return result
 
-        outcomes = sorted(r.outcome for r in results)
-        assert outcomes in (["duplicate", "stored"], ["stored", "stored"])
+        monkeypatch.setattr(chunk_ingest.os, "replace", replace_then_winner_commits)
+        result = chunk_ingest.ingest_chunk("worker-a", mission_id, 0, gz)
+
+        assert result.outcome == "duplicate"  # re-ackable per PROTOCOL.md section 4
+        assert result.sha256 == winner_sha
         with SessionLocal() as db:
             rows = db.query(CaptureChunk).filter_by(mission_id=mission_id).all()
-            assert len(rows) == 1
+            assert len(rows) == 1  # the unique constraint fired: one row only
+            assert rows[0].sha256 == winner_sha
+            dup_audits = (
+                db.query(CaptureAudit)
+                .filter_by(mission_id=mission_id, action="chunk_duplicate")
+                .all()
+            )
+            assert len(dup_audits) == 1
+            assert dup_audits[0].detail["conflict"] is False
         assert Path(chunk_ingest.chunk_file_path(mission_id, "worker-a", 0)).exists()
+        assert chunk_ingest.mission_stats(mission_id) == MissionChunkStats(
+            received=1, acked=0, duplicates=1, unknown=0, stored_bytes=0
+        )
 
     def test_temp_file_names_are_per_call_unique(self, ingest_env, monkeypatch):
         """Temp names carry a fresh uuid4 per call, so racing ingests never

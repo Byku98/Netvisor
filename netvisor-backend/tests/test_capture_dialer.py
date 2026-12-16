@@ -1080,8 +1080,16 @@ class TestHello:
                 message="no error frame received",
             )
             assert errors()[0]["code"] == "protocol_version"
-            # NV closed: the task is never offered.
-            time.sleep(1.5)
+            # NV closed: the dial loop's offline bookkeeping ran and the
+            # task is never offered — offer dispatch happens only after a
+            # completed hello, which never happens for protocol 2 (the
+            # offline mark replaces the old fixed wait).
+            wait_until(
+                lambda: _agent_row(cn).status == "offline",
+                timeout=15,
+                message="agent not marked offline after the protocol rejection",
+            )
+            assert not [m for m in agent.received if m.get("type") == "mission"]
             assert _latest_task(cn).state == "pending"
 
 
@@ -1102,13 +1110,11 @@ class TestIdentityChecks:
                     cookies=_auth_cookie(token),
                 )
                 assert resp.status_code == 201
-                # The task never reaches running: NV closes on the
-                # identity mismatch BEFORE processing the hello.
-                deadline = time.monotonic() + 3
-                while time.monotonic() < deadline:
-                    assert _latest_task(row_cn).state == "pending"
-                    time.sleep(0.2)
-
+                # The identity mismatch is detected during the dial (the
+                # peer-cert CN check runs BEFORE hello processing and
+                # offer dispatch): once the warning is logged the task can
+                # never be offered — a single state read replaces the old
+                # wall-clock polling window.
                 wait_until(
                     lambda: any(
                         "CN mismatch" in r.getMessage() and cert_cn in r.getMessage()
@@ -1117,6 +1123,7 @@ class TestIdentityChecks:
                     timeout=10,
                     message="CN mismatch warning not logged",
                 )
+                assert _latest_task(row_cn).state == "pending"
                 wait_until(
                     lambda: _agent_row(row_cn).status == "offline",
                     timeout=15,
@@ -2025,7 +2032,10 @@ class TestHelloHardening:
                 timeout=15,
                 message="agent not marked offline after the spoofed hello",
             )
-            time.sleep(1.5)
+            # The spoofed hello was never trusted and the task is never
+            # offered: dispatch happens only after a completed hello, and
+            # any bug-offer would have arrived during the wait above.
+            assert not [m for m in agent.received if m.get("type") == "mission"]
             assert _latest_task(cn).state == "pending"
 
     def test_hello_timeout_closes(self, dialer_env, db, user, client, monkeypatch):
@@ -2105,7 +2115,10 @@ class TestBusyDialRefusal:
                 timeout=20,
                 message="NV did not retry after the busy refusal",
             )
-            time.sleep(1.5)
+            # The busy refusal proved the agent alive: its status must NOT
+            # have been flipped by the failed dial (issue #22). Both this
+            # and the pending state below are invariants of the refusal
+            # path — no fixed wait needed to prove them.
             assert _agent_row(cn).status == "online"
             # The offer was never deliverable: the task stays pending and
             # no mission frame ever reached the agent.
@@ -2174,58 +2187,85 @@ class TestBusyDialRefusal:
 
 
 class TestPingCadence:
-    def test_pings_continue_while_agent_streams_chunks(self, dialer_env, db, user, client):
+    def test_pings_continue_while_chunks_stream(self, monkeypatch):
         """Regression for the fixed-interval ping cadence (PROTOCOL.md
-        section 2): a continuous stream of agent chunk frames must NOT
-        suppress pings — the agent refreshes its watchdog only on frames
-        RECEIVED FROM NV, so silence-triggered pinging would orphan a
-        healthy streaming mission."""
-        _, token = user
-        cn = _unique_cn()
-        with FakeAgent(cn, chunk_interval=0.25) as agent:
-            _make_dial_agent(db, cn, agent.port)
-            resp = client.post(
-                "/api/capture/missions", json=_mission_body(cn), cookies=_auth_cookie(token)
-            )
-            assert resp.status_code == 201
-            wait_task_state(cn, "running")
+        section 2), driven DIRECTLY through _session_loop with an
+        event-based wait (the deterministic redesign of the former
+        TLS-loopback test — no wall-clock gap arithmetic): a continuous
+        stream of agent chunk frames must NOT suppress pings — the agent
+        refreshes its watchdog only on frames RECEIVED FROM NV, so
+        silence-triggered pinging would orphan a healthy streaming
+        mission.
 
-            def ping_times():
-                return [
-                    t
-                    for message, t in zip(
-                        agent.received, agent.received_times, strict=True
+        The full-stack variant of this property (real TLS, real chunks
+        stored + acked while a ping arrives on the same connection) is
+        covered by TestChunkIngest and
+        test_chunk_frame_stored_acked_connection_stays_up; this test
+        pins the cadence itself against continuous traffic."""
+        monkeypatch.setattr(settings, "capture_heartbeat_interval_sec", 1)
+        # No pong comes back in this window; the pong-timeout path has
+        # its own test — keep the session alive for the cadence check.
+        monkeypatch.setattr(dialer_module, "PONG_TIMEOUT_SEC", 60.0)
+        # The fed payloads are not valid chunks; stub the malformed-chunk
+        # audit so this unit test stays hermetic (no DB writes).
+        malformed: list[tuple] = []
+        monkeypatch.setattr(
+            chunk_ingest,
+            "record_malformed_chunk",
+            lambda cn, size, reason: malformed.append((cn, size, reason)),
+        )
+        conn = dialer_module.AgentConnection("agent-x")
+
+        async def scenario():
+            reader = asyncio.StreamReader()
+            third_ping = asyncio.Event()
+
+            class PingCountingWriter(_StubWriter):
+                def write(self, data: bytes) -> None:
+                    super().write(data)
+                    if len(data) >= 5 and data[4] == frame_codec.PING:
+                        if _frame_types(self).count(frame_codec.PING) >= 3:
+                            third_ping.set()
+
+            writer = PingCountingWriter()
+
+            async def stream_chunks():
+                # Continuous traffic for the whole window: a chunk every
+                # 50 ms, well inside the 1 s heartbeat. Silence-triggered
+                # pinging would produce ZERO pings under this load.
+                for _ in range(200):
+                    reader.feed_data(
+                        frame_codec.encode_frame(frame_codec.CHUNK, b"x" * 16)
                     )
-                    if message.get("type") == "ping"
-                ]
+                    await asyncio.sleep(0.05)
 
-            wait_until(
-                lambda: len(ping_times()) >= 3,
-                timeout=20,
-                message="pings suppressed by the chunk stream",
-            )
-            gaps = [
-                b - a for a, b in zip(ping_times(), ping_times()[1:], strict=False)
-            ]
-            assert gaps, "expected at least one ping gap"
-            assert max(gaps) <= settings.capture_heartbeat_interval_sec + 1.0, (
-                f"ping gap exceeded the fixed cadence: {gaps}"
-            )
-            # The suppression precondition really held: the chunk stream
-            # was continuous, and the connection stayed up (mission still
-            # running, offered exactly once; every chunk was stored and
-            # acked — slice 3 milestone A).
-            assert agent.chunks_sent >= 10
-            assert _latest_task(cn).state == "running"
-            assert agent.signature_results == [True]
-            acks = [m for m in agent.received if m.get("type") == "chunk_ack"]
-            assert len(acks) == agent.chunks_sent
+            loop = asyncio.get_running_loop()
+            session = loop.create_task(conn._session_loop(reader, writer))
+            feeder = loop.create_task(stream_chunks())
+            try:
+                await asyncio.wait_for(third_ping.wait(), timeout=10.0)
+            finally:
+                feeder.cancel()
+                session.cancel()
+                await asyncio.gather(feeder, session, return_exceptions=True)
+            return conn, writer, malformed
+
+        conn, writer, malformed = asyncio.run(scenario())
+        # >=3 pings fired while the chunk stream was continuous: the
+        # cadence is traffic-independent. The event above (third ping
+        # observed) IS the proof — no wall-clock gap arithmetic.
+        pings = _frame_types(writer).count(frame_codec.PING)
+        assert pings >= 3
+        assert conn._chunks_seen >= 20, "chunk stream was not continuous"
+        assert conn._chunks_seen == len(malformed)  # every chunk hit ingest
 
     def test_chunk_frame_stored_acked_connection_stays_up(
-        self, dialer_env, db, user, client
+        self, dialer_env, db, user, client, monkeypatch
     ):
         """A valid chunk is stored durably and acked; the connection
         stays up (no reconnect, mission keeps running)."""
+        # A 1 s heartbeat keeps the same-connection ping proof quick.
+        monkeypatch.setattr(settings, "capture_heartbeat_interval_sec", 1)
         _, token = user
         cn = _unique_cn()
         with FakeAgent(cn, chunk_after_accept=True) as agent:
@@ -2435,11 +2475,13 @@ class TestChunkIngest:
             assert dup[0].detail["conflict"] is False
 
     def test_unknown_mission_chunk_not_acked_connection_stays_up(
-        self, dialer_env, db, user, client
+        self, dialer_env, db, user, client, monkeypatch
     ):
         """A chunk for an unknown mission_id (e.g. after NV DB loss): NOT
         acked, audit row written, connection stays up (the agent retries
         then parks; §4)."""
+        # A 1 s heartbeat keeps the aliveness proof (ping arrival) quick.
+        monkeypatch.setattr(settings, "capture_heartbeat_interval_sec", 1)
         cn = _unique_cn()
         ghost_mission = "f0000000-0000-0000-0000-00000000000f"
         with FakeAgent(cn, chunks_on_connect=[(ghost_mission, 3)]) as agent:
@@ -2450,29 +2492,37 @@ class TestChunkIngest:
                 timeout=15,
                 message="chunk never sent",
             )
-            # Give NV ample time to (wrongly) ack or close.
-            time.sleep(2.0)
-            assert _chunk_acks(agent) == []  # never acked
-            assert len(agent.connection_starts) == 1  # no reconnect
+            # The chunk_unknown_mission audit row is committed INSIDE
+            # ingest_chunk, before its no-ack return: once it exists the
+            # delivery was fully processed, so no ack can ever follow
+            # (this event replaces the old fixed sleep).
+            wait_until(
+                lambda: len(_agent_audit_rows(cn, "chunk_unknown_mission")) >= 1,
+                timeout=15,
+                message="unknown-mission chunk never audited",
+            )
             audits = _agent_audit_rows(cn, "chunk_unknown_mission")
-            assert len(audits) == 1
             assert audits[0].mission_id == ghost_mission
             assert audits[0].detail["seq"] == 3
             assert _chunk_rows(ghost_mission) == []  # nothing stored
+            stats = chunk_ingest.mission_stats(ghost_mission)
+            assert stats.unknown == 1
             # The connection is alive: NV pings on the same connection.
             wait_until(
                 lambda: any(m.get("type") == "ping" for m in agent.received),
                 timeout=15,
                 message="connection did not survive the unknown-mission chunk",
             )
-            stats = chunk_ingest.mission_stats(ghost_mission)
-            assert stats.unknown == 1
+            assert _chunk_acks(agent) == []  # never acked
+            assert len(agent.connection_starts) == 1  # no reconnect
 
     def test_malformed_chunk_not_acked_connection_stays_up(
-        self, dialer_env, db, user, client
+        self, dialer_env, db, user, client, monkeypatch
     ):
         """A chunk failing the pre-persist sanity checks (bad gzip magic):
         NOT acked, audit + log, connection stays up."""
+        # A 1 s heartbeat keeps the aliveness proof (ping arrival) quick.
+        monkeypatch.setattr(settings, "capture_heartbeat_interval_sec", 1)
         _, token = user
         cn = _unique_cn()
         with FakeAgent(cn, chunk_malformed="bad_gzip_magic") as agent:
@@ -2488,18 +2538,25 @@ class TestChunkIngest:
                 timeout=15,
                 message="malformed chunk never sent",
             )
-            time.sleep(2.0)
-            assert _chunk_acks(agent) == []  # never acked
-            assert len(agent.connection_starts) == 1  # no reconnect
-            audits = _agent_audit_rows(cn, "chunk_malformed")
-            assert len(audits) == 1
-            assert "gzip" in audits[0].detail["reason"]
+            # record_malformed_chunk commits the audit row BEFORE the
+            # no-ack return: once it exists the delivery was fully
+            # processed, so no ack can ever follow (this event replaces
+            # the old fixed sleep).
+            wait_until(
+                lambda: len(_agent_audit_rows(cn, "chunk_malformed")) >= 1,
+                timeout=15,
+                message="malformed chunk never audited",
+            )
+            assert "gzip" in _agent_audit_rows(cn, "chunk_malformed")[0].detail["reason"]
             assert _chunk_rows(mission_id) == []  # nothing stored
+            # The connection is alive: NV pings on the same connection.
             wait_until(
                 lambda: any(m.get("type") == "ping" for m in agent.received),
                 timeout=15,
                 message="connection did not survive the malformed chunk",
             )
+            assert _chunk_acks(agent) == []  # never acked
+            assert len(agent.connection_starts) == 1  # no reconnect
             assert _latest_task(cn).state == "running"
 
     def test_truncated_header_chunk_not_acked(self, dialer_env, db, user, client):
@@ -2519,9 +2576,16 @@ class TestChunkIngest:
                 timeout=15,
                 message="truncated chunk never sent",
             )
-            time.sleep(2.0)
+            # The chunk_malformed audit row is the processing-complete
+            # marker (committed before the no-ack return): once it exists
+            # no ack can ever follow (this event replaces the old fixed
+            # sleep).
+            wait_until(
+                lambda: len(_agent_audit_rows(cn, "chunk_malformed")) >= 1,
+                timeout=15,
+                message="truncated chunk never audited",
+            )
             assert _chunk_acks(agent) == []
-            assert _agent_audit_rows(cn, "chunk_malformed")
             assert len(agent.connection_starts) == 1
 
     def test_chunk_after_stop_still_stored_and_acked(
@@ -2565,20 +2629,35 @@ class TestChunkIngest:
 
 
 class TestStatusDowngradeGuard:
-    def test_starting_after_running_is_ignored(self, dialer_env, db, user, client):
+    def test_starting_after_running_is_ignored(
+        self, dialer_env, db, user, client, caplog
+    ):
         _, token = user
         cn = _unique_cn()
         with FakeAgent(cn, bogus_starting=True) as agent:
             _make_dial_agent(db, cn, agent.port)
-            resp = client.post(
-                "/api/capture/missions", json=_mission_body(cn), cookies=_auth_cookie(token)
-            )
-            assert resp.status_code == 201
-            mission_id = resp.json()["id"]
-            wait_task_state(cn, "running")
-            # The bogus status(starting) was sent right after status(running);
-            # give the dialer a moment to process both frames.
-            time.sleep(1.5)
+            with caplog.at_level("WARNING", logger="netvisor.dialer"):
+                resp = client.post(
+                    "/api/capture/missions",
+                    json=_mission_body(cn),
+                    cookies=_auth_cookie(token),
+                )
+                assert resp.status_code == 201
+                mission_id = resp.json()["id"]
+                wait_task_state(cn, "running")
+                # The bogus status(starting) was sent right after
+                # status(running): the guard's own log line proves the
+                # bogus frame was processed AND swallowed — no audit row
+                # can ever follow it (this event replaces the old fixed
+                # sleep).
+                wait_until(
+                    lambda: any(
+                        "bogus downgrade to starting" in r.getMessage()
+                        for r in caplog.records
+                    ),
+                    timeout=15,
+                    message="downgrade guard never logged the bogus starting",
+                )
             # The task stays running and no bogus audit transition exists.
             assert _latest_task(cn).state == "running"
             assert _latest_mission(cn).state == "running"

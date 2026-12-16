@@ -25,8 +25,9 @@ thread is created (the interval is read when the dialer starts).
 
 import asyncio
 import socket
-import time
 from datetime import UTC, datetime, timedelta
+
+import pytest
 
 # Reuse the TLS loopback harness from the dialer suite (the same harness
 # the real agent traffic runs through; the dialer_env fixture lives in
@@ -45,8 +46,24 @@ from test_capture_dialer import (
 
 from src.config import settings
 from src.db.engine import SessionLocal
+from src.db.models import CaptureAgent
 from src.services import agent_registry
 from src.services import dialer as dialer_module
+
+
+@pytest.fixture(autouse=True)
+def _prune_stale_agents():
+    """The shared per-worker test DB keeps every agent row earlier suites
+    created; a probe sweep passes over ALL of them (each a dead endpoint
+    that costs a connect timeout). Prune them before every probe test so
+    one sweep pass only sees the test's own agents — this keeps both the
+    background loop's passes and the tests' DIRECT sweep invocations
+    cheap (a full sweep over a polluted registry can exceed the
+    run_coroutine_threadsafe result timeouts)."""
+    with SessionLocal() as session:
+        session.query(CaptureAgent).delete()
+        session.commit()
+    yield
 
 
 def _closed_port() -> int:
@@ -65,6 +82,19 @@ def _register_online(cn: str, port: int) -> None:
         agent_registry.upsert_agent(session, cn, listen_addr="127.0.0.1", listen_port=port)
         agent_registry.mark_online(session, cn)
         session.commit()
+
+
+def _run_sweep(dialer) -> None:
+    """Run one probe sweep to completion on the dialer loop.
+
+    The direct-invocation determinism pattern (the same style the orphan
+    sweep tests use): instead of waiting wall-clock intervals for the
+    background loop, a test invokes the exact coroutine the loop calls.
+    Every sweep pass evaluates the skip predicates fresh, so one explicit
+    pass is the strongest possible evidence about what a pass does."""
+    asyncio.run_coroutine_threadsafe(
+        dialer._agent_probe_sweep(), dialer._loop
+    ).result(timeout=10)
 
 
 class TestProbeStatus:
@@ -265,16 +295,21 @@ class TestProbeBoundaries:
             _make_dial_agent(db, cn, agent.port)
             dialer = dialer_module._get_dialer()
             dialer.ensure_agent_connection(cn)  # the one real connection
+            # The registry row was PRE-marked online by _make_dial_agent,
+            # so the status alone proves nothing here: wait for the dial
+            # to actually reach the agent before judging the sweeps.
             wait_until(
-                lambda: _agent_row(cn).status == "online",
+                lambda: len(agent.connection_starts) >= 1,
                 timeout=15,
-                message="agent never marked online by its connection",
+                message="the real connection never dialed the agent",
             )
-            # Let several probe sweeps pass (interval 1 s).
-            time.sleep(2.5)
+            # Drive several sweeps DIRECTLY (no interval wait): every
+            # pass must skip the live-connection agent — a probe would
+            # have dialed a second connection on its endpoint.
+            _run_sweep(dialer)
+            _run_sweep(dialer)
             # The live connection is still the ONLY connection the agent
-            # ever saw (a probe would have dialed a second one), and the
-            # probe loop is still running.
+            # ever saw, and the probe loop is still running.
             assert len(agent.connection_starts) == 1
             assert dialer._has_live_connection(cn)
             assert dialer._probe_task is not None and not dialer._probe_task.done()
@@ -346,11 +381,12 @@ class TestProbeBoundaries:
                 message="the sweep never re-kicked the stranded offer's dispatch",
             )
             # Exactly ONE connection on the pending-offer agent's
-            # endpoint: the mission dial that delivered the offer. A
-            # probe would have been an additional (or a frameless)
-            # connection — the agent's slot was used by the mission, not
-            # by the probe.
-            time.sleep(1.5)  # another sweep passes
+            # endpoint: the mission dial that delivered the offer. Drive
+            # another sweep DIRECTLY: with the offer dispatched and the
+            # connection live, the sweep must skip the agent (a probe
+            # would have been an additional or frameless connection —
+            # the agent's slot was used by the mission, not by a probe).
+            _run_sweep(dialer)
             assert len(agent.connection_starts) == 1
             assert len([m for m in agent.received if m.get("type") == "mission"]) == 1
 
@@ -439,10 +475,10 @@ class TestProbeBoundaries:
             assert agent.signature_results == [True]
             assert _agent_row(cn).status == "online"
             # The delivering connection is the MISSION dial, not a probe:
-            # let another sweep pass — the running mission keeps its
-            # connection live, so the sweep keeps skipping the agent (no
-            # probe connection is ever opened on top).
-            time.sleep(1.5)
+            # drive another sweep DIRECTLY — the running mission keeps
+            # its connection live, so the sweep keeps skipping the agent
+            # (no probe connection is ever opened on top).
+            _run_sweep(dialer)
             assert len(agent.connection_starts) == 1
             assert dialer._has_live_connection(cn)
 
@@ -497,7 +533,10 @@ class TestProbeBoundaries:
             wait_task_state(cn, "running")
             offers = [m for m in agent.received if m.get("type") == "mission"]
             assert [o["payload"]["mission_id"] for o in offers] == [mission_id]
-            time.sleep(1.2)  # the background probe loop's first sweep passes
+            # A third DIRECT sweep pass: the live connection entry makes
+            # it skip (a background pass sees the same) — still exactly
+            # one connection, no double schedule.
+            _run_sweep(dialer)
             assert len(agent.connection_starts) == 1
             assert dialer._has_live_connection(cn)
 
@@ -582,7 +621,10 @@ class TestProbeBoundaries:
         # offline write is guarded by the status (issue #15).
         assert _agent_row(unknown_cn).status == "unknown"
         assert _agent_row(unknown_cn).last_seen_at is None
-        time.sleep(1.5)  # another sweep passes over the failing endpoint
+        # Drive another sweep DIRECTLY over the failing endpoint: the
+        # never-connected agent still keeps "unknown", last_seen
+        # untouched.
+        _run_sweep(dialer_module._get_dialer())
         assert _agent_row(unknown_cn).status == "unknown"
         assert _agent_row(unknown_cn).last_seen_at is None
 
@@ -601,7 +643,9 @@ class TestProbeBoundaries:
             assert _agent_row(cn).status == "online"
             dialer = dialer_module._get_dialer()
             assert dialer._probe_task is None, "probe task started despite interval <= 0"
-            time.sleep(1.5)
+            # With no probe task (proven above) and the orphan sweeper
+            # disabled suite-wide, nothing exists that could flip the
+            # status — the assertion below is an invariant, not a wait.
             assert _agent_row(cn).status == "online", (
                 "agent status changed with the probe disabled"
             )

@@ -12,6 +12,9 @@ eggs/
 .venv/
 venv/
 ENV/
+# Coverage data file (pytest-cov, opt-in local measurement)
+.coverage
+.coverage.*
 
 # Node
 node_modules/
