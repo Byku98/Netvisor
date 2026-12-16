@@ -4,7 +4,13 @@
  * (live graph placeholder — milestone B wires the SSE stream).
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent,
+} from "react";
 import {
   CaptureApiError,
   createMission,
@@ -116,6 +122,13 @@ export function CapturePage({
   /** Per-host pre-flight failures of the last create attempt (the 400
    *  detail list) — dismissible panel; null = show nothing. */
   const [preFlightIssues, setPreFlightIssues] = useState<PreFlightIssue[] | null>(null);
+  /** UX pre-check flags for the topbar "Start mission" click: red-highlight
+   *  the mandatory input that blocked the start (empty capture name / no
+   *  host selected) instead of silently no-oping. Cleared as soon as the
+   *  user edits the field again; the authoritative validation stays in the
+   *  form's canSubmit/handleSubmit path. */
+  const [reasonMissing, setReasonMissing] = useState(false);
+  const [hostsMissing, setHostsMissing] = useState(false);
 
   // ── Detail view (open mission) ───────────────────────────────
   const [detailMission, setDetailMission] = useState<MissionOut | null>(null);
@@ -174,6 +187,7 @@ export function CapturePage({
   };
 
   const toggleIncluded = (cn: string, next: boolean) => {
+    setHostsMissing(false);
     setIncludedCns((prev) => {
       const nextSet = new Set(prev);
       if (next) nextSet.add(cn);
@@ -185,6 +199,7 @@ export function CapturePage({
   /** "Select all": include every currently-online agent (hosts already
    *  included — even offline ones — are kept). */
   const selectAllOnline = () => {
+    setHostsMissing(false);
     setIncludedCns((prev) => {
       const nextSet = new Set(prev);
       for (const agent of agents) {
@@ -194,7 +209,10 @@ export function CapturePage({
     });
   };
 
-  const clearIncluded = () => setIncludedCns(new Set<string>());
+  const clearIncluded = () => {
+    setHostsMissing(false);
+    setIncludedCns(new Set<string>());
+  };
 
   const onHostsInputChange = (value: string) => {
     setHostsInput(value);
@@ -245,8 +263,9 @@ export function CapturePage({
    *  live (non-terminal) mission's detail is open (the composer — and
    *  with it the form the button submits — is not rendered then). The
    *  field-level requirements are deliberately NOT part of the disabled
-   *  state: the submit path (handleSubmit) enforces them, so a click
-   *  with invalid fields reveals the composer instead of dead-ending. */
+   *  state: the button stays clickable, and a click with a missing
+   *  capture name or no selected host red-highlights the field in the
+   *  composer (handleStartClick) instead of dead-ending. */
   const startShortcutDisabled =
     submitting ||
     hasActiveMission ||
@@ -345,13 +364,23 @@ export function CapturePage({
     }
   }, [composerFocusTick]);
 
-  /** Topbar "Start mission" click handler: reveals the composer (scroll +
-   *  focus) and lets the native submit proceed — the form's onSubmit runs
-   *  handleSubmit, so a click with invalid fields leaves the composer in
-   *  view with its inline errors visible. The open detail stays open;
-   *  the submit outcome decides what renders next (success opens the new
-   *  mission's detail). */
-  const revealComposer = () => {
+  /** Topbar "Start mission" click handler: a UX pre-check for the two
+   *  mandatory inputs BEFORE the native submit. A missing capture name
+   *  and/or zero selected hosts (same source of truth as the task
+   *  composition — included AND online agents) sets the matching
+   *  red-highlight flag, the composer is scrolled into view (the tick
+   *  effect above), and the click's default action — the form submit —
+   *  is prevented: the red highlights ARE the response (canSubmit would
+   *  no-op anyway). With both preconditions satisfied nothing is
+   *  prevented and the click behaves exactly as before (native submit →
+   *  onSubmit → handleSubmit, the single authoritative path). The open
+   *  detail stays open; the submit outcome decides what renders next. */
+  const handleStartClick = (e: MouseEvent<HTMLButtonElement>) => {
+    const reasonEmpty = reason.trim().length === 0;
+    const noHosts = composedTasks.length === 0;
+    setReasonMissing(reasonEmpty);
+    setHostsMissing(noHosts);
+    if (reasonEmpty || noHosts) e.preventDefault();
     setComposerFocusTick((n) => n + 1);
   };
 
@@ -497,6 +526,14 @@ export function CapturePage({
           {t("captureNewMission")}
         </h3>
         <p className="text-xs text-zinc-500 mt-0.5">{t("captureAgentsHint")}</p>
+        {/* Missing-required feedback for the topbar Start click: the red
+            highlights below mark which field blocked the start, this line
+            names both requirements (existing key, both languages). */}
+        {(reasonMissing || hostsMissing) && (
+          <p className="text-xs text-rose-400 mt-2">
+            {t("captureSelectAgent")}
+          </p>
+        )}
       </div>
 
       {/* Agents */}
@@ -524,13 +561,27 @@ export function CapturePage({
           <p className="text-sm text-zinc-600 mt-1">{t("captureNoAgentsHint")}</p>
         </div>
       ) : (
-        <div>
+        <div
+          className={
+            hostsMissing
+              ? // Red outline around the whole hosts selection area while
+                // the start was blocked with no host selected. The always
+                // present transparent border + symmetric padding/margin
+                // keep the layout identical in both states.
+                "rounded-lg border border-rose-500 ring-1 ring-rose-500/40 p-2 -m-2"
+              : "rounded-lg border border-transparent p-2 -m-2"
+          }
+        >
           {/* Bulk selection controls + the effective selected-host count
               (hosts that will actually get a task: included AND online).
               "Select all" includes every currently-online agent, "Clear
               all" empties the selection. */}
           <div className="mb-2 flex items-center justify-between gap-3">
-            <p className="text-xs text-zinc-500">
+            <p
+              className={
+                "text-xs " + (hostsMissing ? "text-rose-400" : "text-zinc-500")
+              }
+            >
               {t("captureSelectedCount")
                 .replace("{n}", String(composedTasks.length))
                 .replace("{m}", String(agents.length))}
@@ -598,15 +649,28 @@ export function CapturePage({
       {/* Mandatory reason + duration */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div className="md:col-span-2">
-          <label className="block text-xs font-medium text-zinc-400 mb-1">
+          <label
+            className={
+              "block text-xs font-medium mb-1 " +
+              (reasonMissing ? "text-rose-400" : "text-zinc-400")
+            }
+          >
             {t("captureReasonLabel")}
           </label>
           <textarea
             value={reason}
-            onChange={(e) => setReason(e.target.value)}
+            onChange={(e) => {
+              setReason(e.target.value);
+              setReasonMissing(false);
+            }}
             placeholder={t("captureReasonPlaceholder")}
             rows={2}
-            className="w-full rounded-lg bg-zinc-800 border border-zinc-700 px-3 py-2 text-sm text-zinc-200 placeholder-zinc-600 outline-none focus:border-blue-500 resize-none"
+            className={
+              "w-full rounded-lg bg-zinc-800 border px-3 py-2 text-sm text-zinc-200 placeholder-zinc-600 outline-none resize-none " +
+              (reasonMissing
+                ? "border-rose-500 ring-1 ring-rose-500/40 focus:border-rose-500"
+                : "border-zinc-700 focus:border-blue-500")
+            }
           />
         </div>
         <div>
@@ -717,7 +781,7 @@ export function CapturePage({
               <button
                 type="submit"
                 form="captureComposerForm"
-                onClick={revealComposer}
+                onClick={handleStartClick}
                 disabled={startShortcutDisabled}
                 title={startShortcutDisabled ? t("captureBusyHint") : undefined}
                 className={
