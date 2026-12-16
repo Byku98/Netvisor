@@ -1,7 +1,9 @@
 /**
- * Mission detail view — mission state + per-host tasks (each row carries
- * its own stop control), plus the live merged topology graph fed by the
- * mission's SSE stream (milestone B: MissionLiveView).
+ * Mission detail view — per-host tasks (each row carries its own stop
+ * control) plus the live merged topology graph fed by the mission's SSE
+ * stream (milestone B: MissionLiveView). The mission status card renders
+ * only once the mission is terminal: while it is live the user needs just
+ * the graph and the host rows, the timestamps/session link matter after.
  */
 
 import type { MissionOut } from "@/types/capture.types";
@@ -54,7 +56,10 @@ export function MissionDetail({
         {t("aiBack")}
       </button>
 
-      {/* Mission status card */}
+      {/* Mission status card — terminal states only: while the mission is
+          live the top section is noise (user feedback), so it stays hidden
+          until the stream reaches a terminal state and the card returns. */}
+      {isTerminalMissionState(mission.state) && (
       <div className="bg-zinc-900 border border-zinc-800 rounded-lg p-5 space-y-4">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
@@ -126,6 +131,7 @@ export function MissionDetail({
           </span>
         </div>
       </div>
+      )}
 
       {/* Live merged topology — SSE stream (milestone B). Keyed by mission
           id so switching missions starts from a fresh stream state. */}
