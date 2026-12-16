@@ -4,6 +4,35 @@ All notable changes to NetVisor. Format: keep-a-changelog; semver tags.
 
 ## Unreleased
 
+## v1.16.4 — 2026-12-16
+
+> **DATABASE MIGRATIONS**: none.
+>
+> **VERSION COUPLING**: unchanged from v1.16.2 — this release does NOT change
+> the agent binary. Deployments jumping from ≤ v1.16.1 must still deploy
+> NetVisor and capture agents together (v1.16.0 arm → release protocol).
+
+### Added
+
+- **Per-host mission stop (#32)**: `POST /api/capture/missions/{id}/stop/{agent_cn}`
+  stops ONE host's task (owner-checked; honest 409 on an already-terminal
+  task; per-task audit; reconnect re-delivery; mission finalizes when the
+  last task confirms) with per-host stop buttons in the mission task rows —
+  the big STOP ALL is unchanged.
+- **Agent manifest view in the UI (#52)** — deliberately **read-only**
+  (security decision): the modal shows the stored manifest or an empty
+  state plus a server-managed note; manifest updates remain a manual
+  server-side API step (`PUT /api/capture/agents/{cn}/manifest`).
+
+### Changed
+
+- **Capture page UX**: Start mission and STOP ALL sit together at the top
+  (start submits the composer with the same field validation; missing
+  capture name / host selection is highlighted in red instead of silently
+  blocking); the mission detail view shows only the live graph and the
+  per-host task rows while the mission is live — the status card (session
+  link, compose-new, timestamps) returns when the mission is terminal.
+
 ## v1.16.3 — 2026-12-16
 
 > **DATABASE MIGRATIONS**: none.
