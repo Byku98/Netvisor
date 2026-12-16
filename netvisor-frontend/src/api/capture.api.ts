@@ -1,6 +1,7 @@
 /** Capture API client — live-capture agents + owner-scoped missions. */
 
 import type {
+  AgentManifestRequest,
   CaptureAgentOut,
   MissionCreateRequest,
   MissionOut,
@@ -51,6 +52,40 @@ function parsePreFlightIssues(detail: unknown[]): PreFlightIssue[] | null {
   return issues.length > 0 ? issues : null;
 }
 
+/**
+ * Type-guard for one entry of FastAPI's request-validation 422 detail
+ * array ({loc: [...], msg, type, ...} — msg is the only reliably useful
+ * field for display).
+ */
+function isValidationErrorEntry(
+  value: unknown,
+): value is { loc?: unknown[]; msg: string } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as { msg?: unknown }).msg === "string"
+  );
+}
+
+/**
+ * Render a FastAPI 422 detail array ("body.approved_ports: Port out of
+ * range...") as one readable line. Null when the entries are not
+ * validation-shaped — the caller then keeps the generic message. Runs
+ * only when the detail did NOT parse as pre-flight issues, so the
+ * create-mission pre-flight 400 keeps its dedicated message.
+ */
+function formatValidationErrorDetail(detail: unknown[]): string | null {
+  if (!detail.every(isValidationErrorEntry)) return null;
+  return detail
+    .map((entry) => {
+      const loc = Array.isArray(entry.loc)
+        ? entry.loc.filter((part) => part !== "body").join(".")
+        : "";
+      return loc ? `${loc}: ${entry.msg}` : entry.msg;
+    })
+    .join("; ");
+}
+
 async function captureFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, init);
   if (!response.ok) {
@@ -65,7 +100,10 @@ async function captureFetch<T>(path: string, init?: RequestInit): Promise<T> {
         response.status,
         issues
           ? "pre-flight failed for one or more hosts"
-          : `Capture request failed (${response.status})`,
+          : // Not pre-flight-shaped (e.g. a FastAPI 422): surface the
+            // validation messages instead of a bare status-code line.
+            formatValidationErrorDetail(detail) ??
+            `Capture request failed (${response.status})`,
         issues,
       );
     }
@@ -97,6 +135,26 @@ export async function createMission(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
+}
+
+/**
+ * Approve (upsert) a capture agent's allowlist manifest. FULL REPLACE —
+ * the stored manifest is overwritten wholesale, and allow_unfiltered_capture
+ * always lands as False (backend stores it; it is not part of the body).
+ * Returns the updated CaptureAgentOut; 404 unknown CN, 422 invalid body.
+ */
+export async function approveAgentManifest(
+  cn: string,
+  body: AgentManifestRequest,
+): Promise<CaptureAgentOut> {
+  return captureFetch<CaptureAgentOut>(
+    `/capture/agents/${encodeURIComponent(cn)}/manifest`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    },
+  );
 }
 
 /** List the caller's own missions, newest first (backend enforces scope). */

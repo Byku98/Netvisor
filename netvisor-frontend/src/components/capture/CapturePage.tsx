@@ -164,6 +164,12 @@ export function CapturePage({
     setSelections((prev) => ({ ...prev, [cn]: next }));
   };
 
+  /** Manifest saves patch just the saved agent (the PUT response), so the
+   *  card's dropdown gating follows the new allowlist without a refetch. */
+  const applyAgentUpdate = useCallback((updated: CaptureAgentOut) => {
+    setAgents((prev) => prev.map((a) => (a.cn === updated.cn ? updated : a)));
+  }, []);
+
   const toggleIncluded = (cn: string, next: boolean) => {
     setIncludedCns((prev) => {
       const nextSet = new Set(prev);
@@ -463,6 +469,7 @@ export function CapturePage({
                 included={includedCns.has(agent.cn)}
                 onIncludedChange={(next) => toggleIncluded(agent.cn, next)}
                 onChange={(next) => setSelection(agent.cn, next)}
+                onManifestSaved={applyAgentUpdate}
               />
             ))}
           </div>

@@ -10,7 +10,16 @@ import { useEffect, useRef, useState } from "react";
 import type { CaptureAgentOut } from "@/types/capture.types";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { Check, ChevronDown, Cpu, MonitorSmartphone, Trash2 } from "lucide-react";
+import { AgentManifestModal } from "@/components/capture/AgentManifestModal";
+import {
+  Check,
+  ChevronDown,
+  Cpu,
+  FileCheck2,
+  FilePlus2,
+  MonitorSmartphone,
+  Trash2,
+} from "lucide-react";
 
 /**
  * Per-host filter selection state (all dropdown-driven — nothing typed).
@@ -227,6 +236,10 @@ interface AgentCardProps {
   /** Called with the next include state when the row checkbox toggles. */
   onIncludedChange: (included: boolean) => void;
   onChange: (next: HostSelection) => void;
+  /** Called with the PUT response after the manifest modal saves, so the
+   *  parent can refresh this agent (dropdown gating follows the new
+   *  allowlist immediately). */
+  onManifestSaved: (agent: CaptureAgentOut) => void;
 }
 
 /** Status dot + localized label for the agent connection state. */
@@ -257,8 +270,10 @@ export function AgentCard({
   included,
   onIncludedChange,
   onChange,
+  onManifestSaved,
 }: AgentCardProps) {
   const { t } = useI18n();
+  const [manifestOpen, setManifestOpen] = useState(false);
   const capabilities = agent.capabilities;
   const interfaces = capabilities?.interfaces ?? [];
   const listeners = capabilities?.listeners ?? [];
@@ -275,7 +290,9 @@ export function AgentCard({
 
   // Approved-ports allowlist (PROTOCOL.md §9) — only enforced when the
   // agent list actually serves the manifest; otherwise the backend
-  // validation errors surface on submit.
+  // validation errors surface on submit. Manifest presence itself is the
+  // whole approval state (no status field, no revoke — approval = replace).
+  const hasManifest = agent.approved_manifest != null;
   const approvedPorts = agent.approved_manifest?.approved_ports;
   // Same policy for interfaces: a null/absent approved_interfaces list means
   // every reported interface is allowed; a present list gates the options.
@@ -409,6 +426,28 @@ export function AgentCard({
             {agent.cn}
           </p>
         </div>
+        {/* Manifest affordance (issue #52): opens the approve/view modal for
+            this host's allowlist. Absent manifest = first approval; present
+            manifest = view + full-replace form. The modal is mounted only
+            while open so its form always seeds from the current manifest. */}
+        <button
+          type="button"
+          onClick={() => setManifestOpen(true)}
+          title={t(hasManifest ? "captureManifestViewTitle" : "captureManifestApproveTitle")}
+          className={cn(
+            "flex shrink-0 items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] transition-colors",
+            hasManifest
+              ? "border-blue-600/40 bg-blue-950/40 text-blue-300 hover:bg-blue-900/40"
+              : "border-zinc-700 bg-zinc-800 text-zinc-400 hover:bg-zinc-700 hover:text-zinc-200",
+          )}
+        >
+          {hasManifest ? (
+            <FileCheck2 className="h-3.5 w-3.5 shrink-0" />
+          ) : (
+            <FilePlus2 className="h-3.5 w-3.5 shrink-0" />
+          )}
+          {t(hasManifest ? "captureManifestView" : "captureManifestApprove")}
+        </button>
         <div className="flex shrink-0 items-center gap-2">
           {/* Interfaces dropdown — disabled until the host is included;
               hosts with no reported interfaces keep the muted note. */}
@@ -548,6 +587,16 @@ export function AgentCard({
             </span>
           </div>
         </div>
+      )}
+
+      {/* Manifest approve/view modal (mounted only while open — the form
+          seeds from the current manifest on each mount). */}
+      {manifestOpen && (
+        <AgentManifestModal
+          agent={agent}
+          onClose={() => setManifestOpen(false)}
+          onSaved={onManifestSaved}
+        />
       )}
     </div>
   );
