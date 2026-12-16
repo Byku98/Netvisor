@@ -59,6 +59,16 @@ jobs:
 
       # Test gate (added 2026-11-14 — 101 tests exist by then): pytest is in
       # the dev extra, so the -e ".[dev]" install above already provides it.
+      # Packet-engine parity (issue #42): tshark is NOT preinstalled on
+      # ubuntu-latest runners, so every live parity test used to silently
+      # skip and the gate never actually compared the two engines. Install
+      # it BEFORE pytest so the parity harness (tests/test_packet_parity.py)
+      # runs tshark for real at the release gate.
+      - name: Install tshark (packet-engine parity)
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tshark
+
       - name: Pytest (backend)
         working-directory: netvisor-backend
         run: pytest -q

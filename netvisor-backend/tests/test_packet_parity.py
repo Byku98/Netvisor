@@ -1,0 +1,376 @@
+"""Packet-engine parity harness (issue #42): tshark vs scapy, one PCAP.
+
+Runs BOTH packet engines over the SAME capture with the SAME filter params
+through the production dispatcher (packet_source.filter_packets, which
+re-reads NETVISOR_PACKET_SOURCE on every call) and asserts identical
+results. The synthetic fixture below is a designed superset: ARP
+request+reply, three TCP streams (SYN/SYN-ACK/ACK/PSH/FIN/RST across
+multiple port pairs), a DNS query/response, a plain UDP probe, and TLS
+ClientHello (SNI) + Application Data traffic carrying the known
+``17 03 03 00 69`` record-header byte pattern. It is generated into the
+pytest tmp dir at run time (never committed) and is byte-deterministic:
+handcrafted TLS bytes (no scapy TLS randomness), explicit MACs, and exact
+decimal timestamps, so every case's expected frame set is stable.
+
+Row identity is compared on the stable keys packetIndex, timestamp, srcIp,
+dstIp, srcPort, dstPort, length. Documented INTENTIONAL divergences —
+excluded from the comparison, never an accident:
+- protocol labels: scapy labels by well-known port (HTTPS for every TCP
+  frame on 443), tshark by dissection (TLSv1.2) — the protocol column is
+  not compared. (Consequently the protocol="https"/"http"/"ssh" FILTER
+  result sets can diverge on handshake-only frames: scapy matches the
+  whole port-labeled family, tshark only dissected traffic. Known gap,
+  NOT exercised here — fixing it is production work, not harness work.
+Tracked as Byku98/Netvisor#82.)
+- info text: scapy enriched info strings (SNI/DNS/HTTP/ARP summaries) vs
+  tshark native info; TLS Application Data info text is tshark-only.
+- filterApplied: tshark echoes the display-filter string, scapy stamps
+  "scapy"; the dispatcher adds "source" on top.
+- No checksum validation on either side.
+- No conversation completeness / SEQ-ACK cross-analysis; relative
+  seq/ack only when the stream's SYN was captured (tshark detail view).
+- No TCP window-scaling factor.
+Anything NOT in this list must pass parity or fail loudly.
+
+Stream numbering: scapy numbers canonical endpoint tuples by first
+appearance, tshark uses tcp.stream. The stream=s parity cases rely on the
+two schemes agreeing, which is verified up front by
+test_stream_numbering_identical_across_engines (engine-local frame->stream
+maps must be equal); if they ever diverge, that test and the stream cases
+fail loudly instead of comparing misaligned ids.
+
+Positive controls: every search/stream/port case carries the exact frame
+set the fixture guarantees, so a both-empty result can never count as
+parity. The bogus-input cases assert the api-contract rule the other way
+round: bogus port / bogus IP must match NOTHING on BOTH engines (never
+degrade to "no filter").
+"""
+
+from decimal import Decimal
+
+import pytest
+from scapy.all import ARP, IP, TCP, UDP, Ether, wrpcap
+from scapy.layers.dns import DNS, DNSQR
+
+from src.services.packet_source import filter_packets
+from src.services.parser import parse_pcap
+from src.services.tshark import check_tshark_available
+from tests.conftest import require_fixture_pcap
+
+# Availability probed ONCE per module import (check_tshark_available spawns
+# `tshark --version`, ~0.2s each) — same idiom as test_packet_search.py /
+# test_tcp_flag_filters.py. The scapy-side contract test always runs; every
+# tshark-dependent test skips via this flag (in CI the release gate now
+# installs tshark, so the matrix runs for real there).
+_TSHARK_AVAILABLE = check_tshark_available()
+
+# ── synthetic parity PCAP (deterministic, built once per test module) ────
+
+SNI_HOST = b"parity-host.example"
+HTTP_HOST = b"http-host.example"
+
+# TLS Application Data record: content type 23, version 3.3, length 0x0069
+# = 105, followed by exactly 105 bytes. The filler never contains 0x00, so
+# the 5-byte pattern occurs exactly once in the whole capture (frame 5).
+_TLS_APP_RECORD = b"\x17\x03\x03\x00\x69" + bytes((i % 251) + 1 for i in range(105))
+
+
+def _client_hello(host: bytes) -> bytes:
+    """Handcrafted TLS 1.2 ClientHello with an SNI extension.
+
+    Raw bytes instead of scapy TLS objects: scapy fills the handshake
+    random/session-id with fresh randomness on every build, which would
+    make the capture (and the hex-search expectations) nondeterministic.
+    """
+    entry = b"\x00" + len(host).to_bytes(2, "big") + host  # host_name entry
+    name_list = len(entry).to_bytes(2, "big") + entry
+    ext = b"\x00\x00" + len(name_list).to_bytes(2, "big") + name_list  # SNI ext
+    body = (
+        b"\x03\x03"             # client version TLS 1.2
+        + bytes(32)             # random (zeros — deterministic)
+        + b"\x00"               # session id length 0
+        + b"\x00\x02\xc0\x2f"   # one cipher suite
+        + b"\x01\x00"           # compression methods: null
+        + len(ext).to_bytes(2, "big") + ext
+    )
+    hs = b"\x01" + len(body).to_bytes(3, "big") + body  # handshake: ClientHello
+    return b"\x16\x03\x01" + len(hs).to_bytes(2, "big") + hs  # TLS record
+
+
+_CLIENT_HELLO = _client_hello(SNI_HOST)
+
+
+def _frame_time(k: int) -> float:
+    """Timestamp of frame k (1-based): base + (k-1) * 0.1 s, exact decimal.
+
+    Decimal arithmetic keeps microsecond precision exact through the
+    wrpcap write; tshark and scapy both parse the same decimal string to
+    the same double, so timestamp parity is exact equality.
+    """
+    return float(Decimal("1700000000.0") + Decimal("0.1") * (k - 1))
+
+
+def _tcp(src, dst, sport, dport, flags, payload=b"", seq=1000, ack=1001):
+    pkt = Ether() / IP(src=src, dst=dst) / TCP(
+        sport=sport, dport=dport, flags=flags, seq=seq, ack=ack
+    )
+    if payload:
+        pkt = pkt / payload
+    return pkt
+
+
+def _build_parity_packets() -> list:
+    """The 20-frame parity capture (frame numbers are the list order).
+
+    Frames 1-5   stream 0: 10.10.0.1:50000 <-> 10.10.0.2:443 (TLS)
+    Frames 6-12  stream 1: 10.10.0.3:51000 <-> 172.16.5.4:8080 (HTTP,
+                 one endpoint outside 10.10.0.0/24)
+    Frames 13-15 stream 2: 10.10.0.5:52000 -> 172.16.5.6:22 (SYN refused
+                 by RST / RST+ACK)
+    Frames 16-17 DNS query/response, 18 plain UDP between external hosts,
+    frames 19-20 ARP request/reply on the local subnet.
+    """
+    pkts = [
+        _tcp("10.10.0.1", "10.10.0.2", 50000, 443, "S", seq=1000, ack=0),
+        _tcp("10.10.0.2", "10.10.0.1", 443, 50000, "SA", seq=3000, ack=1001),
+        _tcp("10.10.0.1", "10.10.0.2", 50000, 443, "A", seq=1001, ack=3001),
+        _tcp("10.10.0.1", "10.10.0.2", 50000, 443, "PA",
+             payload=_CLIENT_HELLO, seq=1001, ack=3001),
+        _tcp("10.10.0.2", "10.10.0.1", 443, 50000, "PA",
+             payload=_TLS_APP_RECORD, seq=3001, ack=1001 + len(_CLIENT_HELLO)),
+        _tcp("10.10.0.3", "172.16.5.4", 51000, 8080, "S", seq=2000, ack=0),
+        _tcp("172.16.5.4", "10.10.0.3", 8080, 51000, "SA", seq=4000, ack=2001),
+        _tcp("10.10.0.3", "172.16.5.4", 51000, 8080, "PA",
+             payload=b"GET /index.html HTTP/1.1\r\nHost: " + HTTP_HOST + b"\r\n\r\n",
+             seq=2001, ack=4001),
+        _tcp("172.16.5.4", "10.10.0.3", 8080, 51000, "A", seq=4001, ack=2046),
+        _tcp("172.16.5.4", "10.10.0.3", 8080, 51000, "PA",
+             payload=b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n",
+             seq=4001, ack=2046),
+        _tcp("10.10.0.3", "172.16.5.4", 51000, 8080, "FA", seq=2046, ack=4045),
+        _tcp("172.16.5.4", "10.10.0.3", 8080, 51000, "FA", seq=4045, ack=2047),
+        _tcp("10.10.0.5", "172.16.5.6", 52000, 22, "S", seq=5000, ack=0),
+        _tcp("172.16.5.6", "10.10.0.5", 22, 52000, "R", seq=6000, ack=5001),
+        _tcp("172.16.5.6", "10.10.0.5", 22, 52000, "RA", seq=6001, ack=5001),
+        Ether() / IP(src="10.10.0.1", dst="172.16.5.7") / UDP(sport=40000, dport=53)
+        / DNS(qr=0, qd=DNSQR(qname=b"parity.example", qtype=1)),
+        Ether() / IP(src="172.16.5.7", dst="10.10.0.1") / UDP(sport=53, dport=40000)
+        / DNS(qr=1, qd=DNSQR(qname=b"parity.example", qtype=1)),
+        Ether() / IP(src="172.16.5.8", dst="172.16.5.9") / UDP(sport=9999, dport=9999)
+        / b"netvisor-udp-probe",
+        Ether(src="aa:bb:cc:dd:ee:01", dst="ff:ff:ff:ff:ff:ff")
+        / ARP(op=1, psrc="10.10.0.1", pdst="10.10.0.9", hwsrc="aa:bb:cc:dd:ee:01"),
+        Ether(src="aa:bb:cc:dd:ee:ff", dst="aa:bb:cc:dd:ee:01")
+        / ARP(op=2, psrc="10.10.0.9", pdst="10.10.0.1",
+              hwsrc="aa:bb:cc:dd:ee:ff", hwdst="aa:bb:cc:dd:ee:01"),
+    ]
+    for k, pkt in enumerate(pkts, start=1):
+        pkt.time = _frame_time(k)
+    return pkts
+
+
+@pytest.fixture(scope="module")
+def parity_pcap(tmp_path_factory):
+    """Synthetic parity capture, generated into tmp (never committed)."""
+    directory = tmp_path_factory.mktemp("parity")
+    path = directory / "parity_matrix.pcap"
+    wrpcap(str(path), _build_parity_packets())
+    return path
+
+
+# ── the parity matrix ────────────────────────────────────────────────────
+# (case id, dispatcher filter params, exact expected frame set).
+# Expected sets are the positive controls: they pin what the fixture
+# guarantees so a both-empty (or accidentally-all) result cannot pass.
+
+_ALL = frozenset(range(1, 21))
+
+CASES: list[tuple[str, dict, frozenset[int]]] = [
+    ("no_filter", {}, _ALL),
+    ("protocol_tcp", {"protocol": "tcp"}, frozenset(range(1, 16))),
+    ("protocol_udp", {"protocol": "udp"}, frozenset((16, 17, 18))),
+    ("protocol_dns", {"protocol": "dns"}, frozenset((16, 17))),
+    ("protocol_arp", {"protocol": "arp"}, frozenset((19, 20))),
+    ("protocol_multi", {"protocol": "tcp,udp"}, frozenset(range(1, 19))),
+    ("protocol_exclude_tcp", {"protocol_exclude": "tcp"}, frozenset((16, 17, 18, 19, 20))),
+    ("protocol_exclude_arp_udp", {"protocol_exclude": "arp,udp"}, frozenset(range(1, 16))),
+    ("port_443", {"port": "443"}, frozenset((1, 2, 3, 4, 5))),
+    ("port_53", {"port": "53"}, frozenset((16, 17))),
+    ("port_multi", {"port": "443, 8080"}, frozenset(range(1, 13))),
+    ("src_port_8080", {"src_port": "8080"}, frozenset((7, 9, 10, 12))),
+    ("dst_port_8080", {"dst_port": "8080"}, frozenset((6, 8, 11))),
+    ("src_ip_exact", {"src_ip": "10.10.0.1"}, frozenset((1, 3, 4, 16, 19))),
+    ("dst_ip_exact", {"dst_ip": "10.10.0.1"}, frozenset((2, 5, 17, 20))),
+    ("ip_prefix", {"ip": "172.16.5."}, frozenset(range(6, 19))),
+    ("ip_octet", {"ip": "4"}, frozenset(range(6, 13))),
+    ("ip_dir_src", {"ip": "10.10.0.1", "ip_direction": "src"}, frozenset((1, 3, 4, 16, 19))),
+    ("ip_dir_dst", {"ip": "10.10.0.1", "ip_direction": "dst"}, frozenset((2, 5, 17, 20))),
+    ("subnet_local", {"subnet": "10.10.0.0/24", "subnet_scope": "local"},
+     frozenset(range(1, 18)) | frozenset((19, 20))),
+    ("subnet_external", {"subnet": "10.10.0.0/24", "subnet_scope": "external"},
+     frozenset(range(6, 19))),
+    ("stream_0", {"stream": 0}, frozenset((1, 2, 3, 4, 5))),
+    ("stream_1", {"stream": 1}, frozenset(range(6, 13))),
+    ("stream_2", {"stream": 2}, frozenset((13, 14, 15))),
+    ("syn_only", {"syn_only": True}, frozenset((1, 6, 13))),
+    ("rst_only", {"rst_only": True}, frozenset((14, 15))),
+    ("flags_ack", {"flags": "ack"}, frozenset((2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 15))),
+    ("flags_syn_ack", {"flags": "syn,ack"}, frozenset((2, 7))),
+    ("flags_fin_ack", {"flags": "fin,ack"}, frozenset((11, 12))),
+    ("flags_rst_ack", {"flags": "rst,ack"}, frozenset((15,))),
+    ("flags_psh", {"flags": "psh"}, frozenset((4, 5, 8, 10))),
+    ("search_sni", {"search": "parity-host.example"}, frozenset((4,))),
+    ("search_host", {"search": "http-host.example"}, frozenset((8,))),
+    ("search_udp", {"search": "netvisor-udp-probe"}, frozenset((18,))),
+    ("search_dns_qname", {"search": "parity.example"}, frozenset((16, 17))),
+    ("search_port_text", {"search": "443"}, frozenset((1, 2, 3, 4, 5))),
+    ("search_hex_colon", {"search": "17:03:03:00:69"}, frozenset((5,))),
+    ("search_hex_0x", {"search": "0x1703030069"}, frozenset((5,))),
+    ("time_window", {"time_from": _frame_time(7), "time_to": _frame_time(10)},
+     frozenset((7, 8, 9, 10))),
+    ("time_to_only", {"time_to": _frame_time(1)}, frozenset((1,))),
+    ("time_from_only", {"time_from": _frame_time(11)}, frozenset(range(11, 21))),
+    ("time_and_port", {"port": "443", "time_from": _frame_time(2),
+                       "time_to": _frame_time(4)}, frozenset((2, 3, 4))),
+    # Bogus-input contract: must match NOTHING on both engines (never
+    # degrade to "no filter") — see api-contract.md bogus-input rules.
+    ("bogus_port_range", {"port": "99999"}, frozenset()),
+    ("bogus_port_text", {"port": "abc"}, frozenset()),
+    ("bogus_src_ip", {"src_ip": "bogus"}, frozenset()),
+    ("bogus_ip_octets", {"ip": "300.12.1.1"}, frozenset()),
+]
+
+_CASE_IDS = [case[0] for case in CASES]
+
+# Stable row-identity keys (protocol/info/filterApplied/source are the
+# documented intentional divergences — see module docstring).
+_IDENTITY_KEYS = ("timestamp", "srcIp", "dstIp", "srcPort", "dstPort", "length")
+
+
+def _row_identity(result: dict) -> dict[int, tuple]:
+    """packetIndex -> stable identity tuple for one engine result."""
+    return {
+        row["packetIndex"]: tuple(row[key] for key in _IDENTITY_KEYS)
+        for row in result["packets"]
+    }
+
+
+def _run_engine(pcap_path, params: dict, mode: str, monkeypatch) -> dict:
+    """Run the production dispatcher with one engine pinned via env.
+
+    packet_source.get_mode() re-reads NETVISOR_PACKET_SOURCE on every call,
+    so this exercises the exact production dispatch path (env -> engine),
+    including the dispatcher's own result stamping.
+    """
+    monkeypatch.setenv("NETVISOR_PACKET_SOURCE", mode)
+    return filter_packets(pcap_path, page_size=1000, **params)
+
+
+# ── scapy side: always runs (no tshark needed) ───────────────────────────
+
+@pytest.mark.parametrize("case", CASES, ids=_CASE_IDS)
+def test_scapy_contract_on_parity_pcap(case, parity_pcap, monkeypatch):
+    """Fixture contract, scapy engine only: every matrix case must return
+    exactly its designed frame set (positive controls + bogus-input
+    emptiness). Fails loudly if the fixture degenerates even without
+    tshark installed."""
+    case_id, params, expected = case
+    result = _run_engine(parity_pcap, params, "scapy", monkeypatch)
+    indices = {row["packetIndex"] for row in result["packets"]}
+    assert result["total"] == len(indices), f"total/rows mismatch for {case_id}"
+    assert indices == expected, (
+        f"scapy fixture contract broken for {case_id}: "
+        f"got {sorted(indices)}, expected {sorted(expected)}"
+    )
+
+
+# ── both engines through the dispatcher (skipped without tshark) ─────────
+
+@pytest.mark.skipif(not _TSHARK_AVAILABLE, reason="tshark not installed")
+@pytest.mark.parametrize("case", CASES, ids=_CASE_IDS)
+def test_engine_parity_matrix(case, parity_pcap, monkeypatch):
+    """tshark and scapy must agree on total AND row identity for every
+    matrix case, run through the production dispatcher with the same
+    filter params. Row identity covers packetIndex, timestamp, srcIp,
+    dstIp, srcPort, dstPort, length — the documented intentional
+    divergences (protocol/info/filterApplied/source) are excluded."""
+    case_id, params, expected = case
+    tshark_result = _run_engine(parity_pcap, params, "tshark", monkeypatch)
+    scapy_result = _run_engine(parity_pcap, params, "scapy", monkeypatch)
+
+    assert tshark_result["total"] == scapy_result["total"] == len(expected), (
+        f"total parity broken for {case_id}: "
+        f"tshark={tshark_result['total']} scapy={scapy_result['total']} "
+        f"expected={len(expected)}"
+    )
+    tshark_rows = _row_identity(tshark_result)
+    scapy_rows = _row_identity(scapy_result)
+    assert tshark_rows == scapy_rows, f"row identity diverges for {case_id}"
+
+
+@pytest.mark.skipif(not _TSHARK_AVAILABLE, reason="tshark not installed")
+def test_stream_numbering_identical_across_engines(parity_pcap, monkeypatch):
+    """Validate the stream-parity precondition: scapy numbers canonical
+    endpoint tuples by first appearance, tshark uses tcp.stream — the
+    stream=s cases in the matrix compare engine results against each
+    other, which is only meaningful when both numbering schemes produce
+    the same frame->stream map. If they ever diverge, this test (and the
+    stream cases) fail loudly instead of comparing misaligned ids."""
+    tshark_map = _stream_map(_run_engine(parity_pcap, {}, "tshark", monkeypatch))
+    scapy_map = _stream_map(_run_engine(parity_pcap, {}, "scapy", monkeypatch))
+    assert tshark_map == scapy_map, (
+        "tshark tcp.stream and scapy stream numbering diverge: "
+        f"tshark={sorted(tshark_map.items())} scapy={sorted(scapy_map.items())}"
+    )
+    # The fixture design: exactly three TCP streams, 15 TCP frames mapped.
+    assert set(tshark_map.values()) == {0, 1, 2}
+    assert len(tshark_map) == 15
+
+
+def _stream_map(result: dict) -> dict[int, int]:
+    """frame number -> stream id for the rows that carry one."""
+    return {
+        row["packetIndex"]: row["stream"]
+        for row in result["packets"]
+        if row["stream"] is not None
+    }
+
+
+# ── real-fixture extras (fixture-dependent: skip in CI, value on dev) ────
+
+@pytest.mark.skipif(not _TSHARK_AVAILABLE, reason="tshark not installed")
+def test_engine_parity_on_real_fixture(monkeypatch):
+    """Dispatcher parity on the REAL capture (test_drop.pcapng) for params
+    the synthetic matrix cannot exercise as richly (octet IP on real
+    hosts, the capture's own TLS bytes, its real time window). Fixture-
+    dependent: require_fixture_pcap skips in CI where fixtures are
+    gitignored — the synthetic matrix above is the CI-covered core."""
+    pcap = require_fixture_pcap()
+    packets = parse_pcap(pcap)
+    lo = min(p.timestamp for p in packets)
+    hi = max(p.timestamp for p in packets)
+    quarter = (hi - lo) * 0.25
+    must_hit_cases = [
+        {"port": "8009"},
+        {"src_ip": "192.168.1."},
+        {"ip": "107"},
+        {"subnet": "192.168.1.0/24", "subnet_scope": "local"},
+        {"flags": "fin"},
+        {"time_from": lo + quarter, "time_to": hi - quarter},
+        {"search": "17:03:03:00:69"},  # the fixture's TLS app-data bytes
+    ]
+    bogus_cases = [
+        {"port": "99999"},
+        {"src_ip": "bogus"},
+    ]
+    for params in must_hit_cases:
+        tshark_result = _run_engine(pcap, params, "tshark", monkeypatch)
+        scapy_result = _run_engine(pcap, params, "scapy", monkeypatch)
+        assert tshark_result["total"] == scapy_result["total"], params
+        assert tshark_result["total"] > 0, f"positive control failed for {params}"
+        assert _row_identity(tshark_result) == _row_identity(scapy_result), params
+    for params in bogus_cases:
+        tshark_result = _run_engine(pcap, params, "tshark", monkeypatch)
+        scapy_result = _run_engine(pcap, params, "scapy", monkeypatch)
+        assert tshark_result["total"] == 0, f"bogus input must match nothing: {params}"
+        assert scapy_result["total"] == 0, f"bogus input must match nothing: {params}"
