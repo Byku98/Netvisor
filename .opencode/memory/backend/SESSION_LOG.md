@@ -40,6 +40,71 @@ Read this file at the start of every session for context.
   agents — joint NV+agent redeploy before the next capture testing round
   (deferred by user).
 
+## 2026-12-16 (evening) — Stage 2 + Stage 3 shipped; v1.16.3 + v1.16.4; lab cluster fully upgraded
+
+- **Milestones.** Don't Ship Garbage completed early in the session (#67
+  closed user-confirmed; #42 parity harness merged `e674798`; #38 runtime
+  audit merged `73874f2`) and shipped as v1.16.3 (run 49872922870 all
+  green; CI pytest 532→674 passed while 52.5s→38.3s — parity ran live at
+  the gate for the first time). Finish What We Started then completed:
+  #52 manifest UI (merged `5a04318`, later made read-only per user
+  security decision) and #32 per-host stop (merged `62beb1d`, backend +
+  FE). #34 moved to The Attic P3 (user decision, "not that important");
+  new #84 filed P3 The Attic (one dead interface fails the whole mission
+  — evidence from tonight's incident).
+- **v1.16.4** (run 49893252742 mislabeled → FAILED at Smoke as designed;
+  run 49893359514 corrected tag → outcome recorded in the TODO) carries
+  #32 + #52 + the four user-feedback UX rounds (status-card trim, header
+  hidden while live, top-bar Start/STOP ALL pair, red missing-field
+  highlights).
+- **Lab cluster fully upgraded and version-matched** (user request):
+  NV image local-imported + rolled out (verified `/api/config`), and the
+  minipc agent upgraded over SSH to `v1.16.3-3-g62beb1d` (binary swap +
+  systemd restart; backups kept as `.v1.16.0.bak`). The agent's #76
+  validation caught the stale config (`buffer_bytes` 2 MiB < 5 MiB chunk)
+  and refused to start — config raised to 8 MiB on the spot. End-to-end
+  verified with a real mission (dabf4944): chunks flowed, user stop
+  settled in ~0.5 s, 2/2 chunks finalized.
+- **Incident root cause (armed/awaiting → failed).** Old NV 1.16.0 lost
+  the agent's one-shot `running` status frame to the #75 frame-desync bug
+  (explorer-verified: status/complete frames are never retried, chunks
+  self-heal). The terminal `failed` was the agent's own doing:
+  `capture_read_error iface=wlp1s0: network is down` → mission-fatal
+  (now #84). NV behaved per design. "Failed to fetch" = the same minipc
+  WiFi/network flakiness (SSH timed out twice from the dev box).
+- **Gotchas (each earned tonight).**
+  1. **Parallel subagents on one shared worktree collide**: two FE agents
+     on different branches switched the checkout under each other; work
+     survived (both verified the combined tree, commit messages name the
+     bundling) but branch surgery was needed. RULE: one FE agent at a
+     time per checkout, or give each its own worktree.
+  2. **Release prep workdir-pathspec failure shipped an incomplete tag**:
+     `git add CHANGELOG.md` from `netvisor-backend/` silently matched
+     nothing; the tag was cut without the version bump (the squash had
+     only README+diagrams). The CI smoke caught the version mismatch
+     post-deploy. Fixed by committing the missing files and re-pointing
+     the tag (old run failed at Smoke as designed, superseded). RULE:
+     verify `git status` shows the release files staged BEFORE tagging;
+     the version gate lives in Smoke, i.e. AFTER the FTP deploy.
+  3. PowerShell `Set-Content -Encoding utf8` writes a BOM that broke
+     diagrams.json JSON.parse — write BOM-less (`UTF8Encoding($false)`).
+  4. MERMAID_EXECUTABLE must point at system Edge (`msedge.exe`) for the
+     project-viz renderer on this box.
+- **Tracker state.** Issues closed tonight: #67, #38, #42, #32, #52 (+
+  a comment documenting the read-only decision on #52). New: #82 (P2,
+  protocol=https filter engine divergence), #83 (P3, third flaky test),
+  #84 (P3, dead-interface mission fatality). #34 → The Attic P3.
+- **Verification.** Every merge tonight passed the two-axis review gate
+  and independent verification: full backend suite up to 772 passed
+  (runtime cut from ~194 s to ~170-187 s despite +45 tests), FE tsc +
+  vite build on every round, ruff clean, live cluster checks after each
+  of the four image rollouts (rollout status + /api/config + frontend
+  HTTP 200).
+- **Branch state.** `main` @ `ac3bad5` (+ this close-out docs commit),
+  clean, synced. Tags v1.16.3 + v1.16.4 on origin (v1.16.4 re-pointed
+  once — see gotcha 2). Vendor PoC still runs 1.16.0 agents (separate
+  deployment, untouched).
+
 ## 2026-12-15 — v1.16.2 shipped (v1.16.1 gate failure → #38 CI isolation)
 
 - **Done.** v1.16.1 was cut (`823a3c2`: CHANGELOG for the session-delete

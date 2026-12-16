@@ -13,6 +13,31 @@ and never interpret a "disappeared feature" as lost work before checking
 `git branch --show-current`.
 ---
 
+## 2026-12-16 (evening) — v1.16.4 shipped; capture UX rounds + manifest read-only
+
+> Backend-owned release session; full story (stage completion, lab
+> cluster upgrade, incident root cause, gotchas) lives in the BE session
+> log, same date.
+
+- **Done.** FE code shipped tonight: manifest view/approve modal (#52,
+  merged `5a04318`), per-host stop buttons in task rows (#32 FE slice,
+  merged `62beb1d`), mission-level stop button removed from the detail
+  status card, mission status card hidden while the mission is live
+  (live graph + hosts only), top-bar Start mission / STOP ALL pair with
+  the Start button submitting the composer form (same validation; the
+  in-card START removed), and red highlighting of missing required
+  fields (capture name + host selection). **User security decision:
+  manifests are read-only in the UI** (`ux/manifest-view-only`, merged
+  `a32c633`); updates are a server-side API step only.
+- **Verification.** Every round: `tsc --noEmit` exit 0 + `vite build`
+  clean + two-axis review gate + live cluster rollout verified (pod
+  Running, frontend HTTP 200) — four image rollouts to the lab cluster
+  tonight, each hard-refresh-verified by the user.
+- **Gotcha.** Parallel FE agents on the shared checkout collided
+  (branch switched mid-task); the combined tree was verified by both and
+  committed transparently — future FE tasks get their own worktree.
+- **Branch state.** `main` synced; demo cluster (lab) current with main.
+
 ## 2026-12-16 — v1.16.3 shipped (test/CI-only patch)
 
 > Backend-owned release session; full story (stage-2 completion: #67

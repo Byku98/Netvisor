@@ -33,6 +33,14 @@
 
 ## Release status
 
+- **v1.16.4 SHIPPED 2026-12-16** — v1.16.4 content: #32 per-host stop,
+  #52 read-only manifest UI, capture page UX rounds. **Release gotcha:
+  the first tag (run 49893252742) was cut from an incomplete tree
+  (missing APP_VERSION bump — workdir pathspec failure) and FAILED at
+  Smoke as designed; the tag was re-pointed (`ac3bad5`) and the
+  corrected run is 49893359514 (outcome verified below after
+  completion). Demo briefly served the mislabeled build between the
+  two deploys — content was correct, version string stale.**
 - **v1.16.3 SHIPPED 2026-12-16** — release run 49872922870 all green
   (Gates/Build/Release/FTP/Docker/Smoke ✓); demo verified
   `/backend/api/config` = 1.16.3. Test/CI-only patch: #42 parity gate
@@ -45,16 +53,22 @@
   #75 heartbeat frame fix, #76 agent buffer sizing + startup validation,
   #38 CI gate isolation. **v1.16.1 was cut before the gate fix, failed CI at
   Gates (3 mission-create 400s), never deployed — superseded by v1.16.2.**
-- **Don't Ship Garbage COMPLETE (2026-12-16):** #38 (runtime audit, merged 73874f2), #42 (parity harness, merged e674798), #67 (closed). Next milestone: 🎣 Finish What We Started (#32 P1 ready-for-agent, #34, #52).
+- **Finish What We Started COMPLETE (2026-12-16):** #32 (per-host stop,
+  merged 62beb1d), #52 (manifest UI, merged 5a04318 + read-only a32c633).
+  #34 demoted to The Attic P3 (user decision); new #84 (dead interface →
+  mission fatality) filed P3 The Attic. Next milestone: 🚰 Plumbing &
+  Wires (#2 first domino, #3/#4/#45/#49/#44/#46/#36).
 - **Priority ladder = milestones (2026-12-14 evening):** 🔥 Fire Brigade →
   🧯 Don't Ship Garbage → 🎣 Finish What We Started → 🚰 Plumbing & Wires →
   🪚 Sanding the Edges → 🏺 The Attic (🤙 Waiting on You = user-blocked).
   Epics remain as grouping issues #68–#74.
-- **VERSION COUPLING:** v1.16.2 changed the agent (buffer sizing) — the
-  minipc lab cluster and the vendor PoC still run 1.16.0 agents; redeploy
-  NV + agents together (stage 2/3) before the next capture testing round.
-- main @ `17fe7b4` (v1.16.3 release commit) + `09313bc`/`73874f2`/`e674798`
-  (stage-2 merges) — tag `v1.16.3` pushed 2026-12-16.
+- **VERSION COUPLING (updated 2026-12-16 evening):** the minipc LAB
+  cluster is fully upgraded — NV 1.16.4 content + agent
+  `v1.16.3-3-g62beb1d` (config buffer raised to 8 MiB; backups kept as
+  `.v1.16.0.bak`). The vendor PoC still runs 1.16.0 agents — joint
+  NV+agent redeploy required there before further capture testing.
+- main @ `ac3bad5` (v1.16.4 tag re-point) — stage-2/3 merges + UX rounds
+  logged in the session log.
 
 ## Open items (indexed by issue)
 
@@ -62,10 +76,10 @@
 > epics #68–#74 (matching milestones, no due dates) on "NetVisor
 > roadmap"; #62 and #30/#31/#48 deliberately standalone.
 
-- [ ] #32 — Per-task (per-host) stop: backend endpoint + dialer plumbing + FE TaskRow (Todo — 🎣 Finish What We Started, P1)
+- [x] #32 — Per-task (per-host) stop: backend endpoint + dialer plumbing + FE TaskRow (Done — merged 62beb1d, 2026-12-16; UX refined live: detail status-card stop removed)
 - [x] #67 — Shared hosting: v1.16.0 FTP deploy caused a transient full-app hang (closed 2026-12-16, user-confirmed resolved; reopen with evidence if it recurs)
 - [x] #33 — Mission start/stop reliability remainder (fixed in v1.14.2; verified and closed)
-- [ ] #34 — cBPF capture filter does not match on WiFi interfaces (Todo)
+- [ ] #34 — cBPF capture filter does not match on WiFi interfaces (The Attic, P3 — demoted by user 2026-12-16; interim doc/UI hint not yet done)
 - [ ] #35 — First-mission chicken-and-egg (needs-triage; largely resolved by #15/#16 + liveness probe — verify, then close)
 - [ ] #36 — External-CA mode: config switch + dialer client cert + rotation docs (Todo)
 - [ ] #37 — Session-name dedup edge: date-tag suffix defeats step-1 dedup (Todo)
@@ -102,6 +116,7 @@
 
 - [ ] #82 — protocol=https/http/ssh filter results diverge between engines (surfaced by #42 parity harness) (Todo — P2)
 - [ ] #83 — Flaky: test_concurrent_stop_confirmations_finalize_once (discovered by #38 audit) (Todo — P3)
+- [ ] #84 — Agent: one dead capture interface fails the whole multi-interface mission (evidence 2026-12-16 incident) (Todo — P3, The Attic)
 
 - [ ] #2 / #3 / #4 — External DB: env-driven selection → one-shot migration tool → compose/docs (Todo; #3/#4 blocked by #2)
 - [ ] #30 — dialer: `send_pending_offers` awaits `writer.drain()` without a timeout (Todo)

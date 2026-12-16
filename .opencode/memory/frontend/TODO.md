@@ -26,7 +26,7 @@ Work on `fix/`, `ux/`, `feat/` or `refactor/` branches — one logical change pe
 
 ## Open items (indexed by issue)
 
-- [ ] #52 — Manifest-approval UI affordance (view/approve agent manifest) (Todo)
+- [x] #52 — Manifest-approval UI affordance (Done — merged 5a04318, 2026-12-16)
 - [ ] #53 — Post-completion mission flow (needs-triage — NEEDS USER THINKING)
 - [ ] #54 — Manual QA pass: enterprise / personal AI key modes (Todo)
 - [ ] #55 — Manual QA: upload flows + legacy checklist remainder (cookie header, logged-in upload, invalid file, anonymous cleanup) (Todo)
