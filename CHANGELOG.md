@@ -2,20 +2,80 @@
 
 All notable changes to NetVisor. Format: keep-a-changelog; semver tags.
 
-## Unreleased
+## v1.17.0 — 2026-12-17
+
+> **DATABASE MIGRATIONS**: YES — `a3b4c5d6e7f8` adds the `capture_csr_requests`
+> table (external-CA mode CSR queue). The app auto-migrates at startup
+> (NETVISOR_AUTO_MIGRATE default true); Docker/k8s installs upgrade
+> automatically. The migration also fixes `e6f7a8b9c0d1`'s boolean default
+> for FRESH PostgreSQL installs (#86) — existing installs are stamped past it.
+>
+> **VERSION COUPLING**: unchanged — this release does NOT change the agent
+> binary. Existing v1.16.x agents pair fine with it.
+>
+> **PYTHON NOTE**: PostgreSQL support ships behind the optional extra
+> `pip install .[postgres]` (psycopg) — the default SQLite install is lean
+> and unchanged.
 
 ### Added
-- Host classification M1/M2 (issue #49): every topology node now carries
-  hostname evidence harvested from the capture — DHCP option 12 hostnames
-  and option 60 vendor classes, mDNS A/AAAA/SRV/PTR announcements and
-  queries, NBNS registrations (RFC 1002 wire format, no engine layer
-  needed) and DNS A/AAAA/PTR answers plus qnames — ranked per host with
-  a capped evidence trail (`hostname`, `hostnameConfidence`,
-  `hostnameEvidence`), plus the resolved `vendor` (scapy manuf DB, DHCP
-  vendor-class fallback) and the device-type `confidence`. Schema fields
-  are optional — pre-#49 cached topologies keep loading. The FE tooltip
-  rendering follows in a separate slice; the node type/confidence ladder
-  itself is unchanged.
+
+- **External database support (#2/#3/#4)**: set `NETVISOR_DB_URL` to any
+  SQLAlchemy URL (PostgreSQL first via the optional extra) and NetVisor
+  runs entirely against it — engine selection, startup auto-migrations and
+  alembic all source the same setting verbatim; unset keeps the zero-config
+  local SQLite byte-identical. Ships with a one-shot migration tool
+  (`netvisor-backend/scripts/migrate_db.py`, `--dry-run`/`--force`, row
+  verification, encrypted keys copied byte-for-byte) and a commented
+  Postgres service + docs in the compose file (backup/restore story for
+  both engines documented).
+- **AI one-click analysis (#45)**: four new endpoints — `POST
+  /api/sessions/{id}/analyze` (whole-capture briefing),
+  `/streams/{n}/analyze`, `/nodes/{ip}/analyze`, and `/packets/{index}/explain`
+  (plain-English explanation from the dissection, both tshark and scapy
+  engines). One click in the UI from the AI panel, the stream-focus row,
+  any node, or any packet — responses reuse the insights highlight/apply
+  machinery and the enterprise rate-limit ledger; one click is stateless
+  (no chat is created). Requires a signed-in user (LLM spend cannot be
+  metered anonymously).
+- **Host classification M1+M2 (#49)**: nodes gain hostname evidence
+  (DHCP option 12 + vendor class, mDNS, NBNS, DNS — ranked with a capped
+  trail) and expose `vendor` + `confidence`; the UI shows "?" tooltips
+  ("Google device (conf 0.7)", "known as laptop-01 (DHCP, conf 0.9)") and
+  a per-node evidence panel. Type classification ladder unchanged.
+- **External-CA mode (#36)**: new `NETVISOR_CAPTURE_CA_MODE=external`
+  queues agent CSRs as PENDING for an operator-owned PKI (NV never touches
+  the CA key — enforced structurally), with operator endpoints to review
+  and deliver signed certificates, dialer client certificate provided via
+  config, and a full rotation/revocation runbook (docs/CAPTURE_PKI.md).
+- **Env parametrization audit (#46)**: every deployment-varying value is
+  now settable via env — new `NETVISOR_COOKIE_SECURE`, `NETVISOR_COOKIE_SAMESITE`,
+  `NETVISOR_ANON_RETENTION_HOURS`, `NETVISOR_LOG_DIR`, `NETVISOR_TSHARK_PATH`,
+  `NETVISOR_MERGECAP_PATH`, `NETVISOR_UVICORN_HOST/PORT` (Docker), plus
+  `NETVISOR_BASE_DIR`/`NETVISOR_DATA_DIR` now relocating every child store.
+  All defaults equal the previous hardcoded behavior (unset = unchanged).
+
+### Changed
+
+- **Auth cookie behavior is configurable (#46)**: cookie Secure/SameSite
+  flags and the anonymous-session retention (one source for the cookie
+  max-age and the DB expiry) — defaults identical to v1.16.4.
+
+### Fixed
+
+- **Fresh PostgreSQL installs (#86)**: the `e6f7a8b9c0d1` migration's
+  boolean `server_default '0'` was invalid DDL on PostgreSQL
+  (`DatatypeMismatch`) — any from-scratch Postgres `alembic upgrade head`
+  failed. Fixed in the migration and the ORM model.
+- **Alembic URL interpolation (#2 gate)**: a `NETVISOR_DB_URL` containing
+  percent-encodings (e.g. `%40` for `@`) crashed the alembic path while the
+  ORM accepted it — both now honor the same URL verbatim.
+
+### Tests
+
+- **Auth test-coverage audit (#44)**: 36 new fixture-free tests covering the
+  full `/api/auth/*` surface, JWT mechanics (expired/wrong-secret/alg=none),
+  cookie attributes (Secure auto-detect, 7-day max-age) and the
+  `/users/me/sessions` auth gap. Backend suite: 681 → 947 passed.
 
 ## v1.16.4 — 2026-12-16
 
