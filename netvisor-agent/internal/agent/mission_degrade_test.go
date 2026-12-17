@@ -364,3 +364,128 @@ func TestSingleInterfaceReadErrorFailsAfterRecoveryAttempts(t *testing.T) {
 		t.Fatalf("mission_complete detail = %q, want %q", complete.Detail, want)
 	}
 }
+
+// TestOfferRefusesDuplicateInterfaces: a mission listing the same interface
+// twice is refused explicitly (two slots sharing a name would confuse the
+// by-name dead-interface tracking and the live-source count, issue #84).
+func TestOfferRefusesDuplicateInterfaces(t *testing.T) {
+	h := newHarness(t)
+	h.allowInterfaces("eth0")
+	h.ag.offer(h.signedMission(func(p *protocol.MissionPayload) {
+		p.Interfaces = []string{"eth0", "eth0"}
+	}), "netvisor-mission-service")
+	if !h.audit.contains("mission_refuse") || !h.audit.contains("duplicate interface") {
+		t.Fatal("duplicate interface list must be refused with audit trail")
+	}
+	if h.audit.contains("mission_accept") {
+		t.Fatal("duplicate interface list must not be accepted")
+	}
+}
+
+// TestStopDuringRecoveryBackoffReturnsPromptly: stop must interrupt a
+// source sitting in the read-recovery backoff immediately (no waiting out
+// the 1 s timer), and an interface that was never declared dead leaves no
+// degradation note in the terminal detail.
+func TestStopDuringRecoveryBackoffReturnsPromptly(t *testing.T) {
+	h := newHarness(t)
+	h.allowInterfaces("eth0", "eth1")
+	fb := &frameBuffer{}
+	h.ag.sink.attach(protocol.NewEncoder(fb))
+
+	healthy := newFakeSource("eth1")
+	var mu sync.Mutex
+	eth0Opens := 0
+	h.ag.d.Open = func(name string, _ capture.OpenOptions) (PacketSource, error) {
+		if name == "eth0" {
+			mu.Lock()
+			eth0Opens++
+			n := eth0Opens
+			mu.Unlock()
+			if n == 1 {
+				return newFailingSource("eth0", errors.New("network is down")), nil
+			}
+			return nil, errors.New("reopen failed")
+		}
+		return healthy, nil
+	}
+
+	acceptAndRelease(t, h, func(p *protocol.MissionPayload) {
+		p.Interfaces = []string{"eth0", "eth1"}
+	})
+	waitFor(t, 3*time.Second, "capture_read_error audit", func() bool {
+		return h.audit.contains("capture_read_error")
+	})
+
+	start := time.Now()
+	h.ag.stopMission(testMissionID)
+	waitMissionState(t, h, StateStopped)
+	if elapsed := time.Since(start); elapsed > 800*time.Millisecond {
+		t.Fatalf("stop during recovery backoff took %s, want prompt cancellation", elapsed)
+	}
+	if h.audit.contains("capture_interface_dead") {
+		t.Fatal("interrupted recovery must not mark the interface dead")
+	}
+	complete := waitComplete(t, fb)
+	if complete.State != string(StateStopped) {
+		t.Fatalf("mission_complete state = %q, want stopped", complete.State)
+	}
+	if want := "stopped"; complete.Detail != want {
+		t.Fatalf("mission_complete detail = %q, want %q", complete.Detail, want)
+	}
+}
+
+// TestTwoDeadInterfacesJoinedInTerminalDetail: a degraded mission that lost
+// TWO interfaces (an open failure and a read error) reports both in the
+// terminal detail, comma-separated after the base token.
+func TestTwoDeadInterfacesJoinedInTerminalDetail(t *testing.T) {
+	h := newHarness(t)
+	h.allowInterfaces("eth0", "eth1", "eth2")
+	fb := &frameBuffer{}
+	h.ag.sink.attach(protocol.NewEncoder(fb))
+
+	healthy := newFakeSource("eth2")
+	var mu sync.Mutex
+	eth0Opens := 0
+	h.ag.d.Open = func(name string, _ capture.OpenOptions) (PacketSource, error) {
+		switch name {
+		case "eth0":
+			mu.Lock()
+			eth0Opens++
+			n := eth0Opens
+			mu.Unlock()
+			if n == 1 {
+				return newFailingSource("eth0", errors.New("network is down")), nil
+			}
+			return nil, errors.New("reopen failed")
+		case "eth1":
+			return nil, errors.New("no such device")
+		}
+		return healthy, nil
+	}
+
+	acceptAndRelease(t, h, func(p *protocol.MissionPayload) {
+		p.Interfaces = []string{"eth0", "eth1", "eth2"}
+	})
+	waitFor(t, 5*time.Second, "two capture_interface_dead audits", func() bool {
+		return h.audit.count("capture_interface_dead") >= 2
+	})
+
+	h.ag.stopMission(testMissionID)
+	waitMissionState(t, h, StateStopped)
+	complete := waitComplete(t, fb)
+	if complete.State != string(StateStopped) {
+		t.Fatalf("mission_complete state = %q, want stopped", complete.State)
+	}
+	detail := complete.Detail
+	if !strings.HasPrefix(detail, "stopped; degraded: ") {
+		t.Fatalf("detail = %q, want base token first plus degraded note", detail)
+	}
+	for _, part := range []string{"eth0: network is down", "eth1: no such device"} {
+		if !strings.Contains(detail, part) {
+			t.Fatalf("detail = %q, missing %q", detail, part)
+		}
+	}
+	if !strings.Contains(detail, ", ") {
+		t.Fatalf("detail = %q, want comma-separated dead interfaces", detail)
+	}
+}

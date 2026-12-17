@@ -279,6 +279,17 @@ func (a *Agent) offer(m protocol.Mission, nvCN string) {
 		// runner opens one source per entry below.
 		m.Payload.Interfaces = p.Interfaces
 	}
+	// Duplicate interface names would create two capture slots with the
+	// same name while dead-interface tracking keys by name (issue #84) —
+	// refuse them explicitly so the live-source count cannot get stuck.
+	seenInterfaces := make(map[string]bool, len(p.Interfaces))
+	for _, name := range p.Interfaces {
+		if seenInterfaces[name] {
+			refuse("bad_request", fmt.Sprintf("duplicate interface %q in mission request", name))
+			return
+		}
+		seenInterfaces[name] = true
+	}
 	if err := a.d.Allow.CheckInterfaces(p.Interfaces); err != nil {
 		refuse("unknown_interface", err.Error())
 		return

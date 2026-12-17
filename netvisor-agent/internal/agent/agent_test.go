@@ -33,6 +33,20 @@ func (b *syncBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// count returns how many recorded audit lines contain substr (issue #84
+// review note: tests need to wait for the SECOND capture_interface_dead).
+func (b *syncBuffer) count(substr string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := 0
+	for _, l := range b.buf {
+		if strings.Contains(l, substr) {
+			n++
+		}
+	}
+	return n
+}
+
 func (b *syncBuffer) contains(substr string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
