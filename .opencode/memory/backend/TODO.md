@@ -76,7 +76,7 @@
   `v1.16.3-3-g62beb1d` (config buffer raised to 8 MiB; backups kept as
   `.v1.16.0.bak`). The vendor PoC still runs 1.16.0 agents — joint
   NV+agent redeploy required there before further capture testing.
-- main @ `79c2b7d` + release `e8475a0`/tag re-point `b39b81a` — **v1.17.0 SHIPPED 2026-12-17**, run 50036696675 all green (Gates/Build/Release/FTP/Docker/Smoke ✓). 🚰 Plumbing & Wires complete: #2/#3/#4 external-DB chain, #45 BE+FE, #49 BE+FE, #46, #36, #44 audit, #86 Postgres fix. Prod verified serving 1.17.0 via direct /backend/api/config probe (restart in-window this time). Migration flag: a3b4c5d6e7f8 (capture_csr_requests). Lab-cluster (k3s) rollout of the new image NOT done yet (local-import flow); vendor PoC still 1.16.0 agents.
+- main @ `79c2b7d` + release `e8475a0`/tag re-point `b39b81a` — **v1.17.0 SHIPPED 2026-12-17**, run 50036696675 all green (Gates/Build/Release/FTP/Docker/Smoke ✓). 🚰 Plumbing & Wires complete: #2/#3/#4 external-DB chain, #45 BE+FE, #49 BE+FE, #46, #36, #44 audit, #86 Postgres fix. Prod verified serving 1.17.0 via direct /backend/api/config probe (restart in-window this time). Migration flag: a3b4c5d6e7f8 (capture_csr_requests). **Lab-cluster (k3s) rollout DONE 2026-12-17**: push-dev-image.sh import verified by digest change (98f47159… -> 104e9111…), rollout restart, pod probe = 1.17.0. Vendor PoC: **user decision 2026-12-17 — deferred until the new year** (still 1.16.0 agents; joint NV+agent redeploy required before any capture testing there).
 
 ## Open items (indexed by issue)
 

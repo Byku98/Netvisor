@@ -3,6 +3,28 @@
 Running log of work sessions for the NetVisor backend.
 Read this file at the start of every session for context.
 
+## 2026-12-17 (later) — lab-cluster rollout of v1.17.0 DONE; vendor PoC deferred
+
+- **Done.** k3s lab cluster (minipc) upgraded to the v1.17.0 content via the
+  stage-2 local-import flow (`push-dev-image.sh`, MINIPC_USER=minime):
+  image built on the dev box from main @ `6e19d22`, digest-change import
+  verified (`98f47159…` -> `104e9111…`), `rollout restart` executed over
+  ssh, pod `netvisor-64479fcc7b-gn4t5` Running, in-pod probe of
+  `/api/config` = **1.17.0**.
+- **Gotchas.** (1) Docker Desktop was down again post-reboot (known) — and
+  it now lives at `%LOCALAPPDATA%\Programs\DockerDesktop\`, NOT
+  `C:\Program Files\Docker`. (2) `bash` in this PowerShell resolves to the
+  WSL stub ("no installed distributions") — invoke the deploy scripts via
+  `C:\Program Files\Git\bin\bash.exe` explicitly. (3) Nested-quote ssh
+  probes from PowerShell get mangled — pipe a `bash -s` script via stdin
+  instead.
+- **Decision.** Vendor PoC agent redeploy DEFERRED by the user until the
+  new year (still 1.16.0 agents; recorded in the TODO VERSION COUPLING).
+- **Not shipped / next.** #85 (P1 bcrypt >72-byte 500 on register/login)
+  still unfixed — audit was test-only by scope; natural next pick. Pending
+  user decisions unchanged: GA4 README mention, email-less-Google-token
+  500, turnkey postgres image, pipeline-hardening proposals on #62.
+
 ## 2026-12-17 — 🚰 Plumbing & Wires milestone COMPLETE (all 7 issues + 1 bonus bug)
 
 - **Done.** Full milestone fired as six parallel worktree streams, every branch
