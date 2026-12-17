@@ -31,6 +31,7 @@ NetVisor/
 │   │   ├── config.py            # pydantic-settings (env: NETVISOR_*)
 │   │   └── logging.py
 │   ├── data/                    # gitignored runtime: netvisor.db, pcaps/, topology/
+│   ├── scripts/                 # one-shot ops tools — migrate_db.py (SQLite → external DB, issue #3)
 │   ├── passenger_wsgi.py        # prod entry
 │   └── requirements.txt
 ├── netvisor-frontend/
