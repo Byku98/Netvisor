@@ -112,8 +112,9 @@ running version is visible at `/api/config`) before switching compose files.
 - **The bind host/port inside the container is env-settable** —
   `NETVISOR_UVICORN_HOST` / `NETVISOR_UVICORN_PORT` (defaults `0.0.0.0` /
   `8000`). If you move the port, move the compose `ports` mapping with it —
-  the built-in healthcheck follows the variable, but the k8s manifests'
-  probes assume the default 8000.
+  the built-in healthcheck follows the **PORT**, not the host: it probes
+  `127.0.0.1`, which only a bind of `0.0.0.0` (default) covers — a
+  non-default HOST needs custom compose/k8s probes.
 - **That single port serves BOTH the UI and the API** — same origin, so no
   CORS setup is needed (`NETVISOR_CORS_ORIGINS` only matters when you split
   frontend and API onto different origins yourself).
