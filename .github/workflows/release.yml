@@ -29,8 +29,8 @@ concurrency:
 
 jobs:
   # ---------------------------------------------------------------------------
-  # 1. Quality gates: backend lint/tests + frontend typecheck/tests. Fail here
-  #    => nothing is built, released, or deployed.
+  # 1. Quality gates: tag-vs-APP_VERSION check + backend lint/tests + frontend
+  #    typecheck/tests. Fail here => nothing is built, released, or deployed.
   # ---------------------------------------------------------------------------
   gates:
     name: Gates (ruff + pytest + tsc + vitest)
@@ -44,6 +44,32 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.13'
+
+      # Release-integrity gate (issue #88): the pushed tag must match the
+      # APP_VERSION of the tagged tree. v1.16.4's first tag was cut from an
+      # incomplete tree (missing APP_VERSION bump) and the mismatch was only
+      # caught by the Smoke job AFTER build/deploy; failing here stops a
+      # mismatching tag before Build / Release / Docker / FTP. This workflow
+      # triggers ONLY on v* tag pushes (see the on: block), so GITHUB_REF_NAME
+      # is always the tag ref.
+      - name: Tag matches APP_VERSION (backend config)
+        run: |
+          tag_version="${GITHUB_REF_NAME#v}"
+          app_version=$(python - <<'PY'
+          import re
+          from pathlib import Path
+          text = Path("netvisor-backend/src/config.py").read_text(encoding="utf-8")
+          match = re.search(r'^APP_VERSION\s*=\s*["\']([^"\']+)["\']', text, re.MULTILINE)
+          if not match:
+              raise SystemExit("APP_VERSION assignment not found in netvisor-backend/src/config.py")
+          print(match.group(1))
+          PY
+          )
+          if [ -z "$app_version" ] || [ "$app_version" != "$tag_version" ]; then
+            echo "::error::Tag version '$tag_version' (from $GITHUB_REF_NAME) does not match APP_VERSION '$app_version' in netvisor-backend/src/config.py"
+            exit 1
+          fi
+          echo "Tag $GITHUB_REF_NAME matches APP_VERSION $app_version"
 
       # Dev extra exists in pyproject ([project.optional-dependencies].dev
       # includes ruff) — installing it also proves the package still builds.
