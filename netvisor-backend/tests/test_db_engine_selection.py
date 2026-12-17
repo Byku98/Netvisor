@@ -14,11 +14,11 @@ Fixture-free by policy: no PCAP fixtures, no session/DB fixtures.
 
 import sqlite3
 
-from alembic import command
 from alembic.config import Config as AlembicConfig
 from alembic.script import ScriptDirectory
 from sqlalchemy import Engine, make_url
 
+from alembic import command
 from src.config import settings
 from src.db.engine import build_engine, database_url, engine_connect_args, is_sqlite_url
 
