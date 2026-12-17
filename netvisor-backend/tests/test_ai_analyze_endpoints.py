@@ -11,6 +11,7 @@ the NETVISOR_PACKET_SOURCE env switch, and the scapy explain path is
 exercised on every frame of the capture (scapy fallback must never 500).
 """
 
+import uuid
 from decimal import Decimal
 from pathlib import Path
 
@@ -134,7 +135,7 @@ def synthetic_session(db, user, tmp_path):
     from src.services.topology import build_topology
 
     u, _ = user
-    session_id = f"test-analyze-{__import__('uuid').uuid4().hex[:8]}"
+    session_id = f"test-analyze-{uuid.uuid4().hex[:8]}"
     pcap_path = tmp_path / f"{session_id}.pcap"
     _write_pcap(pcap_path)
 

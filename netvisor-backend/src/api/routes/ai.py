@@ -5,8 +5,11 @@ One-click analysis (issue #45): /sessions/{id}/analyze (whole capture),
 briefing via the same key resolution, Insight machinery and usage
 accounting as /ask; /packets/{index}/explain turns one packet's protocol
 dissection into plain English. All four are authenticated (LLM key
-resolution + per-user usage accounting need an identity) and reuse the
-packet endpoints' no-existence-leak session semantics (404 unknown id).
+resolution + per-user usage accounting need an identity). Session lookups
+are UNSCOPED exactly like the packet-read endpoints (the strict
+404-no-leak rule is decision #21 for rename/delete/export only): unknown
+ids answer 404 identically to the packet reads; any EXISTING session is
+readable — foreign sessions are NOT hidden.
 """
 
 from datetime import UTC, datetime, timedelta
@@ -195,15 +198,7 @@ def ask(
         db.add(chat)
         db.flush()  # assign chat.id before usage/messages reference it
 
-    key_resolution.record_usage(
-        db,
-        user.id,
-        tokens=result["prompt_tokens"] + result["completion_tokens"],
-        model=resolved.model,
-        prompt_tokens=result["prompt_tokens"],
-        completion_tokens=result["completion_tokens"],
-        chat_id=chat.id,
-    )
+    _record_usage(db, user, resolved, result, chat_id=chat.id)
 
     db.add_all(
         [
@@ -266,12 +261,13 @@ def _enterprise_rate_limit(db: DbSession, resolved, user_id: str) -> dict | None
     return {"limit": state[0], "remaining": state[1]}
 
 
-def _analyzable_session(session_id: str, db: DbSession) -> tuple[SessionModel, Path]:
+def _analyzable_session(session_id: str, db: DbSession) -> Path:
     """Session lookup + capture-content gate shared by the analyze routes.
 
-    Same no-existence-leak semantics as the packet endpoints (404 for
-    unknown ids) and the same content gate as /ask (400 when there is
-    no capture content to analyze)."""
+    UNSCOPED exactly like the packet-read endpoints: unknown ids answer
+    the same 404 ("Session not found") — any EXISTING session passes,
+    including another user's. Content gate mirrors /ask (400 when there
+    is no capture content to analyze)."""
     session = db.query(SessionModel).filter(SessionModel.id == session_id).first()
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
@@ -280,7 +276,7 @@ def _analyzable_session(session_id: str, db: DbSession) -> tuple[SessionModel, P
         raise HTTPException(
             status_code=400, detail="No capture content for this session"
         )
-    return session, pcap_path
+    return pcap_path
 
 
 def _analysis_context(
@@ -288,10 +284,11 @@ def _analysis_context(
     pcap_path: Path,
     focus_node_id: str | None = None,
     focus_stream_id: int | None = None,
-) -> tuple[str, list[dict], ContextVocabulary]:
-    """build_context with the /ask-style 400 on missing topology JSON."""
+) -> tuple[str, ContextVocabulary]:
+    """build_context with the /ask-style 400 on missing topology JSON.
+    Returns (context_text, vocabulary) — the manifest is /ask-only."""
     try:
-        return build_context(
+        context_text, _manifest, vocabulary = build_context(
             session_id,
             pcap_path,
             focus_node_id=focus_node_id,
@@ -301,17 +298,44 @@ def _analysis_context(
         raise HTTPException(
             status_code=400, detail="No capture content for this session"
         ) from None
+    return context_text, vocabulary
+
+
+def _record_usage(
+    db: DbSession,
+    user: User,
+    resolved,
+    result: dict,
+    chat_id: str | None = None,
+) -> None:
+    """Log one successful LLM call — the single usage accounting point
+    shared by /ask, the analyze routes and /explain."""
+    key_resolution.record_usage(
+        db,
+        user.id,
+        tokens=result["prompt_tokens"] + result["completion_tokens"],
+        model=resolved.model,
+        prompt_tokens=result["prompt_tokens"],
+        completion_tokens=result["completion_tokens"],
+        chat_id=chat_id,
+    )
 
 
 def _analyze(
     db: DbSession,
     user: User,
-    messages: list[dict[str, str]],
+    context_text: str,
     vocabulary: ContextVocabulary,
+    task: str,
 ) -> AnalyzeResponse:
-    """Run one analyze LLM call: provider call -> Insight extraction ->
-    usage accounting (no chat persisted)."""
+    """Run one analyze LLM call: build the prompt (system persona +
+    context/vocabulary + Task line), call the provider, extract the
+    fenced Insight block and record usage — no chat persisted."""
     resolved = key_resolution.resolve(db, user.id)
+    messages = [
+        {"role": "system", "content": ANALYZE_SYSTEM_PROMPT},
+        {"role": "user", "content": _user_content(context_text, vocabulary, task)},
+    ]
     result = key_resolution.call_provider(resolved, messages)
 
     answer_md, insights = extract_insights(
@@ -320,14 +344,7 @@ def _analyze(
         capture_range=(vocabulary.capture_start, vocabulary.capture_end),
     )
 
-    key_resolution.record_usage(
-        db,
-        user.id,
-        tokens=result["prompt_tokens"] + result["completion_tokens"],
-        model=resolved.model,
-        prompt_tokens=result["prompt_tokens"],
-        completion_tokens=result["completion_tokens"],
-    )
+    _record_usage(db, user, resolved, result)
 
     return AnalyzeResponse(
         answer_md=answer_md,
@@ -347,20 +364,9 @@ def analyze_session(
     user: User = Depends(require_auth),
 ):
     """One-click AI briefing of the WHOLE session capture."""
-    _session, pcap_path = _analyzable_session(session_id, db)
-    context_text, _manifest, vocabulary = _analysis_context(session_id, pcap_path)
-    return _analyze(
-        db,
-        user,
-        [
-            {"role": "system", "content": ANALYZE_SYSTEM_PROMPT},
-            {
-                "role": "user",
-                "content": _user_content(context_text, vocabulary, ANALYZE_SESSION_TASK),
-            },
-        ],
-        vocabulary,
-    )
+    pcap_path = _analyzable_session(session_id, db)
+    context_text, vocabulary = _analysis_context(session_id, pcap_path)
+    return _analyze(db, user, context_text, vocabulary, ANALYZE_SESSION_TASK)
 
 
 @router.post("/sessions/{session_id}/streams/{stream_id}/analyze", response_model=AnalyzeResponse)
@@ -372,7 +378,7 @@ def analyze_stream(
 ):
     """One-click AI briefing of one TCP stream (`stream_id` is the
     tcp.stream / Follow TCP Stream index from the packet table)."""
-    _session, pcap_path = _analyzable_session(session_id, db)
+    pcap_path = _analyzable_session(session_id, db)
 
     # Stream existence: an unknown stream number is a client error,
     # not an empty briefing. get_stream_endpoints is the cheapest
@@ -389,22 +395,11 @@ def analyze_stream(
             status_code=404, detail=f"Stream {stream_id} not found in this capture"
         )
 
-    context_text, _manifest, vocabulary = _analysis_context(
+    context_text, vocabulary = _analysis_context(
         session_id, pcap_path, focus_stream_id=stream_id
     )
     return _analyze(
-        db,
-        user,
-        [
-            {"role": "system", "content": ANALYZE_SYSTEM_PROMPT},
-            {
-                "role": "user",
-                "content": _user_content(
-                    context_text, vocabulary, analyze_stream_task(stream_id)
-                ),
-            },
-        ],
-        vocabulary,
+        db, user, context_text, vocabulary, analyze_stream_task(stream_id)
     )
 
 
@@ -417,7 +412,7 @@ def analyze_node(
 ):
     """One-click AI briefing of one node (`node_ip` is the topology
     node id — an IP address)."""
-    _session, pcap_path = _analyzable_session(session_id, db)
+    pcap_path = _analyzable_session(session_id, db)
 
     # Node existence: validated against the CACHED TOPOLOGY (the same
     # node list the graph renders) — an unknown IP is a client error.
@@ -432,23 +427,10 @@ def analyze_node(
             status_code=404, detail=f"Node {node_ip} not found in this capture"
         )
 
-    context_text, _manifest, vocabulary = _analysis_context(
+    context_text, vocabulary = _analysis_context(
         session_id, pcap_path, focus_node_id=node_ip
     )
-    return _analyze(
-        db,
-        user,
-        [
-            {"role": "system", "content": ANALYZE_SYSTEM_PROMPT},
-            {
-                "role": "user",
-                "content": _user_content(
-                    context_text, vocabulary, analyze_node_task(node_ip)
-                ),
-            },
-        ],
-        vocabulary,
-    )
+    return _analyze(db, user, context_text, vocabulary, analyze_node_task(node_ip))
 
 
 @router.post(
@@ -464,6 +446,7 @@ def explain_packet(
     """Plain-English explanation of one packet, built from its protocol
     dissection (tshark -V text, or the scapy layer tree in scapy mode).
 
+    Session lookup is UNSCOPED like the packet reads (unknown ids 404).
     Packet-engine error semantics mirror GET .../packets/{index}/detail:
     410 PCAP gone, 404 unknown packet, 504 tshark timeout, 500 tshark
     failure. LLM errors keep the /ask semantics (403/429 key issues,
@@ -493,15 +476,7 @@ def explain_packet(
         {"role": "user", "content": packet_dissection_context(detail)},
     ]
     result = key_resolution.call_provider(resolved, messages)
-
-    key_resolution.record_usage(
-        db,
-        user.id,
-        tokens=result["prompt_tokens"] + result["completion_tokens"],
-        model=resolved.model,
-        prompt_tokens=result["prompt_tokens"],
-        completion_tokens=result["completion_tokens"],
-    )
+    _record_usage(db, user, resolved, result)
 
     return ExplainResponse(
         packet_index=packet_index,

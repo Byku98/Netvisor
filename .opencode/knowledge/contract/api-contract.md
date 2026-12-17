@@ -100,6 +100,46 @@ belong to their session alone. Topology JSON stays per-session
 - `POST /api/auth/register|login|google|logout`, `GET /api/auth/me`
 - `GET  /api/users/me/sessions` — auth-required session list
 
+## AI assistant — one-click analyze + explain (issue #45)
+
+Four `POST` endpoints sharing the /ask AI stack (key resolution:
+personal encrypted key, else enterprise key; AiUsage recording; the
+fenced-JSON Insight machinery per ADR-0001). All are AUTHENTICATED
+(401 anonymous — deliberate deviation from the unscoped packet-read
+endpoints: enterprise-key spend cannot be metered without a user).
+Session lookups are UNSCOPED exactly like the packet-read endpoints
+(the strict no-existence-leak 404 is decision #21, rename/delete/export
+only): unknown ids answer 404 identically to the packet reads; any
+EXISTING session is readable — foreign sessions are NOT hidden. The
+analyze endpoints are STATELESS: no chat is created, nothing is
+persisted beyond the AiUsage row.
+
+- `POST /api/sessions/{id}/analyze` — one-click AI briefing of the whole
+  capture. 200 `{answer_md, insights|null, usage: {prompt_tokens,
+  completion_tokens}, rate_limit: {limit, remaining}|null}` — `insights`
+  is the existing Insight payload (Graph Highlight + Filter Intents);
+  `rate_limit` is the post-call enterprise-window state, null in
+  personal mode. 400 "No capture content for this session" when the
+  PCAP is gone or the session has zero packets; 403 no key / AI
+  disabled; 429 enterprise rate limit (+ Retry-After); provider errors
+  surface mapped (e.g. 502).
+- `POST /api/sessions/{id}/streams/{n}/analyze` — same shape; the prompt
+  context carries a stream-scoped packet sample. 404 "Stream N not
+  found in this capture" for unknown stream numbers; 504 tshark
+  timeout; 500 tshark failure.
+- `POST /api/sessions/{id}/nodes/{ip}/analyze` — same shape; `{ip}` =
+  topology node id; the prompt context carries a node-scoped packet
+  sample (node edges from the cached topology). 404 "Node X not found
+  in this capture" for ids absent from the topology.
+- `POST /api/sessions/{id}/packets/{index}/explain` — plain-English
+  explanation of one packet built from its dissection (tshark -V raw
+  text; scapy layer-tree serialization fallback — both engines, scapy
+  must never 500). 200 `{packet_index, source: "tshark"|"scapy",
+  explanation_md, usage, rate_limit}`. Packet-engine semantics mirror
+  GET /sessions/{id}/packets/{index}/detail: 410 PCAP gone, 404
+  unknown packet, 504 tshark timeout, 500 tshark failure; key errors
+  keep the /ask semantics (403/429, provider-mapped statuses).
+
 ## Live capture (Branch 2 mission service — wire protocol v1; ground truth: netvisor-agent/docs/PROTOCOL.md)
 
 Machine-facing CSR (NOT user-JWT auth — protected by the static deploy
