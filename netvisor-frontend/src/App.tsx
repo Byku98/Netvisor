@@ -16,6 +16,7 @@ import { SessionRenameInput } from "@/components/sessions/SessionRenameInput";
 import { PacketTable } from "@/components/packets/PacketTable";
 import { PacketDetails } from "@/components/packets/PacketDetails";
 import { AIAssistantPanel } from "@/components/ai/AIAssistantPanel";
+import { AIAnalysisPanel } from "@/components/ai/AIAnalysisPanel";
 import { AISettingsPage } from "@/components/ai/AISettingsPage";
 import { DebugLogPanel } from "@/components/DebugLogPanel";
 import { useAiStore } from "@/stores/ai.store";
@@ -347,6 +348,7 @@ function GraphView({ topology, onHome, onMySessions, onNewSession, onAISettings,
           style={{ width: sidebarWidth }}
         >
           <TopologyFilters
+            sessionId={topology.sessionId}
             availableProtocols={availableProtocols}
             localSubnet={localSubnet}
             captureTimeRange={{
@@ -409,8 +411,9 @@ function GraphView({ topology, onHome, onMySessions, onNewSession, onAISettings,
             </>
           )}
 
-          {/* AI assistant — right slide-in overlay */}
+          {/* AI assistant — right slide-in overlay (chat + one-click analysis) */}
           <AIAssistantPanel sessionId={topology.sessionId} onOpenSettings={onAISettings} />
+          <AIAnalysisPanel />
         </main>
 
         {/* Right sidebar — Details (resizable) */}

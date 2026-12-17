@@ -15,11 +15,13 @@ import {
   Ban,
   AppWindow,
   Sparkles,
+  Brain,
   Clock,
   Flag,
 } from "lucide-react";
 import { useUiStore } from "@/stores/ui.store";
 import { useConfigStore } from "@/stores/config.store";
+import { useAiAnalysisStore } from "@/stores/aiAnalysis.store";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { formatClock, parseClockText, resolveAnchorEpoch } from "@/lib/time-filter";
@@ -55,6 +57,7 @@ function SectionHeading({
   onClear,
   showClear = false,
   clearTitle = "Clear this section",
+  action,
 }: {
   icon: typeof Filter;
   children: React.ReactNode;
@@ -63,11 +66,14 @@ function SectionHeading({
   showClear?: boolean;
   /** Trashcan hover hint (i18n-able; sections without one keep the default). */
   clearTitle?: string;
+  /** Small icon action rendered before the clear button (e.g. one-click analyze). */
+  action?: React.ReactNode;
 }) {
   return (
     <p className="text-[11px] text-zinc-500 uppercase tracking-wider flex items-center gap-1.5">
       <Icon className="h-3 w-3" />
       <span className="flex-1">{children}</span>
+      {action}
       {showClear && onClear && (
         <button
           onClick={onClear}
@@ -112,6 +118,8 @@ function Segmented<T extends string>({
 }
 
 interface TopologyFiltersProps {
+  /** Current session id — enables the one-click analysis affordance on the stream-focus row. */
+  sessionId: string;
   /** All unique protocols found in the current topology. */
   availableProtocols: string[];
   /** Dominant local subnet in CIDR (computed from topology), e.g. "192.168.1.0/24". */
@@ -125,6 +133,7 @@ interface TopologyFiltersProps {
  * Wireshark-grade filters, newbie-friendly UI: no expressions, just toggles.
  */
 export function TopologyFilters({
+  sessionId,
   availableProtocols,
   localSubnet,
   captureTimeRange,
@@ -136,13 +145,18 @@ export function TopologyFilters({
   const setProtoMode = useUiStore((s) => s.setProtoMode);
   const setFilters = useUiStore((s) => s.setFilters);
   const setFollowedStream = useUiStore((s) => s.setFollowedStream);
+  // One-click analysis of the followed stream (issue #45).
+  const analyzeStream = useAiAnalysisStore((s) => s.analyzeStream);
+  const analysisLoading = useAiAnalysisStore((s) => s.loading);
   // Active AI Graph Highlight — its clearance lives in the bottom clearance cluster.
   const aiHighlight = useUiStore((s) => s.aiHighlight);
   const clearAiHighlight = useUiStore((s) => s.clearAiHighlight);
   // Active stream focus — same clearance cluster, amber dot ties the row to
-  // the yellow graph marker.
+  // the yellow graph marker. The row also hosts the one-click stream
+  // analysis (analyzeStream needs the followed stream NUMBER).
   const streamFocus = useUiStore((s) => s.streamFocus);
   const setStreamFocus = useUiStore((s) => s.setStreamFocus);
+  const followedStream = useUiStore((s) => s.followedStream);
   // Fields covered by the packet search — served by GET /api/config at boot
   // (single source of truth; empty on older backends → no hint rendered).
   const searchFields = useConfigStore((s) => s.searchFields);
@@ -1043,7 +1057,8 @@ export function TopologyFilters({
 
         {/* ── Stream focus — the ONLY cancel entry point: unfollows the
             stream (restores the full packet list) and clears the yellow
-            graph marker; amber dot ties the row to the marker ── */}
+            graph marker; amber dot ties the row to the marker. The brain
+            button runs the one-click AI briefing of the followed stream ── */}
         {streamFocus && (
           <SectionHeading
             icon={X}
@@ -1053,6 +1068,19 @@ export function TopologyFilters({
               setStreamFocus(null);
             }}
             clearTitle={t("streamFocusClear")}
+            action={
+              followedStream != null && (
+                <button
+                  onClick={() => void analyzeStream(sessionId, followedStream)}
+                  disabled={analysisLoading}
+                  title={t("aiAnalyzeStream").replace("{n}", String(followedStream))}
+                  aria-label={t("aiAnalyzeStream").replace("{n}", String(followedStream))}
+                  className="text-zinc-600 hover:text-blue-300 disabled:opacity-40 transition-colors active:scale-90"
+                >
+                  <Brain className="h-3.5 w-3.5" />
+                </button>
+              )
+            }
           >
             <span className="inline-flex items-center gap-1.5">
               <span className="h-1.5 w-1.5 rounded-full bg-amber-400 shrink-0" />

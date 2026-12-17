@@ -264,6 +264,17 @@ const dict = {
     aiHidePanel: "Hide",
     aiChatSavedHint: "Chat is saved — reopen anytime",
 
+    // One-click AI analysis (issue #45)
+    aiAnalysisTitle: "AI Analysis",
+    aiAnalyzeSession: "Analyze capture",
+    aiAnalyzeStream: "Analyze stream {n}",
+    aiAnalyzeNode: "Analyze node {ip}",
+    aiAnalyzeThinking: "Analyzing...",
+    aiAnalyzeSignIn: "Sign in to use the AI analysis.",
+    aiAnalyzeRateLimit: "{n}/{m} calls (15 min)",
+    aiAnalyzeEmpty:
+      "Run a one-click briefing from the AI panel, the stream focus row, or a node's detail panel.",
+
     // Live capture
     captureNav: "Live Capture",
     captureTitle: "Live Capture",
@@ -654,6 +665,17 @@ const dict = {
     followingStream: "Podążanie za strumieniem TCP {n}",
     aiHidePanel: "Ukryj",
     aiChatSavedHint: "Czat jest zapisany — wrócisz w każdej chwili",
+
+    // One-click AI analysis (issue #45)
+    aiAnalysisTitle: "Analiza AI",
+    aiAnalyzeSession: "Przeanalizuj przechwytywanie",
+    aiAnalyzeStream: "Przeanalizuj strumień {n}",
+    aiAnalyzeNode: "Przeanalizuj host {ip}",
+    aiAnalyzeThinking: "Analizowanie...",
+    aiAnalyzeSignIn: "Zaloguj się, aby korzystać z analizy AI.",
+    aiAnalyzeRateLimit: "{n}/{m} wywołań (15 min)",
+    aiAnalyzeEmpty:
+      "Uruchom jednorazowe opracowanie z panelu AI, wiersza fokusa strumienia lub panelu szczegółów hosta.",
 
     // Live capture
     captureNav: "Przechwytywanie na żywo",

@@ -4,13 +4,13 @@
  * Follows the existing right-panel grammar: drag handle to resize,
  * slide-fade entrance, right-arrow hide (chat persists — hiding never resets state).
  * Non-streaming: the answer arrives whole.
- * Key/settings management lives on the AISettingsPage — this panel is
- * chat-only; its no-key empty state links there.
+ * Key/settings management lives on the AISettingsPage — the panel is
+ * chat-only; its no-key empty state links there. The header's brain button
+ * runs the stateless one-click analysis of the whole capture (#45) —
+ * its response renders in the dedicated analysis panel, never the chat.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { marked } from "marked";
-import DOMPurify from "dompurify";
 import {
   Sparkles,
   ChevronRight,
@@ -22,36 +22,20 @@ import {
   Download,
   Trash2,
   Plus,
-  Check,
+  Brain,
 } from "lucide-react";
 import { useAiStore } from "@/stores/ai.store";
 import { useUiStore } from "@/stores/ui.store";
-import { useI18n, type TKey } from "@/i18n";
-import type { DroppedIntent, FilterIntent } from "@/api/ai.api";
-import { formatIsoClock } from "@/lib/time-filter";
+import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
+import { InsightsCard } from "@/components/ai/InsightsCard";
+import { MD_CLASSES, renderMarkdown } from "@/components/ai/markdown";
+import { useAiAnalysisStore } from "@/stores/aiAnalysis.store";
 
 /** Panel width bounds (px). */
 const PANEL_MIN = 280;
 const PANEL_MAX = 640;
 const PANEL_DEFAULT = 380;
-
-/** Render markdown to sanitized HTML (marked + DOMPurify — tiny, no bloat). */
-function renderMarkdown(md: string): string {
-  const html = marked.parse(md, { async: false, breaks: true });
-  return DOMPurify.sanitize(html);
-}
-
-/** Tailwind arbitrary variants styling the markdown output. */
-const MD_CLASSES =
-  "[&_h1]:text-base [&_h1]:font-semibold [&_h1]:my-2 [&_h2]:text-sm [&_h2]:font-semibold [&_h2]:my-2 " +
-  "[&_h3]:text-sm [&_h3]:font-medium [&_h3]:my-2 [&_p]:my-2 [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:my-2 " +
-  "[&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:my-2 [&_li]:my-0.5 [&_strong]:font-semibold " +
-  "[&_code]:bg-zinc-800 [&_code]:px-1 [&_code]:py-0.5 [&_code]:rounded [&_code]:text-[11px] [&_code]:font-mono " +
-  "[&_pre]:bg-zinc-800 [&_pre]:rounded [&_pre]:p-2 [&_pre]:overflow-x-auto [&_pre]:my-2 [&_pre_code]:bg-transparent [&_pre_code]:p-0 " +
-  "[&_a]:text-blue-400 [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:border-zinc-700 " +
-  "[&_blockquote]:pl-2 [&_blockquote]:text-zinc-400 [&_table]:text-xs [&_table]:my-2 " +
-  "[&_th]:border [&_th]:border-zinc-700 [&_th]:px-1.5 [&_th]:py-0.5 [&_td]:border [&_td]:border-zinc-700 [&_td]:px-1.5 [&_td]:py-0.5";
 
 /** Format a token count compactly: 1234 → "1.2k". */
 function formatTokens(n: number): string {
@@ -62,217 +46,6 @@ function formatTokens(n: number): string {
 /** Format a message timestamp as a short local time label. */
 function formatTime(ts: number): string {
   return new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-}
-
-/** Human-readable "what will change" line for one Filter Intent. */
-function intentLine(intent: FilterIntent, t: (key: TKey) => string): string {
-  switch (intent.type) {
-    case "ip":
-      return t(
-        intent.side === "src"
-          ? "aiIntentIpSrc"
-          : intent.side === "dst"
-            ? "aiIntentIpDst"
-            : "aiIntentIpEither",
-      ).replace("{value}", intent.value);
-    case "port":
-      return t(
-        intent.side === "src"
-          ? "aiIntentPortSrc"
-          : intent.side === "dst"
-            ? "aiIntentPortDst"
-            : "aiIntentPortEither",
-      ).replace("{value}", intent.value);
-    case "protocol":
-      return t(
-        intent.mode === "exclude" ? "aiIntentProtocolExclude" : "aiIntentProtocolInclude",
-      ).replace("{names}", intent.names.join(", "));
-    case "scope": {
-      const label =
-        intent.value === "local"
-          ? t("local")
-          : intent.value === "external"
-            ? t("external")
-            : t("all");
-      return t("aiIntentScope").replace("{value}", label);
-    }
-    case "search":
-      return t("aiIntentSearch").replace("{value}", intent.value);
-    case "syn_only":
-      return t("aiIntentSynOnly");
-    case "rst_only":
-      return t("aiIntentRstOnly");
-    case "time": {
-      const clock = formatIsoClock(intent.anchor);
-      if (intent.mode === "around") {
-        return t("aiIntentTimeAround")
-          .replace("{value}", clock)
-          .replace("{n}", String(intent.window_s));
-      }
-      return t(intent.mode === "from" ? "aiIntentTimeFrom" : "aiIntentTimeTo").replace(
-        "{value}",
-        clock,
-      );
-    }
-  }
-}
-
-/**
- * One-click Apply card for the Filter Intents of a single AI answer.
- * Lists exactly which filter fields will change, applies them as one PATCH
- * (only listed fields change), and surfaces intents the backend dropped.
- * Graph Highlights are NOT applied here — they apply automatically.
- */
-function InsightsCard({
-  intents,
-  dropped,
-}: {
-  intents: FilterIntent[];
-  dropped: DroppedIntent[];
-}) {
-  const { t } = useI18n();
-  const setFilters = useUiStore((s) => s.setFilters);
-  const setProtoMode = useUiStore((s) => s.setProtoMode);
-  const [applied, setApplied] = useState(false);
-
-  const includeNames = [
-    ...new Set(
-      intents.flatMap((i) =>
-        i.type === "protocol" && i.mode === "include" ? i.names : [],
-      ),
-    ),
-  ];
-  const excludeNames = [
-    ...new Set(
-      intents.flatMap((i) =>
-        i.type === "protocol" && i.mode === "exclude" ? i.names : [],
-      ),
-    ),
-  ];
-  // The panel's protocol section is one mode at a time — include wins
-  // (matching the filter semantics), the exclude half is surfaced below.
-  const hasProtoConflict = includeNames.length > 0 && excludeNames.length > 0;
-
-  const droppedNames = dropped.map((d) => `'${d.intent}'`).join(", ");
-  const total = intents.length + dropped.length;
-
-  const handleApply = () => {
-    if (applied) return;
-    const patch: Parameters<typeof setFilters>[0] = {};
-    // Search is REPLACED by every AI apply: when the intent set carries no
-    // search term, the previous search must not linger in the filter state
-    // (the user would otherwise have to clear it manually).
-    patch.search = "";
-    for (const intent of intents) {
-      switch (intent.type) {
-        case "ip":
-          if (intent.side === "src") patch.srcIp = intent.value;
-          else if (intent.side === "dst") patch.dstIp = intent.value;
-          else patch.ip = intent.value;
-          break;
-        case "port":
-          if (intent.side === "src") patch.srcPort = intent.value;
-          else if (intent.side === "dst") patch.dstPort = intent.value;
-          else patch.port = intent.value;
-          break;
-        case "scope":
-          patch.subnetScope = intent.value;
-          break;
-        case "search":
-          patch.search = intent.value;
-          break;
-        case "syn_only":
-          patch.synOnly = true;
-          break;
-        case "rst_only":
-          patch.rstOnly = true;
-          break;
-        case "time": {
-          const epochSec = new Date(intent.anchor).getTime() / 1000;
-          if (!Number.isFinite(epochSec)) break; // backend validates; defensive no-op
-          if (intent.mode === "around") {
-            patch.timeFrom = epochSec - intent.window_s;
-            patch.timeTo = epochSec + intent.window_s;
-          } else if (intent.mode === "from") {
-            patch.timeFrom = epochSec;
-            patch.timeTo = null;
-          } else {
-            patch.timeTo = epochSec;
-            patch.timeFrom = null;
-          }
-          break;
-        }
-        case "protocol":
-          // Applied once below, together with protoMode.
-          break;
-      }
-    }
-    if (includeNames.length > 0) {
-      patch.protocols = includeNames;
-      patch.excludedProtocols = [];
-      setProtoMode("include");
-    } else if (excludeNames.length > 0) {
-      patch.excludedProtocols = excludeNames;
-      patch.protocols = [];
-      setProtoMode("exclude");
-    }
-    setFilters(patch);
-    setApplied(true);
-  };
-
-  return (
-    <div
-      className={cn(
-        "mt-1 max-w-[95%] rounded-lg border p-2.5 space-y-1.5 transition-opacity",
-        applied
-          ? "border-zinc-700/60 bg-zinc-800/40 opacity-80"
-          : "border-blue-800/60 bg-blue-950/30",
-      )}
-    >
-      <p className="flex items-center gap-1 text-[10px] uppercase tracking-wider text-zinc-500">
-        <Sparkles className="h-3 w-3 text-blue-400" />
-        {t("aiInsightsTitle")}
-      </p>
-      <ul className="space-y-0.5">
-        {intents.map((intent, i) => (
-          <li key={i} className="text-xs text-zinc-300">
-            {intentLine(intent, t)}
-          </li>
-        ))}
-      </ul>
-      {hasProtoConflict && (
-        <p className="text-[10px] text-amber-400/90 leading-relaxed">
-          {t("aiInsightsProtoConflict")}
-        </p>
-      )}
-      {dropped.length > 0 && !applied && (
-        <p className="text-[10px] text-amber-400/90 leading-relaxed">
-          {t("aiInsightsDropped").replace("{names}", droppedNames)}
-        </p>
-      )}
-      {applied && dropped.length > 0 && (
-        <p className="text-[10px] text-zinc-500 leading-relaxed">
-          {t("aiInsightsPartial")
-            .replace("{n}", String(intents.length))
-            .replace("{m}", String(total))
-            .replace("{names}", droppedNames)}
-        </p>
-      )}
-      <button
-        onClick={handleApply}
-        disabled={applied}
-        className={cn(
-          "flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all",
-          applied
-            ? "bg-zinc-800 text-zinc-500 cursor-default"
-            : "bg-blue-600 text-white hover:bg-blue-500 shadow-lg active:scale-[0.97]",
-        )}
-      >
-        {applied && <Check className="h-3.5 w-3.5" />}
-        {t(applied ? "aiInsightsApplied" : "aiInsightsApply")}
-      </button>
-    </div>
-  );
 }
 
 interface AIAssistantPanelProps {
@@ -300,6 +73,10 @@ export function AIAssistantPanel({ sessionId, onOpenSettings }: AIAssistantPanel
   const newChat = useAiStore((s) => s.newChat);
   const deleteChat = useAiStore((s) => s.deleteChat);
   const exportChatById = useAiStore((s) => s.exportChatById);
+
+  // One-click analysis (issue #45): whole-session briefing from the header.
+  const analyzeSession = useAiAnalysisStore((s) => s.analyzeSession);
+  const analysisLoading = useAiAnalysisStore((s) => s.loading);
 
   // Focus hints from the current UI state (selected node, followed stream).
   const selectedNodeId = useUiStore((s) => s.selectedNodeId);
@@ -413,6 +190,19 @@ export function AIAssistantPanel({ sessionId, onOpenSettings }: AIAssistantPanel
             </span>
           )}
           <div className="flex-1" />
+          {sessionId && (
+            <button
+              onClick={() => {
+                if (sessionId) void analyzeSession(sessionId);
+              }}
+              disabled={analysisLoading}
+              className="text-zinc-500 hover:text-blue-300 disabled:opacity-40 transition-colors shrink-0 active:scale-90"
+              title={t("aiAnalyzeSession")}
+              aria-label={t("aiAnalyzeSession")}
+            >
+              <Brain className="h-4 w-4" />
+            </button>
+          )}
           {sessionId && !chatBlocked && (
             <button
               onClick={newChat}

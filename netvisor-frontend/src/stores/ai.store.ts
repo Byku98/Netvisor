@@ -96,9 +96,23 @@ function nextMessageId(): string {
  * form used by the topology (AI sends IP pairs in arbitrary order; the
  * backend builds edge ids as min(src, dst)-max(src, dst)).
  */
-function normalizeEdgePair(pair: [string, string]): [string, string] {
+export function normalizeEdgePair(pair: [string, string]): [string, string] {
   const [a, b] = pair;
   return a <= b ? [a, b] : [b, a];
+}
+
+/**
+ * Hide the one-click analysis panel when the chat panel takes the same
+ * slide-in slot. Dynamic import keeps the two stores' module evaluation
+ * acyclic (the analysis store imports this store statically).
+ */
+async function hideAnalysisPanel(): Promise<void> {
+  try {
+    const { useAiAnalysisStore } = await import("@/stores/aiAnalysis.store");
+    useAiAnalysisStore.getState().closePanel();
+  } catch {
+    // Analysis panel module unavailable — nothing to hide.
+  }
 }
 
 export const useAiStore = create<AiState>()(
@@ -121,6 +135,9 @@ export const useAiStore = create<AiState>()(
     togglePanel: () => {
       const open = !get().panelOpen;
       set({ panelOpen: open });
+      // Opening the chat hides the one-click analysis panel (same slide-in
+      // slot); closing the chat never reopens the other panel.
+      if (open) void hideAnalysisPanel();
       // Load the config on first open (and refresh on re-open).
       if (open && get().configStatus !== "loading") {
         void get().loadConfig();
@@ -129,6 +146,7 @@ export const useAiStore = create<AiState>()(
 
     setPanelOpen: (open) => {
       set({ panelOpen: open });
+      if (open) void hideAnalysisPanel();
       if (open && get().configStatus !== "loading") {
         void get().loadConfig();
       }
