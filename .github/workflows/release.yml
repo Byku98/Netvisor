@@ -29,11 +29,11 @@ concurrency:
 
 jobs:
   # ---------------------------------------------------------------------------
-  # 1. Quality gates: backend lint + frontend typecheck. Fail here => nothing
-  #    is built, released, or deployed.
+  # 1. Quality gates: backend lint/tests + frontend typecheck/tests. Fail here
+  #    => nothing is built, released, or deployed.
   # ---------------------------------------------------------------------------
   gates:
-    name: Gates (ruff + pytest + tsc)
+    name: Gates (ruff + pytest + tsc + vitest)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -85,6 +85,10 @@ jobs:
         run: |
           npm ci
           npx tsc --noEmit
+
+      - name: Tests (frontend)
+        working-directory: netvisor-frontend
+        run: npx vitest run
 
   # ---------------------------------------------------------------------------
   # 2. Build: frontend production bundle + backend deploy package.
