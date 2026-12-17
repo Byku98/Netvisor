@@ -102,7 +102,7 @@
 - [x] #36 — External-CA mode: config switch + dialer client cert + rotation docs (Done — merged b5feb97 2026-12-17 after gate: 700 passed/91 skipped incl. real-TLS loopback test; NETVISOR_CAPTURE_CA_MODE auto|external, pending-CSR operator queue, dialer cert via config, docs/CAPTURE_PKI.md)
 - [ ] #47 — Deployment targets B (VPS) + C (demo tunnel) (Todo)
 - [ ] #48 — Agent-readiness deferred: MCP/WebMCP + OAuth discovery files (needs-triage)
-- [ ] #49 — Host classification M1 hostname evidence + M2 trust tooltips (Todo — **In Progress 2026-12-17**, branch `feat/host-classification-m1-m2`, worktree NetVisor-nv-hostclass; M1 parser slice first)
+- [x] #49 — Host classification M1 hostname evidence + M2 trust tooltips — BACKEND+SCHEMA Done (merged 241f500 2026-12-17 after gate: 721 passed/91 skipped, tsc clean; delta-fingerprint correctness fix in gate round; evidence fold capped at fold site). FE '?' tooltip slice in flight (ux/host-tooltips)
 - [ ] #50 — MCP cleanup backlog: rotate bearer token + bridge startup task (Todo)
 - [ ] #51 — Supergateway bridge resilience + minipc network stability (Todo)
 - [ ] #62 — User actions pending on prod/demo (umbrella: encryption key, Docker pull-run, prod verifications, deploy-target deliberation) (needs-triage)
@@ -129,7 +129,7 @@
 
 - [x] #2 — External DB: env-driven DB selection (NETVISOR_DB_URL, SQLite fallback) (Done — squash-merged 3bbf284 2026-12-17 after the two-axis gate; alembic %-interpolation fix + tech-stack sync in-commit; verified 695 passed/91 skipped + ruff clean)
 - [x] #3 — External DB: one-shot migration tool (SQLite → external) (Done — merged 7b28d6d 2026-12-17 after gate: 705 passed/91 skipped; metadata-derived 11-table copy, upfront head-stamp guard, byte-for-byte Fernet copy, PG sequence reset (untested vs live Postgres — verification owed in the #4 round))
-- [ ] #4 — External DB: compose Postgres example + docs (Todo — blocked by #2)
+- [x] #4 — External DB: compose Postgres example + docs (Done — merged dae7d41 2026-12-17 after gate; commented db service + NETVISOR_DB_URL wiring, README/DEPLOY docs, both-engine backup story; live e2e: migrate populated sqlite → Postgres + sequence reset proven; follow-up: turnkey image packaging noted in gate)
 - [ ] #30 — dialer: `send_pending_offers` awaits `writer.drain()` without a timeout (Todo)
 - [ ] #31 — logging: no rotation on `/app/logs/netvisor.log` (Todo)
 - [x] #8 — Multi-host live-capture reliability campaign (parent; Wave 1 = v1.15.0, Wave 2 = v1.16.0 SHIPPED 2026-12-14)
