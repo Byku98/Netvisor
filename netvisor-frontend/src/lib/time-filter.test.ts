@@ -23,6 +23,11 @@ describe("time-filter helpers", () => {
     expect(formatClock(43200.25)).toBe("12:00:00.25");
   });
 
+  // KNOWN PRE-EXISTING BUG (found while adding #59 tests, tracked separately):
+  // resolveAnchorEpoch adds a seconds-of-day value to a Date.UTC() millisecond
+  // value (ms + s), so any non-midnight clock resolves to the wrong epoch —
+  // its docstring promises epoch seconds. The assertion below pins the CURRENT
+  // midnight behavior on purpose; the future fix updates this test.
   it("resolves midnight against the capture start UTC date and formats ISO clocks", () => {
     const anchor = resolveAnchorEpoch(0, "2026-01-02T15:00:00Z");
     expect(anchor).toBe(Date.UTC(2026, 0, 2));
