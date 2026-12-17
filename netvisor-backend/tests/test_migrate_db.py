@@ -1,9 +1,9 @@
 """One-shot migration tool (issue #3): scripts/migrate_db.py, sqlite -> sqlite.
 
-Fixture-free by policy: builds a populated source SQLite in tmp_path with
-Core inserts only (no PCAP fixtures, no client fixtures, no test data).
-The alembic step runs for real against the tmp databases through the
-repo's own alembic.ini/env.py funnel -- env.py resolves the URL from
+No PCAP/client fixtures: the tmp databases are seeded directly with Core
+inserts (SQLAlchemy SQLite files under tmp_path -- test data is never
+committed), and the alembic step runs for real through the repo's own
+alembic.ini/env.py funnel -- env.py resolves the URL from
 src.config.settings, which ensure_schema_at() pins temporarily.
 """
 
@@ -383,6 +383,35 @@ def test_refuses_source_behind_head(tmp_path):
 
     with pytest.raises(MigrationError, match=f"stamped: 00000000not_head.*head: {head}"):
         run_migration(source_url, _url(tmp_path / "target.db"))
+
+
+def test_refuses_stale_stamped_empty_source_upfront(tmp_path):
+    """Empty source + stale stamp: refused BEFORE any target write.
+
+    The refusal must not depend on the source holding rows -- otherwise the
+    stale stamp would first be copied onto the head-stamped target and only
+    fail at the late verification.
+    """
+    source_path = tmp_path / "empty-stale.db"
+    source_url = _url(source_path)
+    with _engine(source_url).begin() as conn:
+        Base.metadata.create_all(conn)
+        conn.exec_driver_sql(
+            "CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL PRIMARY KEY)"
+        )
+        conn.exec_driver_sql(
+            "INSERT INTO alembic_version (version_num) VALUES ('00000000not_head')"
+        )
+    target_path = tmp_path / "target.db"
+
+    with pytest.raises(MigrationError, match="not at alembic head"):
+        run_migration(source_url, _url(target_path))
+
+    # Upfront: the guard fired before Step 1, so the target was never
+    # touched (no connect, no alembic run, no rows).
+    if target_path.exists():
+        with sqlite3.connect(target_path) as conn:
+            assert conn.execute("SELECT name FROM sqlite_master").fetchall() == []
 
 
 def test_refuses_same_source_and_target(tmp_path):

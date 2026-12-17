@@ -136,6 +136,9 @@ def resolve_urls(args: argparse.Namespace) -> tuple[str, str]:
         )
     source_url = (args.from_url or "").strip() or f"sqlite:///{settings.db_path}"
     if source_url == target_url:
+        # String compare only: a URL equivalent modulo percent-encoding or
+        # path form would evade this guard -- the non-empty refusal below
+        # still saves the target unless --force is passed.
         raise MigrationError("source and target are the same database URL")
     source_url_obj = sqlalchemy.make_url(source_url)
     if source_url_obj.get_backend_name() == "sqlite":
@@ -165,7 +168,7 @@ def _table_names(engine: sqlalchemy.Engine) -> set[str]:
     return set(sqlalchemy.inspect(engine).get_table_names())
 
 
-def _source_stamp(conn: sqlalchemy.Connection) -> str | None:
+def _stamp_of(conn: sqlalchemy.Connection) -> str | None:
     """The connection's alembic_version row, or None when the table is absent."""
     if "alembic_version" not in _table_names(conn.engine):
         return None
@@ -346,6 +349,9 @@ def run_migration(
     mismatches. Returns True on success (and on an honest dry-run report).
     """
     if source_url == target_url:
+        # String compare only: a URL equivalent modulo percent-encoding or
+        # path form would evade this guard -- the non-empty refusal below
+        # still saves the target unless --force is passed.
         raise MigrationError("source and target are the same database URL")
     source_engine = build_engine(source_url)
     target_engine = build_engine(target_url)
@@ -364,10 +370,12 @@ def run_migration(
 
             # Guard: the source must be at the repo's alembic head. The app
             # auto-migrates at startup (issue #7), so this is the normal
-            # case; when it fails, the target's schema (created at head)
-            # would not match the copied rows' expectations.
-            stamp = _source_stamp(src_conn)
-            if stamp is not None and stamp != head and total_rows > 0:
+            # case. It fires UPFRONT for populated AND empty sources alike:
+            # copying a stale stamp onto the target (which was just created
+            # at head) would only be caught by the late verification, after
+            # Step 1 (schema) and Step 2 (copy) already ran.
+            stamp = _stamp_of(src_conn)
+            if stamp is not None and stamp != head:
                 raise MigrationError(
                     f"source is not at alembic head (stamped: {stamp}, "
                     f"head: {head}). Run the NetVisor backend once against "
@@ -525,10 +533,6 @@ def run_migration(
                         fail.append(
                             f"{name}: source {src_count} != target {tgt_count}"
                         )
-                summary = [
-                    (n, s, t, c, "FAIL" if n in count_mismatch else st)
-                    for (n, s, t, c, st) in summary
-                ]
                 # Spot check: first populated table in FK order.
                 checked = False
                 for t in app_tables:
@@ -570,10 +574,12 @@ def run_migration(
                             f"{len(src_keys)} api_key_encrypted value(s) "
                             "byte-for-byte identical"
                         )
-                tgt_stamp = _source_stamp(vtgt)
+                tgt_stamp = _stamp_of(vtgt)
                 if tgt_stamp is not None and tgt_stamp != head:
                     fail.append(f"target alembic stamp {tgt_stamp} != head {head}")
-            if spot_mismatch or count_mismatch:
+            # Mark every verified-bad table in ONE pass over the union set
+            # (count mismatches + the spot-checked table's spot mismatch).
+            if count_mismatch or spot_mismatch:
                 summary = [
                     (n, s, t, c, "FAIL" if n in count_mismatch | spot_mismatch else st)
                     for (n, s, t, c, st) in summary
