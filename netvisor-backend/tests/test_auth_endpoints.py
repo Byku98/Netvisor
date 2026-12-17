@@ -3,8 +3,9 @@
 Audit-only slice (scope decision 2026-12-17): the refresh-token rotation
 endpoint stays DROPPED — the 2026-10-19 cookie-auth fix removed the refresh
 token deliberately (single 7-day httpOnly cookie; lswsgi collapses duplicate
-Set-Cookie headers), so no second token is re-introduced. This module pins
-the shipped behavior; src/ is intentionally untouched.
+Set-Cookie headers), so no second token is re-introduced. The #44 audit
+slice was test-only; the later #85 bcrypt-limit fix did touch src/ (see
+TestPasswordLengthLimit at the bottom of this module).
 
 Coverage matrix (behavior -> covered by):
 
@@ -69,8 +70,8 @@ Coverage matrix (behavior -> covered by):
      500ed for ANY 73+ byte password attempt. Now RegisterRequest rejects
      >72 UTF-8 byte passwords with 422 and _verify_password returns False
      (-> 401) for oversize login input (no silent truncation).
-  2. STILL OPEN (separate issue, deliberately NOT fixed here and NOT pinned
-     by tests so its future fix does not break this suite): Google login
+  2. STILL OPEN (unfiled follow-up — deliberately NOT fixed here and NOT
+     pinned by tests so its future fix does not break this suite): Google login
      with an email-less ID token: the first such account is created with
      email="", the SECOND different google sub then violates users.email
      UNIQUE("") -> unhandled IntegrityError -> 500. Edge case (Google tokens
@@ -92,6 +93,7 @@ import time
 import uuid
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from jose import jwt as jose_jwt
 
 import src.api.routes.auth as auth_routes
@@ -318,6 +320,12 @@ class TestPasswordLengthLimit:
         assert resp.status_code == 401
         assert resp.json()["detail"] == "Invalid credentials"
         assert resp.headers.get("set-cookie") is None
+
+    def test_hash_password_guard_rejects_over_72_bytes(self):
+        # Defense-in-depth guard never reached via the API (RegisterRequest
+        # validates first), pinned directly here.
+        with pytest.raises(ValueError, match="72"):
+            auth_routes._hash_password("a" * 73)
 
 
 class TestGoogleLogin:
