@@ -15,6 +15,7 @@ from src.db.engine import get_db
 from src.db.models import User
 from src.logging import get_logger
 from src.schemas.auth import (
+    MAX_PASSWORD_BYTES,
     AuthResponse,
     GoogleLoginRequest,
     LoginRequest,
@@ -27,13 +28,34 @@ log = get_logger("auth")
 
 
 def _hash_password(password: str) -> str:
-    """Hash a password using bcrypt."""
-    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+    """Hash a password using bcrypt.
+
+    bcrypt 5.x raises ValueError for passwords over 72 UTF-8 bytes.
+    Registration is gated by RegisterRequest validation; this guard keeps
+    unvalidated callers from reaching bcrypt's own error.
+    """
+    encoded = password.encode("utf-8")
+    if len(encoded) > MAX_PASSWORD_BYTES:
+        raise ValueError(
+            f"Password must be at most {MAX_PASSWORD_BYTES} UTF-8 bytes long"
+        )
+    return bcrypt.hashpw(encoded, bcrypt.gensalt()).decode("utf-8")
 
 
 def _verify_password(password: str, hashed: str) -> bool:
-    """Verify a password against a bcrypt hash."""
-    return bcrypt.checkpw(password.encode("utf-8"), hashed.encode("utf-8"))
+    """Verify a password against a bcrypt hash.
+
+    Passwords over 72 UTF-8 bytes never match (return False): bcrypt 5.x
+    raises ValueError, and since registration rejects anything longer than
+    72 bytes no account can legitimately have one. Returning False routes
+    login to its normal 401. No silent truncation on purpose — a 72-byte
+    password plus extra suffix bytes must not authenticate against the
+    72-byte original's hash.
+    """
+    encoded = password.encode("utf-8")
+    if len(encoded) > MAX_PASSWORD_BYTES:
+        return False
+    return bcrypt.checkpw(encoded, hashed.encode("utf-8"))
 
 
 def _is_https(request: Request) -> bool:
