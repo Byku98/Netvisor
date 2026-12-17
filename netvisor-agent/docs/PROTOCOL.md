@@ -495,7 +495,10 @@ addresses either fail config validation for port 0/empty/named ports or
 fail at listener startup). Matching libpcap `port` semantics, non-first
 IPv4 fragments (no port fields) and IPv6 packets with extension headers
 cannot be port-matched and are therefore NOT excluded; the userspace
-matcher applies the same rule, so both layers stay in agreement.
+matcher applies the same rule, so both layers stay in agreement. Because the
+exclusion always wins over the mission filter, an explicit mission that
+selects the listen port itself (e.g. `ports: [7600]`) captures nothing from
+that port — the offer is not refused and no audit warning is emitted.
 
 NV composes filters from clicked interfaces + approved ports (+ optional
 src/dst IP). Multiple approved ports can be expressed as `ports: [a, b]`

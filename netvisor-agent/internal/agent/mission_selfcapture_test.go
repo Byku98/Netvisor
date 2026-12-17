@@ -76,6 +76,21 @@ func TestCaptureFilterFromCarriesListenPort(t *testing.T) {
 	}
 }
 
+// TestListenPortFromConfigFlowsIntoFilter: a non-default listen_addr port
+// reaches the mission filter through the config seam (guards against
+// hardcoding the 7600 default in the agent wiring).
+func TestListenPortFromConfigFlowsIntoFilter(t *testing.T) {
+	h := newHarness(t)
+	h.ag.d.Cfg.ListenAddr = "0.0.0.0:9443"
+	if got := h.ag.d.Cfg.ListenPort(); got != 9443 {
+		t.Fatalf("ListenPort() = %d, want 9443", got)
+	}
+	ms := h.ag.newMission(protocol.Mission{Payload: h.missionPayload(nil)})
+	if ms.filter.SelfPort != 9443 {
+		t.Fatalf("mission filter SelfPort = %d, want 9443 from listen_addr", ms.filter.SelfPort)
+	}
+}
+
 // TestUnfilteredMissionAttachesSelfCaptureExclusion: a capture_all mission
 // still attaches a BPF program whose only job is the self-traffic exclusion
 // (the kernel drops the agent's own chunk stream before it is captured), and
