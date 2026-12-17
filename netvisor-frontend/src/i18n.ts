@@ -153,6 +153,17 @@ const dict = {
     legend: "Legend",
     pastSessions: "Past Sessions",
 
+    // Host classification (issue #49 M2): hover tooltip + evidence panel
+    nodeConfWord: "conf",
+    nodeTipVendorDevice: "{vendor} device",
+    nodeTipKnownAs: "known as",
+    nodeEvidenceTitle: "Hostname evidence",
+    hostSourceDhcp: "DHCP",
+    hostSourceMdns: "mDNS",
+    hostSourceNbns: "NBNS",
+    hostSourceDns: "DNS",
+    legendHoverHint: "Hover a node to see its device classification",
+
     // Sessions
     sessions: "Sessions",
     loadingSessions: "Loading sessions...",
@@ -544,6 +555,17 @@ const dict = {
     weights: "Wagi",
     legend: "Legenda",
     pastSessions: "Poprzednie sesje",
+
+    // Host classification (issue #49 M2): hover tooltip + evidence panel
+    nodeConfWord: "pewność",
+    nodeTipVendorDevice: "Urządzenie {vendor}",
+    nodeTipKnownAs: "nazwa:",
+    nodeEvidenceTitle: "Dowody nazwy hosta",
+    hostSourceDhcp: "DHCP",
+    hostSourceMdns: "mDNS",
+    hostSourceNbns: "NBNS",
+    hostSourceDns: "DNS",
+    legendHoverHint: "Najedź na węzeł, aby zobaczyć klasyfikację urządzenia",
 
     sessions: "Sesje",
     loadingSessions: "Wczytywanie sesji...",

@@ -1,9 +1,15 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import cytoscape, { type Core, type EventObject } from "cytoscape";
 import dagre from "cytoscape-dagre";
 import fcose from "cytoscape-fcose";
-import type { TopologyResponse } from "@/types/network.types";
+import type { NetworkNode, TopologyResponse } from "@/types/network.types";
 import { useUiStore } from "@/stores/ui.store";
+import { useI18n } from "@/i18n";
+import {
+  confTail,
+  formatVendor,
+  hostnameSourceFamily,
+} from "@/lib/host-evidence";
 
 interface NetworkGraphProps {
   /** Full topology response from the backend. */
@@ -53,6 +59,22 @@ function trafficHeat(t: number): string {
   if (t > 0.66) return "#f59e0b";
   if (t > 0.33) return "#3b82f6";
   return "#52525b";
+}
+
+/**
+ * Hover tooltip snapshot (issue #49 M2 trust surface): the classification
+ * fields the overlay renders, captured at mouseover in rendered (screen)
+ * coordinates plus the guarded node data. Nulls mean "field absent" —
+ * pre-#49 cached topologies and evidence-free ARP phantoms carry nulls.
+ */
+interface HoverTip {
+  x: number;
+  y: number;
+  vendor: string | null;
+  confidence: number | null;
+  hostname: string | null;
+  hostnameConfidence: number | null;
+  hostnameSource: string | null;
 }
 
 /** Compact packet count: 1234 -> "1.2k". */
@@ -348,6 +370,32 @@ export function NetworkGraph({ topology, elements }: NetworkGraphProps) {
   const trafficView = useUiStore((s) => s.trafficView);
   const aiHighlight = useUiStore((s) => s.aiHighlight);
   const streamFocus = useUiStore((s) => s.streamFocus);
+  const { t } = useI18n();
+
+  // Hover tooltip (issue #49 M2): shows only when the node carries vendor or
+  // hostname data — ARP phantoms with zero evidence stay silent, consistent
+  // with the legend explaining them. 300ms hover delay avoids popping on
+  // every mouse crossing of a dense graph.
+  const [hoverTip, setHoverTip] = useState<HoverTip | null>(null);
+  const hoverTimerRef = useRef<number | null>(null);
+
+  /** Cancel a pending tooltip and hide the visible one. */
+  const clearHoverTip = useCallback(() => {
+    if (hoverTimerRef.current != null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    setHoverTip(null);
+  }, []);
+
+  /** Schedule a tooltip 300ms out; re-hovering replaces the pending one. */
+  const scheduleHoverTip = useCallback(
+    (tip: HoverTip) => {
+      if (hoverTimerRef.current != null) window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = window.setTimeout(() => setHoverTip(tip), 300);
+    },
+    [],
+  );
 
   // Busiest edge in the current set — drives the heat color scale
   const maxWeight = useMemo(
@@ -534,8 +582,45 @@ export function NetworkGraph({ topology, elements }: NetworkGraphProps) {
       if (evt.target === cy) {
         setSelectedNode(null);
         setSelectedEdge(null);
+        clearHoverTip();
       }
     });
+
+    // Node hover tooltip (issue #49 M2): only nodes carrying vendor or
+    // hostname evidence get one. Guards keep pre-#49 cached topologies
+    // (absent/null fields) silent.
+    cy.on("mouseover", "node", (evt: EventObject) => {
+      const d = evt.target.data() as Partial<NetworkNode>;
+      const vendor = d.vendor ?? null;
+      const hostname = d.hostname ?? null;
+      if (!vendor && !hostname) return;
+      const evidence = d.hostnameEvidence ?? [];
+      // hostname is the backend's best candidate — the trail is ranked
+      // best-first, so the matching entry carries its source.
+      const best =
+        evidence.find((e) => hostname != null && e.name === hostname) ??
+        evidence[0] ??
+        null;
+      const bb = evt.target.renderedBoundingBox({
+        includeLabels: false,
+        includeOverlays: false,
+      });
+      scheduleHoverTip({
+        x: (bb.x1 + bb.x2) / 2,
+        y: bb.y1,
+        vendor,
+        confidence: typeof d.confidence === "number" ? d.confidence : null,
+        hostname,
+        hostnameConfidence:
+          typeof d.hostnameConfidence === "number" ? d.hostnameConfidence : null,
+        hostnameSource: best?.source ?? null,
+      });
+    });
+    cy.on("mouseout", "node", clearHoverTip);
+    // Pan/zoom, grabbing or dragging a node leaves the tip anchored at a
+    // stale point — hide it; it returns on the next hover.
+    cy.on("pan zoom", clearHoverTip);
+    cy.on("drag grab", "node", clearHoverTip);
 
     // Drag collision resolution: when a node is dropped ("free"), push any
     // nodes it would overlap away — the dragged node keeps its drop position.
@@ -544,6 +629,7 @@ export function NetworkGraph({ topology, elements }: NetworkGraphProps) {
     });
 
     return () => {
+      clearHoverTip();
       cy.destroy();
       cyRef.current = null;
     };
@@ -572,6 +658,8 @@ export function NetworkGraph({ topology, elements }: NetworkGraphProps) {
     if (unchanged) return;
 
     const timer = setTimeout(() => {
+      // Replaced elements may include the hovered node — drop the tip first.
+      clearHoverTip();
       cy.elements().remove();
       cy.add(toCyElements(elements));
       // Fresh elements carry no classes — re-apply the AI Graph Highlight
@@ -594,6 +682,9 @@ export function NetworkGraph({ topology, elements }: NetworkGraphProps) {
     if (!cy) return;
     if (lastLayoutRef.current === graphLayout) return;
     lastLayoutRef.current = graphLayout;
+    // The layout animates to new positions — a visible tooltip would pin at
+    // stale renderedBoundingBox coords until the animation settles.
+    clearHoverTip();
     cy.layout(getLayoutOptions(graphLayout)).run();
   }, [graphLayout]);
 
@@ -683,6 +774,42 @@ export function NetworkGraph({ topology, elements }: NetworkGraphProps) {
   return (
     <div className="relative w-full h-full">
       <div ref={containerRef} className="w-full h-full" />
+      {/* Hover tooltip (issue #49 M2) — pinned just above the node, screen */}
+      {/* coords from renderedBoundingBox, never intercepts pointer events */}
+      {hoverTip && (
+        <div
+          className="pointer-events-none absolute z-40 max-w-56
+                     bg-zinc-800/95 border border-zinc-700 rounded px-2.5 py-1.5
+                     shadow-lg text-[11px] leading-snug text-left"
+          style={{
+            left: hoverTip.x,
+            top: hoverTip.y,
+            transform: "translate(-50%, calc(-100% - 6px))",
+          }}
+        >
+          {hoverTip.vendor != null && (
+            <p className="font-medium text-zinc-200">
+              {t("nodeTipVendorDevice").replace(
+                "{vendor}",
+                formatVendor(hoverTip.vendor),
+              )}
+              {confTail(null, hoverTip.confidence, t)}
+            </p>
+          )}
+          {hoverTip.hostname != null && (
+            <p className="break-all">
+              {t("nodeTipKnownAs")}{" "}
+              <span className="font-mono">{hoverTip.hostname}</span>
+              {hoverTip.hostnameSource &&
+                confTail(
+                  hostnameSourceFamily(hoverTip.hostnameSource, t),
+                  hoverTip.hostnameConfidence,
+                  t,
+                )}
+            </p>
+          )}
+        </div>
+      )}
       {/* Zoom/Fit buttons overlay — anchored bottom-left so right panels never cover them */}
       <div className="absolute bottom-3 left-3 flex flex-col gap-1">
         <button

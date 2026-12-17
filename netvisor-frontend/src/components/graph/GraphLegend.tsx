@@ -1,3 +1,4 @@
+import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 
 /** Node type color legend for the network graph. */
@@ -16,6 +17,7 @@ const NODE_TYPES = [
  * Displayed alongside the network graph.
  */
 export function GraphLegend() {
+  const { t } = useI18n();
   return (
     <div className="space-y-2">
       <h4 className="text-xs font-medium text-zinc-400 uppercase tracking-wider">
@@ -39,6 +41,8 @@ export function GraphLegend() {
           Thicker lines = more packets between hosts
         </p>
       </div>
+      {/* Discoverability hint for the hover classification tooltip (issue #49 M2) */}
+      <p className="text-xs text-zinc-500">{t("legendHoverHint")}</p>
     </div>
   );
 }

@@ -6,6 +6,10 @@ import type { NetworkNode } from "@/types/network.types";
 import { useUiStore } from "@/stores/ui.store";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
+import {
+  formatConf,
+  hostnameSourceFamily,
+} from "@/lib/host-evidence";
 import { PacketList } from "./PacketList";
 
 interface NodeDetailsProps {
@@ -148,6 +152,33 @@ export function NodeDetails({ node, sessionId }: NodeDetailsProps) {
             })}
           </div>
         </div>
+        {/* Hostname evidence (issue #49 M2) — ranked best-first by the
+            backend; hidden entirely on pre-#49 cached topologies. */}
+        {node.hostnameEvidence != null && node.hostnameEvidence.length > 0 && (
+          <div>
+            <p className="text-zinc-500 text-sm">{t("nodeEvidenceTitle")}</p>
+            <div className="space-y-1 mt-1">
+              {node.hostnameEvidence.map((e, i) => (
+                <div
+                  key={`${e.name}-${e.source}-${i}`}
+                  className="flex items-baseline justify-between gap-2 text-xs"
+                >
+                  <span
+                    className="font-mono text-zinc-200 truncate"
+                    title={e.name}
+                  >
+                    {e.name}
+                  </span>
+                  <span className="shrink-0 text-zinc-500">
+                    {hostnameSourceFamily(e.source, t)}
+                    {" · "}
+                    {t("nodeConfWord")} {formatConf(e.confidence)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Packet list header */}
