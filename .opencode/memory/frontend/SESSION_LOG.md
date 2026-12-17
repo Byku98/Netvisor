@@ -13,6 +13,42 @@ and never interpret a "disappeared feature" as lost work before checking
 `git branch --show-current`.
 ---
 
+## 2026-12-17 (night) — Attic FE slices: #64 code splitting, #59 vitest gate, #90 filed
+
+> Backend-owned orchestration session; the full story (release v1.17.1, the
+> Attic sweep, gates, gotchas) lives in the BE session log, same date.
+
+- **Done.**
+  - #64 `d490d77` (refactor/cytoscape-code-splitting): React.lazy + Suspense
+    around NetworkGraph in both importers (App, MissionLiveView) with EN/PL
+    `loadingGraph` fallback; Vite 8/rolldown codeSplitting groups
+    `vendor-react` + `cytoscape-core`; initial JS 1,260.54 kB -> ~644.5 kB,
+    lazy NetworkGraph 182.02 kB + cytoscape-core 435.38 kB; the >500 kB
+    warning is gone (no chunk-size limit override). Two-axis gate PASS.
+  - #59 `770142f` (feat/fe-test-framework): vitest 4.0.18 + jsdom 26 +
+    @testing-library/react 16 + jest-dom 6 (pinned for the Node 20 CI
+    runner); vite.config `test` block + `src/test/setup.ts`; scripts
+    `test`/`test:watch`; 17 starter tests in 5 files (lib helpers, ui store,
+    use-graph-state hook, SessionRenameInput component); release Gates job
+    renamed `Gates (ruff + pytest + tsc + vitest)` + `npx vitest run` step.
+    ESLint decision: skipped (optional; tsc strict stays the type gate).
+    Gate PASS/PASS-WITH-NOTES. Note: vitest 4.0.18 nests Vite 7 (app builds
+    on Vite 8) — future ^4.1.x bump dedupes.
+  - #90 filed (bug, P2, Sanding the Edges): pre-existing `resolveAnchorEpoch`
+    ms/s mix in `src/lib/time-filter.ts` found while writing #59 tests; the
+    pinning test is annotated KNOWN PRE-EXISTING BUG (fix: midnight/1000 +
+    clockSec + tests).
+  - #61 closed NOT PLANNED (user: desktop/enterprise tool, no mobile).
+    #57 closed NOT PLANNED earlier. The Attic is empty.
+- **Verification.** #64: tsc exit 0, vite build exit 0, chunk list as above,
+  no warning. #59: vitest 17 passed (5 files), tsc exit 0, vite build exit 0
+  (chunks unchanged), npm ci --dry-run ok.
+- **Branch state.** main synced; all branches squash-merged, local branches
+  deleted (remote refs kept). Post-v1.17.1 FE changes (#64, #59) are
+  unreleased — the next release round picks them up.
+- **Next.** Sanding the Edges (18 open; quick wins #90, #88); release round
+  for the five post-1.17.1 fixes.
+
 ## 2026-12-17 — Plumbing & Wires FE slices (AI analyze UI + host tooltips)
 
 > Backend-owned milestone session; the full milestone story (7 issues,
