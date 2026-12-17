@@ -206,6 +206,20 @@ _AGENT_TASK_STATES = (
     mission_service.RUNNING_TASK_STATE,
 ) + mission_service.TERMINAL_TASK_STATES
 
+# The agent's mission_status(failed) detail when a mission_stop or
+# mission_release names a mission it does not know (netvisor-agent
+# internal/agent/agent.go). Accurate when the offer reached the agent and
+# the agent restarted since; misleading when the offer was never dispatched
+# (issue #81).
+_AGENT_UNKNOWN_MISSION_DETAIL = "mission unknown to this agent (agent restarted?)"
+# Distinct task detail for the never-dispatched case (issue #81): the agent
+# is right that it never saw the mission, but the cause is NV-side — the
+# mission/task state changed before the offer went out — not an agent
+# restart.
+OFFER_NEVER_DISPATCHED_DETAIL = (
+    "offer never dispatched (mission state changed before offer)"
+)
+
 
 # ── Mission state serialization (issue #19) ────────────────────────────
 
@@ -682,6 +696,24 @@ def _pending_offers(cn: str) -> list[tuple[str, dict]]:
         if dispatch:
             db.commit()
         return dispatch
+
+
+def _offer_ever_dispatched(db, cn: str, mission_id: str) -> bool:
+    """True when an offer for (cn, mission_id) was EVER dispatched: the
+    dispatch writes one "mission_offered" audit row per offer in the same
+    commit that flips the task to "starting" (_pending_offers), so a
+    missing row proves NO offer frame was ever sent to this agent — the
+    diagnostic split of issue #81."""
+    return (
+        db.query(CaptureAudit.id)
+        .filter(
+            CaptureAudit.action == "mission_offered",
+            CaptureAudit.mission_id == mission_id,
+            CaptureAudit.agent_cn == cn,
+        )
+        .first()
+        is not None
+    )
 
 
 def _offer_reached_agent(db, cn: str, mission_id: str) -> bool:
@@ -1319,7 +1351,35 @@ def _handle_mission_status(cn: str, mission_id, message: dict) -> None:
             )
             return
         previous = task.state
-        _record_agent_counters(task, message)
+        # Issue #81: "mission unknown to this agent (agent restarted?)" is
+        # the agent's answer to a stop/release for a mission it never saw.
+        # That wording is misleading when the offer was NEVER dispatched:
+        # the agent never saw the mission because NV-side state changed
+        # before the offer went out (e.g. the user stopped the task while
+        # the agent was unreachable), not because the agent restarted.
+        # Record a distinct detail and log the context; when an offer WAS
+        # dispatched the agent's own detail stands.
+        if (
+            state == "failed"
+            and detail == _AGENT_UNKNOWN_MISSION_DETAIL
+            and not _offer_ever_dispatched(db, cn, mission_id)
+        ):
+            log.warning(
+                "agent %s reported mission %s unknown, but its offer was "
+                "never dispatched (task was %s, mission is %s, no "
+                "mission_offered audit row); recording %r instead of the "
+                "agent detail",
+                cn,
+                mission_id,
+                previous,
+                task.mission.state,
+                OFFER_NEVER_DISPATCHED_DETAIL,
+            )
+            detail = OFFER_NEVER_DISPATCHED_DETAIL
+            recorded_message = {**message, "detail": detail}
+        else:
+            recorded_message = message
+        _record_agent_counters(task, recorded_message)
         task.state = state
         # A terminal "stopped" for a task with the USER stop in flight
         # ("stopping") is the stop CONFIRMATION: flag the task so

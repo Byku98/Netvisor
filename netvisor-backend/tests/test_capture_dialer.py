@@ -934,6 +934,11 @@ class TestMissionStopReliability:
                 and "unknown" in str(row.detail.get("detail", ""))
                 for row in rows
             ), f"no mission_status(failed) audit row: {[r.detail for r in rows]}"
+            # The offer WAS dispatched (the task ran) -> the agent's own
+            # unknown-mission detail is kept (issue #81 diagnostic split).
+            assert _latest_task(cn).agent_stats["detail"] == (
+                "mission unknown to this agent (agent restarted?)"
+            )
 
     def test_sweep_rescues_unconfirmed_stop_despite_online_agent(
         self, dialer_env, db, user, client, monkeypatch
@@ -1774,6 +1779,121 @@ class TestPendingOffers:
         dialer_module._handle_mission_accept(cn, mission.id)
         assert self._mission_state(mission.id) == "running"
         assert dialer_module._pending_offers(cn) == []
+
+
+# ── Offer-never-dispatched diagnostic detail (issue #81) ───────────────
+
+
+class TestOfferNeverDispatchedDetail:
+    """Issue #81: "mission unknown to this agent (agent restarted?)" is the
+    agent's answer to a mission_stop / mission_release for a mission it does
+    not know. When the offer was NEVER dispatched (no mission_offered audit
+    row) the task gets a distinct detail naming the real cause; when the
+    offer did reach the agent the agent's own detail is kept."""
+
+    AGENT_DETAIL = "mission unknown to this agent (agent restarted?)"
+
+    def _make_mission(self, db, owner, cn, state):
+        mission = CaptureMission(
+            owner_user_id=owner.id,
+            reason="diagnostic detail split",
+            state="pending",
+            requested_duration_sec=300,
+        )
+        db.add(mission)
+        db.flush()
+        agent_registry.upsert_agent(db, cn, listen_addr="10.0.0.5", listen_port=9443)
+        db.add(
+            CaptureMissionTask(
+                mission_id=mission.id,
+                agent_cn=cn,
+                filter_json={"proto": "tcp", "ports": [443], "capture_all": False},
+                state=state,
+            )
+        )
+        db.commit()
+        return mission
+
+    def _status_audits(self, mission_id: str):
+        return _db_read(
+            lambda session: session.query(CaptureAudit)
+            .filter_by(mission_id=mission_id, action="mission_status")
+            .all()
+        )
+
+    def test_never_dispatched_offer_gets_distinct_detail(
+        self, dialer_env, db, user, caplog
+    ):
+        """The user stopped the task before its offer ever went out (task
+        flipped pending -> stopping with no mission_offered audit row, e.g.
+        the agent was unreachable at dispatch time); the stop reaches the
+        agent, which answers the unknown-mission failed status. NV must
+        record the distinct never-dispatched detail instead of blaming an
+        agent restart, and log the context."""
+        owner, _ = user
+        cn = _unique_cn()
+        mission = self._make_mission(
+            db, owner, cn, mission_service.STOPPING_TASK_STATE
+        )
+        with caplog.at_level("WARNING", logger="netvisor.dialer"):
+            dialer_module._handle_mission_status(
+                cn,
+                mission.id,
+                {
+                    "type": "mission_status",
+                    "mission_id": mission.id,
+                    "state": "failed",
+                    "detail": self.AGENT_DETAIL,
+                },
+            )
+        task = _latest_task(cn)
+        assert task.state == "failed"
+        assert task.agent_stats["detail"] == (
+            "offer never dispatched (mission state changed before offer)"
+        )
+        assert task.agent_stats["detail"] == dialer_module.OFFER_NEVER_DISPATCHED_DETAIL
+        audits = self._status_audits(mission.id)
+        assert audits[-1].detail["detail"] == dialer_module.OFFER_NEVER_DISPATCHED_DETAIL
+        assert any(
+            "never dispatched" in r.getMessage()
+            and "no mission_offered audit row" in r.getMessage()
+            for r in caplog.records
+        ), "the never-dispatched warning was not logged"
+
+    def test_dispatched_offer_keeps_agent_unknown_detail(self, dialer_env, db, user):
+        """The same agent report for a task whose offer WAS dispatched (the
+        mission_offered audit row exists — the genuine agent-restart case)
+        keeps the agent's own detail unchanged."""
+        owner, _ = user
+        cn = _unique_cn()
+        mission = self._make_mission(db, owner, cn, "pending")
+        assert [m for m, _env in dialer_module._pending_offers(cn)] == [mission.id]
+        ARM_REGISTRY.drop(mission.id)
+        # The user stop flips the dispatched task to stopping; the restarted
+        # agent no longer knows the mission and reports it failed.
+        with SessionLocal() as session:
+            row = (
+                session.query(CaptureMissionTask)
+                .filter_by(agent_cn=cn, mission_id=mission.id)
+                .one()
+            )
+            row.state = mission_service.STOPPING_TASK_STATE
+            session.commit()
+        dialer_module._handle_mission_status(
+            cn,
+            mission.id,
+            {
+                "type": "mission_status",
+                "mission_id": mission.id,
+                "state": "failed",
+                "detail": self.AGENT_DETAIL,
+            },
+        )
+        task = _latest_task(cn)
+        assert task.state == "failed"
+        assert task.agent_stats["detail"] == self.AGENT_DETAIL
+        audits = self._status_audits(mission.id)
+        assert audits[-1].detail["detail"] == self.AGENT_DETAIL
 
 
 # ── Mission state serialization (issue #19) ────────────────────────────
