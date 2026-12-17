@@ -10,7 +10,7 @@
  * its response renders in the dedicated analysis panel, never the chat.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Sparkles,
   ChevronRight,
@@ -31,17 +31,7 @@ import { cn } from "@/lib/utils";
 import { InsightsCard } from "@/components/ai/InsightsCard";
 import { MD_CLASSES, renderMarkdown } from "@/components/ai/markdown";
 import { useAiAnalysisStore } from "@/stores/aiAnalysis.store";
-
-/** Panel width bounds (px). */
-const PANEL_MIN = 280;
-const PANEL_MAX = 640;
-const PANEL_DEFAULT = 380;
-
-/** Format a token count compactly: 1234 → "1.2k". */
-function formatTokens(n: number): string {
-  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
-  return String(n);
-}
+import { usePanelResize, formatTokens } from "@/components/ai/panelShared";
 
 /** Format a message timestamp as a short local time label. */
 function formatTime(ts: number): string {
@@ -82,38 +72,11 @@ export function AIAssistantPanel({ sessionId, onOpenSettings }: AIAssistantPanel
   const selectedNodeId = useUiStore((s) => s.selectedNodeId);
   const followedStream = useUiStore((s) => s.followedStream);
 
-  const [width, setWidth] = useState(PANEL_DEFAULT);
   const [input, setInput] = useState("");
+  // ── Panel resize (drag the left handle — shared panel plumbing) ──
+  const { width, startResize } = usePanelResize();
 
   const scrollRef = useRef<HTMLDivElement>(null);
-  const resizing = useRef(false);
-
-  // ── Panel resize (drag the left handle) ─────────────────────────
-  const startResize = useCallback((e: React.PointerEvent) => {
-    e.preventDefault();
-    resizing.current = true;
-    document.body.style.cursor = "col-resize";
-    document.body.style.userSelect = "none";
-  }, []);
-
-  useEffect(() => {
-    const onMove = (e: PointerEvent) => {
-      if (!resizing.current) return;
-      setWidth(Math.min(PANEL_MAX, Math.max(PANEL_MIN, window.innerWidth - e.clientX)));
-    };
-    const onUp = () => {
-      if (!resizing.current) return;
-      resizing.current = false;
-      document.body.style.cursor = "";
-      document.body.style.userSelect = "";
-    };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-    return () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-    };
-  }, []);
 
   // ── Auto-scroll to the newest message ───────────────────────────
   useEffect(() => {
@@ -177,7 +140,7 @@ export function AIAssistantPanel({ sessionId, onOpenSettings }: AIAssistantPanel
       <div
         onPointerDown={startResize}
         className="w-1 shrink-0 cursor-col-resize bg-zinc-800 hover:bg-blue-500 transition-colors"
-        title="Drag to resize"
+        title={t("aiPanelDragResize")}
       />
       <div className="flex-1 min-w-0 flex flex-col bg-zinc-900 border-l border-zinc-800 shadow-2xl">
         {/* Header */}

@@ -20,16 +20,6 @@
  *   POST   /sessions/{id}/streams/{n}/analyze  — one-click briefing of one stream
  *   POST   /sessions/{id}/nodes/{ip}/analyze   — one-click briefing of one node
  *   POST   /sessions/{id}/packets/{index}/explain — plain-English packet explanation
- *   GET    /ai/chats            — all of the user's chats, newest first
- *   DELETE /ai/chats/{id}       — delete one chat and its messages (204)
- *   GET    /ai/chats/{id}/export  — one chat as a markdown download
- *   GET    /ai/config           — which AI mode is active for this user
- *   PUT    /ai/key              — save personal LLM key (encrypted server-side);
- *                               api_key optional (omit = keep stored key)
- *   GET    /ai/key              — stored key metadata (NEVER the raw key)
- *   DELETE /ai/key              — remove the personal key
- *   POST   /ai/list-models      — models available at the provider (saves nothing)
- *   POST   /ai/models           — models via the STORED key (no body; saves nothing)
  *   GET    /ai/usage            — per-day usage for the last 30 days
  *   GET    /ai/usage/export     — usage as a markdown download
  *   DELETE /ai/usage            — clear all usage rows (204)

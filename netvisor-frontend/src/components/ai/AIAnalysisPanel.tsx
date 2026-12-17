@@ -9,7 +9,6 @@
  * automatically; the Filter Intent Apply card is the shared InsightsCard.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Sparkles,
   Paperclip,
@@ -22,17 +21,7 @@ import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { InsightsCard } from "@/components/ai/InsightsCard";
 import { MD_CLASSES, renderMarkdown } from "@/components/ai/markdown";
-
-/** Panel width bounds (px). */
-const PANEL_MIN = 280;
-const PANEL_MAX = 640;
-const PANEL_DEFAULT = 380;
-
-/** Format a token count compactly: 1234 → "1.2k". */
-function formatTokens(n: number): string {
-  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
-  return String(n);
-}
+import { usePanelResize, formatTokens } from "@/components/ai/panelShared";
 
 /** Centered notice box (sign-in prompt / empty state). */
 function NoticeBox({ text }: { text: string }) {
@@ -61,35 +50,8 @@ export function AIAnalysisPanel() {
   const retryAfterSeconds = useAiAnalysisStore((s) => s.retryAfterSeconds);
   const signedOut = useAiAnalysisStore((s) => s.signedOut);
 
-  const [width, setWidth] = useState(PANEL_DEFAULT);
-  const resizing = useRef(false);
-
-  // ── Panel resize (drag the left handle) ─────────────────────────
-  const startResize = useCallback((e: React.PointerEvent) => {
-    e.preventDefault();
-    resizing.current = true;
-    document.body.style.cursor = "col-resize";
-    document.body.style.userSelect = "none";
-  }, []);
-
-  useEffect(() => {
-    const onMove = (e: PointerEvent) => {
-      if (!resizing.current) return;
-      setWidth(Math.min(PANEL_MAX, Math.max(PANEL_MIN, window.innerWidth - e.clientX)));
-    };
-    const onUp = () => {
-      if (!resizing.current) return;
-      resizing.current = false;
-      document.body.style.cursor = "";
-      document.body.style.userSelect = "";
-    };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-    return () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-    };
-  }, []);
+  // ── Panel resize (drag the left handle — shared panel plumbing) ──
+  const { width, startResize } = usePanelResize();
 
   if (!panelOpen) return null;
 
@@ -107,6 +69,7 @@ export function AIAnalysisPanel() {
 
   return (
     <div
+      /* Deliberate layering: z-50 above the chat panel's z-40 when both are toggled (normally exclusive via store close) */
       className="absolute inset-y-0 right-0 z-50 flex animate-fade-slide-in-right"
       style={{ width }}
     >
@@ -114,7 +77,7 @@ export function AIAnalysisPanel() {
       <div
         onPointerDown={startResize}
         className="w-1 shrink-0 cursor-col-resize bg-zinc-800 hover:bg-blue-500 transition-colors"
-        title="Drag to resize"
+        title={t("aiPanelDragResize")}
       />
       <div className="flex-1 min-w-0 flex flex-col bg-zinc-900 border-l border-zinc-800 shadow-2xl">
         {/* Header */}
@@ -134,7 +97,7 @@ export function AIAnalysisPanel() {
           </button>
         </div>
 
-        {/* Body */}
+        {/* Body — the guidance empty state also shows on error (banner below) */}
         <div className="flex-1 overflow-y-auto p-4 space-y-3 min-h-0">
           {loading ? (
             <div className="h-full flex flex-col items-center justify-center gap-2 text-zinc-500 text-sm">
@@ -177,8 +140,6 @@ export function AIAnalysisPanel() {
                   />
                 )}
             </>
-          ) : error ? (
-            null /* Error lives in the banner below — keep the body clean */
           ) : (
             <NoticeBox text={t("aiAnalyzeEmpty")} />
           )}

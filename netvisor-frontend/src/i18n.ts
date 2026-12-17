@@ -279,6 +279,7 @@ const dict = {
     aiExplainSource: "Packet dissection source",
     aiExplainThinking: "Explaining...",
     aiExplainRetry: "Try again",
+    aiPanelDragResize: "Drag to resize",
 
     // Live capture
     captureNav: "Live Capture",
@@ -686,6 +687,7 @@ const dict = {
     aiExplainSource: "Źródło dekodowania pakietu",
     aiExplainThinking: "Wyjaśnianie...",
     aiExplainRetry: "Spróbuj ponownie",
+    aiPanelDragResize: "Przeciągnij, aby zmienić rozmiar",
 
     // Live capture
     captureNav: "Przechwytywanie na żywo",
