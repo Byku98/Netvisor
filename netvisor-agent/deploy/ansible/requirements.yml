@@ -1,0 +1,10 @@
+---
+# Ansible collection requirements for the netvisor-agent reference role.
+# Install with: ansible-galaxy collection install -r requirements.yml
+#
+# community.crypto >= 2.0.0 is required (issue #79): the role uses
+# openssl_privatekey and openssl_csr with discrete options only — the
+# openssl_csr `config:` parameter does not exist in current collections.
+collections:
+  - name: community.crypto
+    version: ">=2.0.0"
