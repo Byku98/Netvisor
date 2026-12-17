@@ -76,6 +76,7 @@
   `v1.16.3-3-g62beb1d` (config buffer raised to 8 MiB; backups kept as
   `.v1.16.0.bak`). The vendor PoC still runs 1.16.0 agents — joint
   NV+agent redeploy required there before further capture testing.
+- **v1.18.0 SHIPPED 2026-12-18** — release run 50180102500 all green (Gates incl. tag↔APP_VERSION + vitest / Build / GitHub Release / FTP / Docker / Smoke ✓); prod confirmed 1.18.0 after the manual panel restart. Content: hardening round — #6 #30 #41 #59 #64 #77 #78 #79 #80 #81 #82 #83 #84 #88 #89 #90 + README/diagrams refresh (mojibake repaired) (`9bf9131`). No migrations. **VERSION COUPLING CHANGED: agent binary changed (#84 #77) — NetVisor + capture agents deploy together.** Lab cluster (k3s) still on 1.17.0 content; DockerHub latest pushed 1.18.0.
 - **v1.17.1 SHIPPED 2026-12-17** — release run 50114107125 all green (Gates/Build/Release/FTP/Docker/Smoke ✓, 9.8 min); prod confirmed 1.17.1 via smoke after the manual panel restart. Content: #85 bcrypt 72-byte auth fix + subagent-model chore (`2a131c4`, `bdc8a2e`). No migrations. Post-release main also carries the Attic fixes #89 (`755c5e8`), #84 (`d4a0ac0`), #64 (`d490d77`) — unreleased.
 - main @ `79c2b7d` + release `e8475a0`/tag re-point `b39b81a` — **v1.17.0 SHIPPED 2026-12-17**, run 50036696675 all green (Gates/Build/Release/FTP/Docker/Smoke ✓). 🚰 Plumbing & Wires complete: #2/#3/#4 external-DB chain, #45 BE+FE, #49 BE+FE, #46, #36, #44 audit, #86 Postgres fix. Prod verified serving 1.17.0 via direct /backend/api/config probe (restart in-window this time). Migration flag: a3b4c5d6e7f8 (capture_csr_requests). **Lab-cluster (k3s) rollout DONE 2026-12-17**: push-dev-image.sh import verified by digest change (98f47159… -> 104e9111…), rollout restart, pod probe = 1.17.0. Vendor PoC: **user decision 2026-12-17 — deferred until the new year** (still 1.16.0 agents; joint NV+agent redeploy required before any capture testing there).
 
@@ -89,7 +90,7 @@
 - [x] #67 — Shared hosting: v1.16.0 FTP deploy caused a transient full-app hang (closed 2026-12-16, user-confirmed resolved; reopen with evidence if it recurs)
 - [x] #33 — Mission start/stop reliability remainder (fixed in v1.14.2; verified and closed)
 - [x] #34 — cBPF capture filter does not match on WiFi interfaces (Closed as NOT PLANNED 2026-12-17 — dropped from The Attic by user)
-- [ ] #35 — First-mission chicken-and-egg (needs-triage; largely resolved by #15/#16 + liveness probe — verify, then close)
+- [x] #35 — First-mission chicken-and-egg (Closed 2026-12-18 by verification: liveness probe includes `unknown` agents; `_hello_online` marks online + refreshes the capability sheet — no first-mission deadlock; no code change)
 - [ ] #37 — Session-name dedup edge: date-tag suffix defeats step-1 dedup (Todo)
 - [x] #38 — Test suite: runtime audit + timing-test hardening + coverage push (Done — merged 73874f2 2026-12-16; 87% coverage measured; third flaky test → #83)
 - [ ] #39 — display_hostname never populated (needs-triage — NOT agreed, do not start)

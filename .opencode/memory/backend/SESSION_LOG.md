@@ -3,6 +3,48 @@
 Running log of work sessions for the NetVisor backend.
 Read this file at the start of every session for context.
 
+## 2026-12-18 — v1.18.0 SHIPPED; #35 + finished epics closed; README + diagrams refreshed
+
+- **Closed finished issues**: #35 verified resolved (liveness probe includes
+  `unknown` agents; `_hello_online` marks online + refreshes the capability
+  sheet — no first-mission deadlock; no code change). Epics **#72 Platform &
+  data, #73 Security hardening, #74 Infra & release hygiene** closed (0 open
+  sub-issues). Open issues 21 → 17.
+- **Docs pass (functional updates)**: README — Live capture bullets
+  Interface degradation (#84) + Dropped chunks visible (#77), Protocol chips
+  label-based `protocol=` (#82), `npm test` in dev setup, Release gates
+  paragraph (version gate + vitest + 429-tolerant smoke). docs/viz —
+  diagrams.json repaired (was double-encoded UTF-8 mojibake, repaired via
+  cp1252→utf8 round-trip), DIAGRAMS.md regenerated from JSON, SVGs
+  re-rendered: 08 release pipeline (Gates now tag↔APP_VERSION + xdist + tsc
+  + vitest; Docker latest only; smoke 429-tolerant warning exit 0 when
+  blind), 09 agent mission run (new DEG/ENDF nodes: bounded reopen → iface
+  dead → siblings continue; drop detail note), 05 filter parity note + TS
+  clause, 01 scope (AI analysis + external DB now implemented).
+- **v1.18.0 SHIPPED** — tag v1.18.0 on `9bf9131` (docs/changelog-1.18.0
+  squash: CHANGELOG + APP_VERSION 1.18.0 + README + docs/viz). Release run
+  50180102500 ALL GREEN: Gates (new tag↔APP_VERSION step + vitest in the
+  gate — both ran live for the first time), Build, GitHub Release, FTP
+  deploy, Docker push, Smoke (prod confirmed 1.18.0 after the manual panel
+  restart). No migrations. **VERSION COUPLING CHANGED: agent binary changed
+  (#84 #77) — deploy NetVisor and capture agents together.** DockerHub
+  `latest` pushed 1.18.0. Lab k3s cluster still on 1.17.0 content; vendor
+  PoC still 1.16.0 agents (deferred to new year).
+- **Gotchas**: mermaid-cli's bundled headless browser fails to launch on
+  this box (exit 3221225595) — set
+  `MERMAID_EXECUTABLE=C:\Program Files\Google\Chrome\Application\chrome.exe`
+  and build_svgs.py renders fine; diagrams.json was mojibake (double-encoded
+  UTF-8 from older PowerShell writes) — repaired cp1252→utf8; DIAGRAMS.md is
+  generated from diagrams.json (regenerate, don't hand-edit).
+- **Pending follow-up candidates (not filed)**: dialer `_run_once` hello-path
+  and session-loop PING sends lack timeouts (#30 review); `_reconcile_counters`
+  only runs on mission_complete path (#77 review); tshark dissects embedded
+  TCP in ICMP errors vs scapy (#82 review); vitest 4.0.18 nests Vite 7 (#59
+  note).
+- **Next**: Sanding the Edges still open (5: #31 #37 #40 #43 #56); lab cluster
+  upgrade to 1.18.0 content + vendor agents (new year); other open items as
+  indexed.
+
 ## 2026-12-17 (late night) — Sanding the Edges batch: 11 issues tackled in 6 worktree streams, all closed
 
 - **User's 11-issue list: all done & merged after two-axis gates** (parallel
