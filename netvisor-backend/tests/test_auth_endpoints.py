@@ -95,6 +95,10 @@ from src.db.models import Session as SessionModel
 from src.db.models import User
 from tests.conftest import auth_cookie
 
+# One shared fixture password for the register/login/_make_user defaults —
+# a drift here would break the hash cross-check in TestRegister.
+_FIXTURE_PASSWORD = "s3cret-pass"
+
 
 def _unique(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4().hex[:8]}"
@@ -103,12 +107,12 @@ def _unique(prefix: str) -> str:
 def _register(client, username: str, email: str, headers: dict | None = None):
     return client.post(
         "/api/auth/register",
-        json={"username": username, "email": email, "password": "s3cret-pass"},
+        json={"username": username, "email": email, "password": _FIXTURE_PASSWORD},
         headers=headers or {},
     )
 
 
-def _login(client, identifier: str, password: str = "s3cret-pass"):
+def _login(client, identifier: str, password: str = _FIXTURE_PASSWORD):
     return client.post(
         "/api/auth/login",
         json={"usernameOrEmail": identifier, "password": password},
@@ -130,8 +134,13 @@ def _mock_google_verify(monkeypatch, claims: dict, error: Exception | None = Non
     monkeypatch.setattr(auth_routes.id_token, "verify_oauth2_token", fake_verify)
 
 
-def _make_user(db, prefix: str, with_password: str | None = "s3cret-pass") -> User:
-    """A real user row (unique per test) so DB uniqueness checks apply."""
+def _make_user(db, prefix: str, with_password: str | None = _FIXTURE_PASSWORD) -> User:
+    """A real user row (unique per test) so DB uniqueness checks apply.
+
+    Re-implements the conftest ``user`` fixture on purpose (fixtures cannot
+    take arguments): callers here need custom prefixes and password-less
+    (Google-only) accounts.
+    """
     u = User(
         username=_unique(prefix),
         email=f"{_unique(prefix)}@example.com",
@@ -177,7 +186,7 @@ class TestRegister:
         row = db.query(User).filter(User.username == username).first()
         assert row is not None
         assert row.email == email
-        assert row.password_hash and row.password_hash != "s3cret-pass"
+        assert row.password_hash and row.password_hash != _FIXTURE_PASSWORD
 
         # Cookie: httpOnly auth cookie carrying a usable JWT for the new id
         header = resp.headers.get("set-cookie", "").lower()
@@ -406,6 +415,15 @@ class TestCookieAttributes:
         resp = _register(client, _unique("cookie"), f"{_unique('cookie')}@example.com")
         header = resp.headers.get("set-cookie", "").lower()
         assert "max-age=604800" in header  # 7 * 86400
+
+    def test_cookie_max_age_uses_the_shipped_default(self, client):
+        """Unpatched guard: the tests above only pin the days * 86400 math,
+        so a src/config.py default change (7 -> anything else) must fail
+        HERE, on the shipped setting itself."""
+        assert settings.auth_token_expire_days == 7
+        resp = _register(client, _unique("cookie"), f"{_unique('cookie')}@example.com")
+        header = resp.headers.get("set-cookie", "").lower()
+        assert f"max-age={settings.auth_token_expire_days * 86400}" in header
 
     def test_cookie_not_secure_over_plain_http(self, client):
         resp = _register(client, _unique("cookie"), f"{_unique('cookie')}@example.com")
