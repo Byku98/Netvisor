@@ -425,6 +425,8 @@ jobs:
               case "$wait_s" in
                 ''|*[!0-9]*) wait_s=120 ;;
               esac
+              # Force base-10: leading-zero digits like "08" are not octal.
+              wait_s=$((10#$wait_s))
               [ "$wait_s" -gt 300 ] && wait_s=300
               if [ "$wait_s" -lt 1 ]; then wait_s=120; fi
               health_429_waits=$((health_429_waits + 1))
@@ -480,6 +482,7 @@ jobs:
               case "$wait_s" in
                 ''|*[!0-9]*) wait_s=120 ;;
               esac
+              wait_s=$((10#$wait_s))
               [ "$wait_s" -gt 300 ] && wait_s=300
               if [ "$wait_s" -lt 1 ]; then wait_s=120; fi
               config_429_waits=$((config_429_waits + 1))
