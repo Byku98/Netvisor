@@ -7,10 +7,19 @@ The scapy parser (services/parser.py) emits per-packet HINT tuples:
 for every observed hostname claim (DHCP option 12, DHCP vendor class,
 mDNS A/AAAA/SRV/PTR + queries, NBNS registrations, DNS answers/PTR
 queries). This module FOLDS the hints into per-IP evidence aggregates —
-order-independent like the classifier's behavior fold (max confidence
-wins per candidate name, repeats bump the count), so session builds
-(collect_hostnames over the packet list) and the live mission merge
-(fold per chunk packet) always agree.
+like the classifier's behavior fold, folding is order-independent in its
+dominant case (max confidence wins per candidate name, repeats bump the
+count), so session builds (collect_hostnames over the packet list) and
+the live mission merge (fold per chunk packet) always agree.
+
+Two packet-order caveats — both invisible while the fold order equals
+the packet order (the live merge folds chunks in apply order, and a
+from-scratch build folds the merged capture chronologically, so the two
+agree only when those orders match):
+- vendor_class is LAST-WINS when two DIFFERENT DHCP vendor-class hints
+  name one host;
+- an equal-confidence tie between two different SOURCES for one name
+  keeps the first-seen source.
 
 Evidence sources (the vocabulary shipped in the topology schema):
 
@@ -28,7 +37,9 @@ Evidence sources (the vocabulary shipped in the topology schema):
 
 The DHCP vendor class is the one source that is not a hostname — the
 fold keeps it separate (vendor_class) and the device classifier uses it
-as a vendor fallback (device_classifier.dhcp_vendor_hint).
+as a vendor fallback (device_classifier.dhcp_vendor_hint). It never
+reaches the serialized evidence trail (hostnameEvidence), so the
+frontend source union deliberately excludes it.
 """
 
 from dataclasses import dataclass, field
@@ -38,8 +49,9 @@ from src.logging import get_logger
 log = get_logger("hostnames")
 
 # How many evidence entries one node carries in the topology JSON. The
-# trail is ranked (confidence, repeat count, name) and capped so a
-# DNS-heavy client's hundreds of weak qnames cannot bloat the graph.
+# trail is ranked (confidence, repeat count, name) and capped at the
+# FOLD SITE (a host offering far more candidates than this is junk), so
+# the per-IP memory stays bounded and ranked() can slice defensively.
 EVIDENCE_LIMIT = 10
 
 
@@ -71,11 +83,23 @@ class IpHostnameEvidence:
             self.names[key] = NameEvidence(
                 name=name, source=source, confidence=confidence
             )
-            return
-        existing.count += 1
-        if confidence > existing.confidence:
-            existing.confidence = confidence
-            existing.source = source
+        else:
+            existing.count += 1
+            if confidence > existing.confidence:
+                existing.confidence = confidence
+                existing.source = source
+        self._cap()
+
+    def _cap(self) -> None:
+        """Drop every candidate the cap would never serialize (keeps the
+        fold's memory bounded and ranked() exact)."""
+        if len(self.names) > EVIDENCE_LIMIT:
+            ranked = sorted(
+                self.names.values(),
+                key=lambda e: (-e.confidence, -e.count, e.name.lower()),
+            )
+            for dropped in ranked[EVIDENCE_LIMIT:]:
+                del self.names[dropped.name.lower()]
 
     def best(self) -> NameEvidence | None:
         """The strongest candidate: highest confidence, then most
@@ -92,6 +116,34 @@ class IpHostnameEvidence:
             key=lambda e: (-e.confidence, -e.count, e.name.lower()),
         )
         return best[:limit]
+
+
+def best_candidate(evidence: IpHostnameEvidence | None) -> NameEvidence | None:
+    """The strongest candidate of one evidence entry, or None when the
+    entry is absent or carries no names — the shared accessor for the
+    node serializers (evaluates best() exactly once)."""
+    return evidence.best() if evidence is not None else None
+
+
+def evidence_fingerprint(evidence: IpHostnameEvidence | None) -> tuple:
+    """Comparable snapshot of EVERYTHING the evidence map contributes
+    to the serialized node payload — used by the live mission merge to
+    re-report a node whenever any serialized field derived from the
+    evidence changes between folds (not just the best candidate):
+    - the ranked (name, source, confidence) trail as
+      hostnameEvidence/hostname/hostnameConfidence serialize it, and
+    - the DHCP vendor class, which may resolve the node's vendor field
+      when the MAC OUI cannot (MAC-driven vendor changes always touch
+      the node as a packet endpoint instead).
+    A repeated fold of identical evidence leaves the fingerprint
+    untouched — a count bump alone never re-reports a node.
+    """
+    if evidence is None:
+        return ()
+    return (
+        evidence.vendor_class,
+        tuple((e.name, e.source, e.confidence) for e in evidence.ranked()),
+    )
 
 
 def fold_hints(
@@ -113,8 +165,10 @@ def fold_hints(
 def collect_hostnames(
     packets: list,
 ) -> dict[str, IpHostnameEvidence]:
-    """Fold every packet's name_hints into one evidence map. Order
-    independent: the same packets in any order fold identically."""
+    """Fold every packet's name_hints into one evidence map. Folds in
+    the packet's own order — see the module docstring for the two
+    packet-order caveats (vendor_class last-wins, equal-confidence
+    source ties)."""
     evidence: dict[str, IpHostnameEvidence] = {}
     for pkt in packets:
         fold_hints(evidence, pkt.name_hints)

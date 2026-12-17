@@ -38,6 +38,7 @@ from src.services.hostnames import (
     IpHostnameEvidence,
     collect_hostnames,
     dhcp_vendor_hint,
+    evidence_fingerprint,
     fold_hints,
 )
 from src.services.parser import parse_pcap_bytes
@@ -495,6 +496,77 @@ class TestEvidenceFold:
         assert entry.vendor_class == "android-dhcp-13"
         assert entry.best() is None
 
+    def test_fingerprint_ignores_count_bumps(self):
+        """A re-delivered identical claim only bumps the count — the
+        fingerprint (and the serialized node) must stay identical."""
+        hints = [("dhcp", "laptop-01", "192.168.1.5", 0.9)]
+        first: dict[str, IpHostnameEvidence] = {}
+        second: dict[str, IpHostnameEvidence] = {}
+        fold_hints(first, hints)
+        fold_hints(second, hints)
+        fold_hints(second, hints)
+        assert evidence_fingerprint(second["192.168.1.5"]) == (
+            evidence_fingerprint(first["192.168.1.5"])
+        )
+        assert second["192.168.1.5"].best().count == 2
+
+    def test_fingerprint_detects_trail_and_source_changes(self):
+        """Any serialized-evidence change moves the fingerprint: a new
+        weaker candidate, and a source/confidence upgrade on the best
+        entry (which the old best-NAME-only delta condition missed)."""
+        first: dict[str, IpHostnameEvidence] = {}
+        fold_hints(first, [("dhcp", "laptop-01", "192.168.1.5", 0.9)])
+        baseline = evidence_fingerprint(first["192.168.1.5"])
+
+        # a weaker candidate joining the trail
+        weaker: dict[str, IpHostnameEvidence] = {}
+        fold_hints(weaker, [("dhcp", "laptop-01", "192.168.1.5", 0.9)])
+        fold_hints(
+            weaker, [("dns_ptr", "printer.local", "192.168.1.5", 0.6)]
+        )
+        assert evidence_fingerprint(weaker["192.168.1.5"]) != baseline
+
+        # same name, higher confidence via another source
+        upgraded: dict[str, IpHostnameEvidence] = {}
+        fold_hints(upgraded, [("nbns", "laptop-01", "192.168.1.5", 0.75)])
+        upgraded_before = evidence_fingerprint(upgraded["192.168.1.5"])
+        fold_hints(upgraded, [("dhcp", "laptop-01", "192.168.1.5", 0.9)])
+        assert (
+            evidence_fingerprint(upgraded["192.168.1.5"])
+            != upgraded_before
+        )
+
+        # a vendor_class hint alone moves the fingerprint (it may
+        # resolve the node's vendor when the MAC OUI cannot)
+        vendor_only: dict[str, IpHostnameEvidence] = {}
+        fold_hints(
+            vendor_only, [("dhcp_vendor", "android-dhcp-13", "192.168.1.5", 0.9)]
+        )
+        assert evidence_fingerprint(vendor_only["192.168.1.5"]) != ()
+        assert evidence_fingerprint(None) == ()
+
+    def test_fold_caps_candidates_at_evidence_limit(self):
+        """The cap applies at the FOLD site (bounded memory), not only at
+        serialization: folding far more candidates than the limit keeps
+        the names dict at the limit, and the survivors are exactly the
+        ones ranked() would serialize."""
+        hints = [
+            (source, f"host-{i}.example.com", "192.168.1.5", 0.3)
+            for i, source in enumerate(
+                ["dns_query"] * (EVIDENCE_LIMIT * 3)
+            )
+        ]
+        hints.append(("dhcp", "the-real-host", "192.168.1.5", 0.9))
+        evidence: dict[str, IpHostnameEvidence] = {}
+        fold_hints(evidence, hints)
+        entry = evidence["192.168.1.5"]
+        assert len(entry.names) == EVIDENCE_LIMIT
+        assert len(entry.ranked()) == EVIDENCE_LIMIT
+        assert entry.best().name == "the-real-host"
+        # strictly descending confidence
+        confidences = [e.confidence for e in entry.ranked()]
+        assert confidences == sorted(confidences, reverse=True)
+
     def test_ranking_and_cap(self):
         hints = [
             ("dns_query", f"host-{i}.example.com", "192.168.1.5", 0.3)
@@ -782,6 +854,88 @@ class TestMissionMergeParity:
             "dhcp",
             0.9,
         )
+
+    def test_delta_reresends_node_on_trail_only_change(self):
+        """A node whose serialized evidence trail changes but whose BEST
+        candidate is untouched must still re-report in the SSE delta —
+        the live graph's hostnameEvidence may never diverge from a
+        from-scratch build. The hint target is NOT an endpoint of the
+        hint packets here, so the touched set isolates the evidence
+        change: a re-delivered identical claim (count bump only) must
+        NOT re-report the node."""
+        from src.services.mission_live import (
+            MissionGraphState,
+            apply_packets,
+        )
+
+        host = "192.168.1.55"
+        server = "192.168.1.1"
+        state = MissionGraphState(mission_id="delta-49-trail")
+        # 0) the node exists (it sent its own traffic) with no evidence
+        plain = _parse(
+            [
+                Ether(src="aa:bb:cc:00:00:01", dst="ff:ff:ff:ff:ff:ff")
+                / IP(src=host, dst="192.168.1.2")
+                / UDP(sport=51000, dport=51001)
+            ]
+        )
+        touch_0, _ = apply_packets(state, plain)
+        assert touch_0 == {host, "192.168.1.2"}
+        # 1) a DHCP ACK broadcast names the leased address — the hint
+        # target is no endpoint of the packet, yet the node re-reports
+        # because its evidence went from nothing to the DHCP hostname.
+        ack = _parse(
+            [
+                Ether(src="aa:bb:cc:00:00:02", dst="ff:ff:ff:ff:ff:ff")
+                / IP(src=server, dst="255.255.255.255")
+                / UDP(sport=67, dport=68)
+                / BOOTP(
+                    op=2,
+                    ciaddr="0.0.0.0",
+                    yiaddr=host,
+                    siaddr=server,
+                    chaddr=b"\xaa\xbb\xcc\xdd\xee\xff" + b"\x00" * 10,
+                    xid=3,
+                    flags=0x8000,
+                )
+                / DHCP(options=[(12, b"laptop-01"), "end"]),
+            ]
+        )
+        touch_ack, _ = apply_packets(state, ack)
+        assert host in touch_ack
+        assert touch_ack == {host, server, "255.255.255.255"}
+        # 2) a DNS PTR response adds a WEAKER candidate for the same
+        # host — the best candidate (laptop-01, dhcp) is untouched, only
+        # the trail grew: the node re-reports again.
+        ptr = _parse(
+            [
+                Ether(src="aa:bb:cc:00:00:03", dst="ff:ff:ff:ff:ff:ff")
+                / IP(src=server, dst="192.168.1.10")
+                / UDP(sport=53, dport=51001)
+                / DNS(
+                    qr=1,
+                    qd=DNSQR(qname="55.1.168.192.in-addr.arpa", qtype="PTR"),
+                    an=DNSRR(
+                        rrname="55.1.168.192.in-addr.arpa",
+                        type="PTR",
+                        rdata=b"printer.local.",
+                        ttl=300,
+                    ),
+                ),
+            ]
+        )
+        touch_ptr, _ = apply_packets(state, ptr)
+        assert host in touch_ptr
+        best = state.hostnames[host].best()
+        assert best is not None
+        assert (best.name, best.source) == ("laptop-01", "dhcp")
+        trail = [(e.name, e.source) for e in state.hostnames[host].ranked()]
+        assert trail == [("laptop-01", "dhcp"), ("printer.local", "dns_ptr")]
+        # 3) the same ACK re-delivered: identical claim, count bump only
+        # — the serialized evidence is unchanged, so the node must NOT
+        # re-report (only the packet's own endpoints are touched).
+        touch_repeat, _ = apply_packets(state, ack)
+        assert touch_repeat == {server, "255.255.255.255"}
 
     def test_hint_target_without_a_node_is_not_in_the_delta(self):
         """A DHCP ACK broadcast to 255.255.255.255 names the LEASED

@@ -20,7 +20,7 @@ from src.schemas.topology import (
     TopologyResponse,
 )
 from src.services.device_classifier import profile_all
-from src.services.hostnames import collect_hostnames
+from src.services.hostnames import best_candidate, collect_hostnames
 from src.services.parser import RawPacket
 
 
@@ -34,8 +34,7 @@ def node_extra_fields(
     extra: dict = {}
     extra["vendor"] = profile.vendor if profile else None
     extra["confidence"] = profile.confidence if profile else None
-    entry = hostnames.get(ip)
-    best = entry.best() if entry else None
+    best = best_candidate(hostnames.get(ip))
     if best is not None:
         extra["hostname"] = best.name
         extra["hostnameConfidence"] = best.confidence
@@ -43,7 +42,7 @@ def node_extra_fields(
             HostnameEvidence(
                 name=e.name, source=e.source, confidence=e.confidence
             )
-            for e in entry.ranked()
+            for e in hostnames[ip].ranked()
         ]
     else:
         extra["hostname"] = None

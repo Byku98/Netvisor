@@ -80,7 +80,11 @@ from src.services.device_classifier import (
     accumulate_packet,
     profile_behaviors,
 )
-from src.services.hostnames import IpHostnameEvidence, fold_hints
+from src.services.hostnames import (
+    IpHostnameEvidence,
+    evidence_fingerprint,
+    fold_hints,
+)
 from src.services.parser import RawPacket, parse_pcap_bytes
 from src.services.topology import node_extra_fields
 
@@ -163,13 +167,17 @@ def apply_packets(
         state.max_ts = ts if state.max_ts is None else max(state.max_ts, ts)
         accumulate_packet(state.behaviors, pkt)
         # Fold the packet's hostname hints (issue #49 M1) and re-report
-        # every REAL node whose BEST candidate changed — the SSE delta
-        # must re-send that node so the live graph's evidence stays
-        # consistent with a from-scratch session build. Hint targets
-        # that are not packet endpoints have no node yet; their evidence
-        # is stored and surfaces when the IP starts talking.
+        # every REAL node whose SERIALIZED evidence changed — the SSE
+        # delta must re-send that node so the live graph's evidence stays
+        # consistent with a from-scratch session build. The fingerprint
+        # covers the whole serializeable evidence (ranked trail + the
+        # vendor class), not just the best candidate: a new weaker
+        # candidate or a source/confidence change on an existing entry
+        # must re-report the node too. Hint targets that are not packet
+        # endpoints have no node yet; their evidence is stored and
+        # surfaces when the IP starts talking.
         before = {
-            target: _best_name(state.hostnames.get(target))
+            target: evidence_fingerprint(state.hostnames.get(target))
             for target in {hint[2] for hint in pkt.name_hints}
         }
         fold_hints(state.hostnames, pkt.name_hints)
@@ -177,14 +185,10 @@ def apply_packets(
             hint[2]
             for hint in pkt.name_hints
             if hint[2] in state.node_packets
-            and _best_name(state.hostnames.get(hint[2])) != before[hint[2]]
+            and evidence_fingerprint(state.hostnames.get(hint[2]))
+            != before[hint[2]]
         )
     return touched_nodes, touched_edges
-
-
-def _best_name(evidence: IpHostnameEvidence | None) -> str | None:
-    """The current best candidate name for one IP (None before any)."""
-    return evidence.best().name if evidence and evidence.best() else None
 
 
 def _classification(

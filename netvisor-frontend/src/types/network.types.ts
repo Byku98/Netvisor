@@ -8,11 +8,16 @@ export type NodeType =
   | "arp"
   | "unknown";
 
-/** Where one hostname candidate was observed (backend evidence trail).
- *  Mirrors the source vocabulary of netvisor-backend/src/services/hostnames.py. */
+/**
+ * Where one hostname candidate was observed in the serialized evidence
+ * trail (backend HostnameEvidence.source). Every source that claims a
+ * NAME — the DHCP vendor class (option 60) never appears here: the
+ * fold diverts it into the node's vendor field, so the union mirrors
+ * only sources in services/hostnames.py that produce hostnameEvidence
+ * entries (dhcp = option 12 hostnames).
+ */
 export type HostnameSource =
   | "dhcp"
-  | "dhcp_vendor"
   | "mdns_a"
   | "mdns_aaaa"
   | "mdns_srv"

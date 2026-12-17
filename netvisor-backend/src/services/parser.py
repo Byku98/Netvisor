@@ -588,13 +588,13 @@ def _nbns_names(payload: bytes) -> tuple[list[str], list[tuple[str, list[str]]]]
     offset = 12
     for _ in range(qd):
         name, offset = _nbns_label(payload, offset)
-        if name is None or offset + 4 > len(payload):
+        if offset + 4 > len(payload):
             raise ValueError("malformed question section")
         qnames.append(name)
         offset += 4  # QUESTION_TYPE + QUESTION_CLASS
     for _ in range(rr_count):
         name, offset = _nbns_label(payload, offset)
-        if name is None or offset + 10 > len(payload):
+        if offset + 10 > len(payload):
             raise ValueError("malformed resource record")
         rtype = int.from_bytes(payload[offset : offset + 2], "big")
         rdlength = int.from_bytes(payload[offset + 8 : offset + 10], "big")
