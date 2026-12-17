@@ -32,9 +32,10 @@ def require_fixture_pcap() -> Path:
     return FIXTURE_PCAP
 
 
-# NOTE: override the individual path fields (not BASE_DIR) — db_path etc.
-# are computed from the default base_dir at class-definition time, so a
-# BASE_DIR env override would NOT redirect them.
+# NOTE: override the individual path fields (not just BASE_DIR). Since the
+# path-derivation fix, NETVISOR_BASE_DIR alone WOULD relocate the whole tree;
+# the explicit per-store overrides below keep every store in its own temp
+# subdir regardless of what else moves, so no test depends on that behavior.
 os.environ["NETVISOR_DB_PATH"] = os.path.join(_TMP, "netvisor.db")
 os.environ["NETVISOR_PCAP_DIR"] = os.path.join(_TMP, "pcaps")
 os.environ["NETVISOR_PCAPSTORE_DIR"] = os.path.join(_TMP, "pcapstore")
@@ -53,6 +54,16 @@ os.environ["NETVISOR_GA4_MEASUREMENT_ID"] = ""
 # redirect every test run's DB connection.
 os.environ["NETVISOR_DB_URL"] = ""
 os.environ["NETVISOR_JWT_SECRET"] = "test-secret"
+# Issue #46 follow-up: pin the audit-era vars to empty so a dev-shell
+# export cannot alter the settings singleton (empty = unset).
+os.environ["NETVISOR_COOKIE_SECURE"] = ""
+os.environ["NETVISOR_COOKIE_SAMESITE"] = ""
+os.environ["NETVISOR_ANON_RETENTION_HOURS"] = ""
+os.environ["NETVISOR_LOG_DIR"] = ""
+os.environ["NETVISOR_TSHARK_PATH"] = ""
+os.environ["NETVISOR_MERGECAP_PATH"] = ""
+os.environ["NETVISOR_UVICORN_HOST"] = ""
+os.environ["NETVISOR_UVICORN_PORT"] = ""
 # Slice 4: the background orphan sweeper (owned by the dialer thread) is
 # DISABLED in tests — tests that exercise orphan handling call
 # capture_lifecycle.run_orphan_sweep() directly for determinism instead of

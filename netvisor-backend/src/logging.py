@@ -7,7 +7,10 @@ from pathlib import Path
 
 from src.config import settings
 
-LOG_DIR = Path(__file__).resolve().parent.parent / "logs"
+# Server-side log dir — NETVISOR_LOG_DIR overrides (see Settings.log_dir);
+# default stays the historical <backend>/logs next to the app root. The
+# Docker image creates and mounts /app/logs (its own volume, issue #12).
+LOG_DIR = Path(settings.log_dir)
 LOG_DIR.mkdir(parents=True, exist_ok=True)
 
 

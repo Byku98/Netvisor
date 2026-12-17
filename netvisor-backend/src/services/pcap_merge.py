@@ -23,6 +23,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from src.config import settings
 from src.logging import get_logger
 
 log = get_logger("pcap_merge")
@@ -39,9 +40,13 @@ _no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 def find_mergecap() -> str | None:
     """Locate the mergecap executable; None when unavailable.
 
-    Search order: PATH (shutil.which), then common Windows install
-    locations (same layout as the tshark finder in services/tshark.py).
+    Search order: NETVISOR_MERGECAP_PATH (explicit deployment override),
+    then PATH (shutil.which), then common Windows install locations
+    (same layout as the tshark finder in services/tshark.py).
     """
+    explicit = settings.mergecap_path.strip()
+    if explicit:
+        return explicit
     found = shutil.which("mergecap")
     if found:
         return found

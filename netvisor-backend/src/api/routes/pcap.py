@@ -29,10 +29,16 @@ log = get_logger("pcap")
 
 ALLOWED_EXTENSIONS = {".pcap", ".pcapng"}
 
-# Anonymous retention: 24h, HARDCODED (design decision — not configurable).
-# Logged-in users' sessions never expire.
-_ANON_RETENTION = timedelta(days=1)
-_ANON_COOKIE_MAX_AGE = 86400  # seconds — must match _ANON_RETENTION
+
+def _anon_retention() -> timedelta:
+    """Retention window for anonymous sessions.
+
+    NETVISOR_ANON_RETENTION_HOURS (default 24 — the historical hardcoded
+    value). The upload-side cookie max-age is derived from this single
+    value so the two can never drift apart. Logged-in users' sessions
+    never expire.
+    """
+    return timedelta(hours=settings.anon_retention_hours)
 
 # POST /pcap/checksums batch cap + SHA256 hex format
 _MAX_CHECKSUM_BATCH = 20
@@ -155,16 +161,19 @@ async def upload_pcap(
     if not current_user:
         # Anonymous: use or generate cookie session ID
         cookie_id = netvisor_session or str(uuid.uuid4())
-        expires_at = datetime.now(UTC) + _ANON_RETENTION
+        retention = _anon_retention()
+        expires_at = datetime.now(UTC) + retention
 
-        # Set cookie on response
+        # Set cookie on response — max-age rides the retention window;
+        # Secure flag follows NETVISOR_COOKIE_SECURE (forced) or the
+        # historical default (never Secure for the anonymous cookie).
         response.set_cookie(
             key="netvisor_session",
             value=cookie_id,
             httponly=True,
-            secure=False,  # Set True in production with HTTPS
-            samesite="lax",
-            max_age=_ANON_COOKIE_MAX_AGE,
+            secure=(settings.cookie_secure if settings.cookie_secure is not None else False),
+            samesite=settings.cookie_samesite,
+            max_age=int(retention.total_seconds()),
             path="/",
         )
 
