@@ -3,10 +3,10 @@
  * panel (same panel grammar: drag handle to resize, slide-fade entrance).
  *
  * Stateless briefings of the whole capture, one stream or one node — the
- * responses carry no chat_id and never touch the chat store. Opening the
- * panel hides the chat panel (shared slide-in slot); closing it reveals
- * the chat again. Graph Highlights apply automatically; the Filter Intent
- * Apply card is the shared InsightsCard.
+ * responses carry no chat_id and never touch the chat store. The two panels
+ * share the slide-in slot: opening one closes the other (the chat panel's
+ * open path hides this panel and vice versa). Graph Highlights apply
+ * automatically; the Filter Intent Apply card is the shared InsightsCard.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
