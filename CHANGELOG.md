@@ -2,6 +2,32 @@
 
 All notable changes to NetVisor. Format: keep-a-changelog; semver tags.
 
+## v1.17.1 — 2026-12-17
+
+> **DATABASE MIGRATIONS**: none.
+>
+> **VERSION COUPLING**: unchanged — this release does NOT change the agent
+> binary. Existing agents pair fine with it.
+>
+> **RELEASE STATUS**: single auth bug fix + internal tooling chore.
+
+### Fixed
+
+- **Auth: passwords longer than 72 bytes no longer 500 (#85)**: bcrypt 5
+  rejects inputs over 72 bytes, so `POST /api/auth/register` returned a 500
+  for long passwords and `POST /api/auth/login` returned a 500 for ANY
+  existing account when an oversized password was submitted (unauthenticated
+  path). Registration now rejects passwords over **72 UTF-8 bytes** with a 422
+  validation error (measured in bytes, not characters); login with an
+  oversized password returns the normal **401 Invalid credentials** — never
+  500 — and does not silently truncate (a 72-byte password plus extra suffix
+  bytes cannot authenticate).
+
+### Changed
+
+- Internal: subagent model definitions switched to the current provider
+  model (repository tooling only, no application behavior change).
+
 ## v1.17.0 — 2026-12-17
 
 > **DATABASE MIGRATIONS**: YES — `a3b4c5d6e7f8` adds the `capture_csr_requests`
