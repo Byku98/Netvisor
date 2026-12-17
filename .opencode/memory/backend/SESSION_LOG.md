@@ -3,6 +3,28 @@
 Running log of work sessions for the NetVisor backend.
 Read this file at the start of every session for context.
 
+## 2026-12-17 (late night) — Sanding the Edges batch: 11 issues tackled in 6 worktree streams, all closed
+
+- **User's 11-issue list: all done & merged after two-axis gates** (parallel
+  worktrees under ..\NetVisor-wt, all removed after merge):
+  - #79 `fd10819` ansible collection pin (findings 1-4 + bonus already on main)
+  - #88 `0e3b9f4` Gates tag-vs-APP_VERSION check (job display name includes it)
+  - #80 closed by verification (probe includes `unknown` agents since #15)
+  - #90 `80a0cb8` time-filter resolveAnchorEpoch ms/s fix
+  - #41 `af16b6d` formatBytes consolidation (9 copies!) + CapturePage 896->487 split
+  - #78 `01c6c79` self-capture exclusion (runtime fix since #18/v1.16.0) tests+docs
+  - #30 `8384a7f` send_pending_offers drain bounded by NOTIFY_TIMEOUT_SEC
+  - #81 `0bbffba` distinct detail for never-dispatched offers
+  - #77 `87e81fe` dropped chunks in terminal detail + counter docs + tooltips
+  - #82 `2ecbadd` protocol= filter label-based on both engines (shared port table; parity 106 passed live tshark)
+  - #83 `507d64f` stop-confirmation flake root cause (expire_on_commit cross-thread ORM refresh) + eager mission_id fix (stress 120x green)
+- **Moved to 2027**: #54, #55 (manual QA) -> 🔮 2027 milestone now holds #58 #87 #54 #55.
+- **Verification on merged main**: backend 971 passed, ruff clean; Go all packages ok; FE tsc 0, vitest 19 passed, vite build 0 (chunks intact).
+- **Sanding the Edges left open (5, not in the user list)**: #31 #37 #40 #43 #56.
+- **Gotchas**: `-o addopts=""` needed for pytest in worktrees (xdist missing from shared venv vs repo addopts); worktrees need a node_modules junction for FE checks — rmdir the junction BEFORE `git worktree remove`; `git branch -D` fails while the branch is checked out in a worktree (remove worktree first); merge --squash auto-resolved overlapping FE/contract files across the streams.
+- **Pending follow-up candidates (not filed)**: dialer `_run_once` hello-path and session-loop PING sends lack timeouts (#30 review); `_reconcile_counters` runs only on the mission_complete path (#77 review); tshark dissects embedded TCP in ICMP errors vs scapy (#82 review); vitest 4.0.18 nests Vite 7 (#59 note).
+- **Next**: next release round carries everything since v1.17.1 — post-tag commits include #89 #84 #64 #59 #6 #79 #88 #90 #41 #78 #30 #81 #77 #82 #83; no migration.
+
 ## 2026-12-17 (night, addendum 3) — The Attic drained: 2027 milestone created, #47 closed
 
 - **New milestone #17** `🔮 2027 — Ask Again Next Year` created (humorous

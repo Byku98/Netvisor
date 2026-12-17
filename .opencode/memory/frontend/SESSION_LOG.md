@@ -13,6 +13,24 @@ and never interpret a "disappeared feature" as lost work before checking
 `git branch --show-current`.
 ---
 
+## 2026-12-17 (late night) — Sanding the Edges FE slices: #90 + #41 merged
+
+> Backend-owned orchestration session; full batch story (11 issues, 6
+> worktree streams, gates) lives in the BE session log, same date.
+
+- **Done.** #90 `80a0cb8`: resolveAnchorEpoch returns epoch seconds
+  (midnight/1000 + clockSec) + updated/new tests. #41 `af16b6d`: formatBytes
+  consolidated into src/lib/format.ts (NINE copies removed, 12 consumers) and
+  CapturePage (896 lines) split into MissionComposer.tsx + CapturePageHeader.tsx
+  + use-mission-composer.ts hook (487 lines left); format.test.ts added.
+  #77 `87e81fe`: EN/PL tooltips on the capture byte counters (applied vs
+  received wording).
+- **Verification.** merged main: npx tsc --noEmit exit 0; npx vitest run 19
+  passed; npx vite build exit 0 (chunks: index 456.86 kB, cytoscape-core
+  435.38 kB, NetworkGraph 182.02 kB, vendor-react 189.63 kB — no warning).
+- **Branch state.** main synced; all worktrees removed; branches deleted.
+  Post-v1.17.1 FE work (#64 #59 #90 #41 #77 tooltips) unreleased.
+
 ## 2026-12-17 (night) — Attic FE slices: #64 code splitting, #59 vitest gate, #90 filed
 
 > Backend-owned orchestration session; the full story (release v1.17.1, the
