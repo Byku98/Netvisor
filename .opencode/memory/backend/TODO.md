@@ -97,7 +97,7 @@
 - [ ] #41 — Consolidate formatBytes (3rd FE copy) + split CapturePage (Todo)
 - [x] #42 — Packet engine parity harness + CI wiring (Done — merged e674798 2026-12-16; follow-up #82)
 - [ ] #43 — Quick-filter backlog: retransmissions/errors + new-hosts (Todo)
-- [ ] #44 — Auth hardening: refresh-token rotation + auth test review (Todo)
+- [ ] #44 — Auth hardening: refresh-token rotation + auth test review (Todo — **In Progress 2026-12-17, SCOPE-REDUCED**: refresh endpoint DROPPED per user decision on the issue — the 2026-10-19 cookie-auth fix deliberately removed the refresh token; audit-only slice running on branch `feat/auth-test-audit`, worktree NetVisor-nv-auth)
 - [ ] #45 — AI analyze endpoints (session/stream/node) + explain-packet (Todo — **In Progress 2026-12-17**, branch `feat/ai-analyze`, worktree NetVisor-nv-ai; backend slice first, FE counterparts after)
 - [ ] #46 — Full NETVISOR_* env parametrization audit (Todo — **In Progress 2026-12-17**, branch `feat/env-parametrization`, worktree NetVisor-nv-env)
 - [ ] #47 — Deployment targets B (VPS) + C (demo tunnel) (Todo)
