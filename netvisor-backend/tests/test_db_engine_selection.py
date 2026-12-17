@@ -151,9 +151,10 @@ class TestAlembicUrlResolution:
         raw and interpolation happens at READ time, so env.py escapes
         '%' -> '%%' before handing the URL to alembic (configparser
         decodes '%%' back to '%'). The ORM and alembic then honor the
-        SAME URL verbatim: SQLAlchemy does NOT percent-decode the sqlite
-        database path, so the migration must land in the verbatim file."""
-        external = tmp_path / "pct%40db.db"
+        SAME URL verbatim. The migration must land in a database file
+        under tmp_path (the sqlite path's percent-decoding of %40 is
+        platform-dependent: Windows keeps 'pct%40db.db' verbatim, Linux
+        decodes to 'pct@db.db') and the fallback file must stay absent."""
         monkeypatch.setattr(
             settings, "db_url", f"sqlite:///{tmp_path.as_posix()}/pct%40db.db"
         )
@@ -162,9 +163,10 @@ class TestAlembicUrlResolution:
 
         _upgrade_head()
 
-        assert external.exists()
+        landed = [p for p in tmp_path.glob("*.db") if p.name != "fallback.db"]
+        assert len(landed) == 1
+        assert _stamped_revisions(landed[0]) == [_alembic_head()]
         assert not fallback.exists()
-        assert _stamped_revisions(external) == [_alembic_head()]
 
     def test_unset_url_migrates_the_local_fallback_file(self, tmp_path, monkeypatch):
         """NETVISOR_DB_URL empty -> alembic targets the local sqlite file
