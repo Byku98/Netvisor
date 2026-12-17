@@ -40,6 +40,22 @@ Read this file at the start of every session for context.
   agents — joint NV+agent redeploy before the next capture testing round
   (deferred by user).
 
+## 2026-12-17 (morning) — stage-3 pack shipped to the minipc transfer dir
+
+- **Done.** `MINIPC_USER=minime ./deploy/pack-deploy.sh all` — pack
+  `netvisor-deploy-pack-all-2026-12-17-0855.zip` (128 MB) sent to
+  `minime@192.168.1.125:/home/minime/transfer/` (remote history kept).
+  Contents: k8s manifests + rendered 10-secret.yaml (POC lab values),
+  linux-amd64 agent binary from current main, Ansible role, receiver
+  README with v1.16.4 notes. Image digest `98f471597a39…` = the
+  v1.16.4-content `latest` build; git SHA `51d9bbd`.
+- **Gotcha.** Docker Desktop does not auto-start after a reboot and the
+  first pack run aborted at the image snapshot ("image not found" —
+  actually daemon down). Start Docker Desktop and wait for the daemon
+  before any stage-2/stage-3 flow. Second run went clean.
+- **Reminder.** The pack's secrets are live POC lab values — replace
+  before handing to any real customer.
+
 ## 2026-12-16 (evening) — Stage 2 + Stage 3 shipped; v1.16.3 + v1.16.4; lab cluster fully upgraded
 
 - **Milestones.** Don't Ship Garbage completed early in the session (#67
