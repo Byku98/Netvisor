@@ -305,7 +305,11 @@ def delete_chat(
 ):
     """Delete one chat and its messages."""
     _require_owned_chat(chat_id, db, user)
-    # No FK pragma on SQLite — explicit cleanup.
+    # Explicit child cleanup (issue #2): on SQLite FKs are inert (no PRAGMA
+    # foreign_keys), so this is the only cleanup; on external engines
+    # (NETVISOR_DB_URL, e.g. PostgreSQL) the ondelete=CASCADE FK makes it a
+    # no-op. Kept unconditionally: idempotent on every dialect and the
+    # delete ordering stays dialect-independent.
     db.query(AiChatMessage).filter(AiChatMessage.chat_id == chat_id).delete()
     db.query(AiChat).filter(AiChat.id == chat_id).delete()
     db.commit()

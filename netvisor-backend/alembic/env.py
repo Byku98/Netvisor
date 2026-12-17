@@ -5,14 +5,23 @@ from logging.config import fileConfig
 from sqlalchemy import engine_from_config, pool
 
 from alembic import context
-from src.config import settings
+from src.db.engine import database_url, is_sqlite_url
 from src.db.models import Base
 
 # this is the Alembic Config object
 config = context.config
 
-# Set the database URL from our settings
-config.set_main_option("sqlalchemy.url", f"sqlite:///{settings.db_path}")
+# Set the database URL from the SAME setting the ORM engine uses
+# (NETVISOR_DB_URL, issue #2): set -> the external URL verbatim; unset ->
+# the local sqlite fallback. Re-executed on every alembic command, so the
+# URL is always resolved live from src.config.settings.
+_db_url = database_url()
+config.set_main_option("sqlalchemy.url", _db_url)
+
+# Batch mode is the SQLite ALTER TABLE workaround: render_as_batch is
+# only for sqlite dialects (on server dialects it would force pointless
+# table re-creation instead of in-place ALTERs).
+RENDER_AS_BATCH = is_sqlite_url(_db_url)
 
 # Interpret the config file for Python logging. Skipped when alembic runs
 # IN-PROCESS (src/db/migrations.py sets the "in_process" attribute):
@@ -33,7 +42,7 @@ def run_migrations_offline() -> None:
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
-        render_as_batch=True,  # Required for SQLite ALTER TABLE support
+        render_as_batch=RENDER_AS_BATCH,  # Required for SQLite ALTER TABLE support
     )
 
     with context.begin_transaction():
@@ -52,7 +61,7 @@ def run_migrations_online() -> None:
         context.configure(
             connection=connection,
             target_metadata=target_metadata,
-            render_as_batch=True,  # Required for SQLite ALTER TABLE support
+            render_as_batch=RENDER_AS_BATCH,  # Required for SQLite ALTER TABLE support
         )
 
         with context.begin_transaction():

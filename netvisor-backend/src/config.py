@@ -51,6 +51,14 @@ class Settings(BaseSettings):
     base_dir: Path = Path(__file__).resolve().parent.parent
     data_dir: Path = base_dir / "data"
     db_path: Path = data_dir / "netvisor.db"
+    # External database URL (issue #2): when set, passed VERBATIM to
+    # SQLAlchemy create_engine() and to alembic - the SQLAlchemy dialect
+    # decides the engine (postgresql+psycopg://..., mysql+pymysql://...,
+    # even a remote sqlite:// URL). Empty/unset keeps the zero-config
+    # default above (local SQLite file). PostgreSQL first: the psycopg
+    # driver ships behind the optional extra `pip install .[postgres]`,
+    # NOT as a hard dependency (shared-hosting SQLite installs stay lean).
+    db_url: str = ""
     pcap_dir: Path = data_dir / "pcaps"
     # Content-addressed PCAP blob store (shared across sessions/users;
     # sessions reference blobs via pcap_path). Created lazily on first
