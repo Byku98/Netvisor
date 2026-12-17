@@ -686,6 +686,9 @@ export function NetworkGraph({ topology, elements }: NetworkGraphProps) {
     if (!cy) return;
     if (lastLayoutRef.current === graphLayout) return;
     lastLayoutRef.current = graphLayout;
+    // The layout animates to new positions — a visible tooltip would pin at
+    // stale renderedBoundingBox coords until the animation settles.
+    clearHoverTip();
     cy.layout(getLayoutOptions(graphLayout)).run();
   }, [graphLayout]);
 
