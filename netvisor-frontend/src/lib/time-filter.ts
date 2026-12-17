@@ -42,7 +42,7 @@ export function resolveAnchorEpoch(
   let start = captureStartIso ? new Date(captureStartIso) : new Date();
   if (Number.isNaN(start.getTime())) start = new Date();
   const midnight = Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), start.getUTCDate());
-  return midnight + clockSec;
+  return midnight / 1000 + clockSec;
 }
 
 /** Format an ISO 8601 datetime as a UTC clock (raw string when unparseable). */
