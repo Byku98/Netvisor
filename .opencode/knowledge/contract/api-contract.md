@@ -103,6 +103,9 @@ belong to their session alone. Topology JSON stays per-session
   — bcrypt 72-byte limit (issue #85): `register` passwords over 72 UTF-8
   bytes are rejected with 422 (never 500); an oversize password on `login`
   never authenticates → 401 `Invalid credentials` (no silent truncation).
+  — Google login (issue #89): an ID token with no email claim (missing,
+  empty, or blank) is rejected with 401 `Google account has no email` before
+  any DB access — no email-less Google accounts are created.
 - `GET  /api/users/me/sessions` — auth-required session list
 
 ## AI assistant — one-click analyze + explain (issue #45)
