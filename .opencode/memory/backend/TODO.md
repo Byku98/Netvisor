@@ -127,7 +127,7 @@
 - [ ] #83 — Flaky: test_concurrent_stop_confirmations_finalize_once (discovered by #38 audit) (Todo — P3)
 - [ ] #84 — Agent: one dead capture interface fails the whole multi-interface mission (evidence 2026-12-16 incident) (Todo — P3, The Attic)
 
-- [ ] #2 — External DB: env-driven DB selection (NETVISOR_DB_URL, SQLite fallback) — **In Progress 2026-12-17**, branch `feat/external-db` (worktree NetVisor-nv-db); #3/#4 queued behind it
+- [x] #2 — External DB: env-driven DB selection (NETVISOR_DB_URL, SQLite fallback) (Done — squash-merged 3bbf284 2026-12-17 after the two-axis gate; alembic %-interpolation fix + tech-stack sync in-commit; verified 695 passed/91 skipped + ruff clean)
 - [ ] #3 — External DB: one-shot migration tool (SQLite → external) (Todo — blocked by #2)
 - [ ] #4 — External DB: compose Postgres example + docs (Todo — blocked by #2)
 - [ ] #30 — dialer: `send_pending_offers` awaits `writer.drain()` without a timeout (Todo)
