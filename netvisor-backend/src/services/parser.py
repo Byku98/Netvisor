@@ -24,6 +24,24 @@ try:
 except Exception:  # pragma: no cover
     pass
 
+# Port-based protocol labels (issue #82): the ONLY definition of which
+# ports map to which application protocol label. The scapy parser assigns
+# labels from this table and the tshark filter builder derives its
+# protocol= clauses from the SAME table, so protocol filtering returns
+# identical row sets on both engines: https = TCP port 443 (every frame,
+# handshake included), http = TCP 80/8080, ssh = TCP 22, dns = UDP 53.
+# Order matters: the first matching entry wins (HTTP before HTTPS before
+# SSH), and the tshark clauses exclude earlier entries' ports accordingly.
+TCP_PORT_LABELS: tuple[tuple[str, tuple[int, ...]], ...] = (
+    ("HTTP", (80, 8080)),
+    ("HTTPS", (443,)),
+    ("SSH", (22,)),
+)
+UDP_PORT_LABELS: tuple[tuple[str, tuple[int, ...]], ...] = (
+    ("DNS", (53,)),
+)
+
+
 # ICMP type int → human-readable text (Wireshark-style wording)
 _ICMP_TYPE_NAMES = {
     0: "Echo (ping) reply",
@@ -98,6 +116,19 @@ def _extract_ip_layer(pkt: ScapyPacket) -> tuple[str, str] | None:
     return None
 
 
+def _port_label(
+    table: tuple[tuple[str, tuple[int, ...]], ...],
+    src_port: int | None,
+    dst_port: int | None,
+    default: str,
+) -> str:
+    """First-match-wins port-table label (shared with the tshark filter)."""
+    for label, ports in table:
+        if src_port in ports or dst_port in ports:
+            return label
+    return default
+
+
 def _extract_transport(pkt: ScapyPacket) -> tuple[int | None, int | None, str, dict]:
     """Extract transport layer info (ports, protocol, headers)."""
     src_port = None
@@ -109,7 +140,7 @@ def _extract_transport(pkt: ScapyPacket) -> tuple[int | None, int | None, str, d
         tcp = pkt["TCP"]
         src_port = int(tcp.sport)
         dst_port = int(tcp.dport)
-        protocol = "TCP"
+        protocol = _port_label(TCP_PORT_LABELS, src_port, dst_port, "TCP")
         extra_headers = {
             "flags": _safe_str(tcp.flags),
             "window": int(tcp.window),
@@ -119,22 +150,12 @@ def _extract_transport(pkt: ScapyPacket) -> tuple[int | None, int | None, str, d
             "hdr_len": int(tcp.dataofs) * 4 if tcp.dataofs else 20,
             "payload_len": len(bytes(tcp.payload)),
         }
-        # Detect HTTP on common ports
-        if src_port == 80 or dst_port == 80 or src_port == 8080 or dst_port == 8080:
-            protocol = "HTTP"
-        elif src_port == 443 or dst_port == 443:
-            protocol = "HTTPS"
-        elif src_port == 22 or dst_port == 22:
-            protocol = "SSH"
 
     elif pkt.haslayer("UDP"):
         udp = pkt["UDP"]
         src_port = int(udp.sport)
         dst_port = int(udp.dport)
-        protocol = "UDP"
-        # Detect DNS
-        if src_port == 53 or dst_port == 53:
-            protocol = "DNS"
+        protocol = _port_label(UDP_PORT_LABELS, src_port, dst_port, "UDP")
 
     elif pkt.haslayer("ICMP"):
         icmp = pkt["ICMP"]
