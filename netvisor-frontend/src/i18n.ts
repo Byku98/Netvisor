@@ -429,6 +429,16 @@ const dict = {
     counterChunksApplied: "Chunks applied",
     counterBytesCompressed: "Compressed",
     counterBytesUncompressed: "Uncompressed",
+    counterBytesAgentHint:
+      "Uncompressed bytes captured by the agent, including dropped chunks",
+    counterBytesMissionHint:
+      "Uncompressed bytes of the chunks NetVisor received and applied",
+    counterBytesMergedHint:
+      "Bytes in the packets applied to the merged topology",
+    counterBytesCompressedHint:
+      "Gzip size of the stored chunk files on disk",
+    counterBytesUncompressedHint:
+      "Uncompressed pcap bytes of the received chunks",
     counterRefuseCode: "Refused",
     missionStatePending: "Pending",
     missionStateStarting: "Armed / awaiting start",
@@ -851,6 +861,16 @@ const dict = {
     counterChunksApplied: "Zastosowane fragmenty",
     counterBytesCompressed: "Skompresowane",
     counterBytesUncompressed: "Rozpakowane",
+    counterBytesAgentHint:
+      "Nieskompresowane bajty przechwycone przez agenta, w tym utracone fragmenty",
+    counterBytesMissionHint:
+      "Nieskompresowane bajty fragmentów odebranych i zastosowanych przez NetVisor",
+    counterBytesMergedHint:
+      "Bajty pakietów zastosowanych w scalonej topologii",
+    counterBytesCompressedHint:
+      "Rozmiar po kompresji gzip zapisanych plików fragmentów",
+    counterBytesUncompressedHint:
+      "Nieskompresowane bajty pcap odebranych fragmentów",
     counterRefuseCode: "Odrzucone",
     missionStatePending: "Oczekuje",
     missionStateStarting: "Uzbrojony / oczekuje na start",

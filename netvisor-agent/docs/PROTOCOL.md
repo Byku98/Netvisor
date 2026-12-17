@@ -303,7 +303,9 @@ States: `starting` → `running` → `completed` | `stopped` | `orphaned` | `fai
 `starting` means accepted-and-prepared (two-phase start §3b: awaiting the
 `mission_release`); `running` means the capture is open (the first status
 frame after the release). `bytes` counts uncompressed pcap bytes captured
-(the size-cap metric).
+by the agent, INCLUDING bytes in chunks later dropped (`chunks_dropped` > 0
+— see the capture byte-counter definitions in
+`.opencode/knowledge/contract/api-contract.md`); it is the size-cap metric.
 
 `mission_complete` is the FINAL message of a finished mission — Branch 2's
 finalization signal. It is sent AFTER the terminal `mission_status` and
@@ -332,6 +334,16 @@ EVERY interface of the mission is dead the mission still ends `failed` with
 `failed:<dead interfaces>` (e.g. `failed: wlp1s0: network is down`) and no
 extra state. This is an additive protocol 1 change: the base detail token
 remains the first token and NV persists/serves `detail` as free text.
+
+**Dropped-chunk note (additive, protocol 1, issue #77):** when the agent
+dropped at least one chunk (`chunks_dropped` > 0 — buffer overflow or
+oversize, §4) and the mission ends in a normal terminal state
+(`completed`, `stopped`, `orphaned`), the terminal `detail` keeps the base
+token FIRST and appends `; dropped: <N> chunks` (singular `1 chunk`) — for
+example `size_cap; dropped: 34 chunks` — so a `completed` state never
+silently hides data loss. When both notes apply the stable order is
+`<base>; dropped: <N> chunks; degraded: <iface>: <err>`; a failed mission
+keeps its failure detail. NV persists/serves `detail` as free text.
 
 ## 4. Chunks and acks
 

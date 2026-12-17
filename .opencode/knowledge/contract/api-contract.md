@@ -284,7 +284,20 @@ ownership — foreign or missing ids answer 404, no existence leak):
   chunks_dropped, detail` — whichever the frame carried) and/or
   mission_refuse (`refuse_code, refuse_detail`), or the arm-phase
   failure (`detail: "did not arm within {N}s"`, issue #16); null until
-  reported.
+  reported. The agent appends `; dropped: <N> chunks` to its terminal
+  `detail` when chunks were dropped (PROTOCOL.md §3, issue #77) and NV
+  keeps it verbatim in task `detail.detail` and the `mission_complete`
+  audit row.
+  Capture byte counters (issue #77 — four distinct quantities, never
+  interchangeable): agent task-detail `bytes` = UNCOMPRESSED pcap bytes
+  captured on the host, INCLUDING chunks the agent later dropped; mission
+  / SSE `bundled_bytes` = UNCOMPRESSED pcap bytes of the chunks NV
+  received and applied (acked chunks only); SSE `counters.chunk_bytes` =
+  COMPRESSED gzip bytes of the stored chunk files on disk (all stored
+  chunks, orphaned hosts included); the merged session = all stored chunks
+  of the mission merged into one pcap(ng), so its size differs from the
+  gzip chunk bytes and from `bundled_bytes` (container/merge formatting).
+  Agent drops also produce an `agent_chunks_dropped` audit row.
 - `GET  /api/capture/missions` — the caller's own missions, newest first.
 - `GET  /api/capture/missions/{id}` — detail, 404 own-only.
 - `POST /api/capture/missions/{id}/stop` — records the stop REQUEST:

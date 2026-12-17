@@ -125,7 +125,7 @@ export function MissionDetail({
         )}
 
         <div className="flex flex-wrap items-center gap-4 text-xs">
-          <span className="text-zinc-500">
+          <span className="text-zinc-500" title={t("counterBytesMissionHint")}>
             {t("counterBytes")}:{" "}
             <span className="text-zinc-300">{formatBytes(mission.bundled_bytes)}</span>
           </span>

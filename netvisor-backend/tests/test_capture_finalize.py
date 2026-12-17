@@ -698,6 +698,46 @@ class TestCounterReconciliation:
             # Mismatch logged, finalize not blocked.
             assert any("counter mismatch" in r.getMessage() for r in caplog.records)
 
+    def test_dropped_note_detail_persisted_and_served(
+        self, dialer_env, db, user, client
+    ):
+        """The agent's terminal detail suffix ("size_cap; dropped: N
+        chunks") is persisted verbatim on the task and served by the
+        mission API (issue #77)."""
+        _, token = user
+        cn = _unique_cn()
+        chunk_bodies = {0: _chunk_gz([F_A_B])}
+        with FakeAgent(
+            cn,
+            auto_complete=True,
+            chunk_plan=[0],
+            chunk_bodies=chunk_bodies,
+            complete_stats={
+                "detail": "size_cap; dropped: 34 chunks",
+                "chunks_sent": 1,
+                "chunks_dropped": 34,
+            },
+        ) as agent:
+            _make_dial_agent(db, cn, agent.port)
+            resp = client.post(
+                "/api/capture/missions",
+                json=_mission_body(cn, "dropped note detail test"),
+                cookies=_auth_cookie(token),
+            )
+            mission_id = resp.json()["id"]
+            wait_until(
+                lambda: _latest_mission(cn).session_id is not None,
+                message="mission did not finalize",
+            )
+            task = _latest_task(cn)
+            assert task.agent_stats["detail"] == "size_cap; dropped: 34 chunks"
+            resp = client.get(
+                f"/api/capture/missions/{mission_id}", cookies=_auth_cookie(token)
+            )
+            detail = resp.json()["tasks"][0]["detail"]
+            assert detail["detail"] == "size_cap; dropped: 34 chunks"
+            assert detail["chunks_dropped"] == 34
+
     def test_status_counters_persisted_on_the_task(
         self, dialer_env, db, user, client
     ):
