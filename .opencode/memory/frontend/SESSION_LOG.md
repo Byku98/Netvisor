@@ -13,7 +13,37 @@ and never interpret a "disappeared feature" as lost work before checking
 `git branch --show-current`.
 ---
 
+## 2026-12-17 — Plumbing & Wires FE slices (AI analyze UI + host tooltips)
+
+> Backend-owned milestone session; the full milestone story (7 issues,
+> gates, gotchas) lives in the BE session log, same date.
+
+- **Done.** Two FE slices shipped through the two-axis gate:
+  - #45 FE `cbea7fe` (feat/ai-analyze-ui): analyzeSession/Stream/Node +
+    explainPacket API calls, new `AIAnalysisPanel` + `aiAnalysis.store`
+    (own panel, never the chat store), new `panelShared.ts`/`markdown.ts`
+    extractions shared with the chat panel, triggers in the AI panel
+    header / stream-focus row / NodeDetails / PacketDetails, EN+PL i18n
+    (incl. fixing the pre-existing hardcoded drag-to-resize title),
+    error UX per contract (401 sign-in, 429 Retry-After, 403 detail).
+  - #49 FE `6b2b88c` (ux/host-tooltips): hand-rolled Cytoscape hover
+    tooltip overlay (no new dep; cleared on pan/zoom/layout/destroy),
+    "Google device (conf 0.7)" + "known as laptop-01 (DHCP, conf 0.9)"
+    copy, NodeDetails hostname-evidence section, `lib/host-evidence.ts`
+    helpers, EN+PL; null-guarded for pre-#49 cached topologies.
+- **Verification.** Both slices: `npx tsc --noEmit` exit 0 + `npx vite
+  build` clean in their own worktrees; NodeDetails.tsx conflicted between
+  the two parallel FE branches at merge (both intents kept by hand) and
+  the merged tree was tsc+build-verified before the squash.
+- **Gotcha.** Two parallel FE agents on SEPARATE worktrees still collided
+  at the FILE level on merge (NodeDetails/i18n) - not a checkout problem,
+  but plan FE slices that touch shared detail surfaces sequentially or
+  expect hand-merges.
+- **Branch state.** main @ `cbea7fe`, clean, synced; all six milestone
+  worktrees removed; merged local branches deleted per convention.
+
 ## 2026-12-16 (evening) — v1.16.4 shipped; capture UX rounds + manifest read-only
+
 
 > Backend-owned release session; full story (stage completion, lab
 > cluster upgrade, incident root cause, gotchas) lives in the BE session

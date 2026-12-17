@@ -26,6 +26,8 @@ Work on `fix/`, `ux/`, `feat/` or `refactor/` branches — one logical change pe
 
 ## Open items (indexed by issue)
 
+- [x] #45 FE — AI analyze/Explain UI (Done — merged cbea7fe, 2026-12-17; AIAnalysisPanel + panelShared extraction + four triggers + EN/PL)
+- [x] #49 FE — Host classification '?' tooltips (Done — merged 6b2b88c, 2026-12-17; hover overlay + NodeDetails evidence section + host-evidence lib + EN/PL)
 - [x] #52 — Manifest-approval UI affordance (Done — merged 5a04318, 2026-12-16)
 - [ ] #53 — Post-completion mission flow (needs-triage — NEEDS USER THINKING)
 - [ ] #54 — Manual QA pass: enterprise / personal AI key modes (Todo)

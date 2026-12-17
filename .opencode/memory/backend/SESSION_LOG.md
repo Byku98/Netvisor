@@ -3,6 +3,65 @@
 Running log of work sessions for the NetVisor backend.
 Read this file at the start of every session for context.
 
+## 2026-12-17 — 🚰 Plumbing & Wires milestone COMPLETE (all 7 issues + 1 bonus bug)
+
+- **Done.** Full milestone fired as six parallel worktree streams, every branch
+  through the two-axis review gate (Standards + Spec reviewer subagents) with
+  findings fixed or explicitly waived, every implementer claim independently
+  re-verified by the orchestrator before merge:
+  - #2 external-DB selection `3bbf284` (NETVISOR_DB_URL verbatim, sqlite
+    fallback byte-identical; gate found + fixed an alembic % interpolation
+    crash on percent-encoded URLs; tech-stack ground truth synced in-commit)
+  - #3 one-shot migration tool `7b28d6d` (scripts/migrate_db.py;
+    metadata-derived ALL-11-table copy - the issue's 7-table list predated
+    the capture tables; upfront head-stamp guard; PG sequence reset)
+  - #4 compose Postgres + docs `dae7d41` (commented db service verified both
+    ways; live e2e: populated sqlite -> Postgres migration + sequence reset
+    PROVEN on a throwaway postgres:17-alpine - this check discovered #86)
+  - #45 AI analyze/explain `bacf63e` (BE) + `cbea7fe` (FE AIAnalysisPanel +
+    4 triggers + panelShared extraction); #45 auto-closed by the squash and
+    REOPENED mid-session for the FE counterpart - closed again after the FE
+    merge; contract AI section synced in-commit
+  - #49 host classification `241f500` (BE: hostname evidence fold DHCP/mDNS/
+    NBNS-RFC1002/DNS + 5 optional node fields) + `6b2b88c` (FE '?' tooltips);
+    gate's real correctness find: live-delta re-send missed trail-only
+    evidence changes - fixed via an evidence fingerprint + pinning test
+  - #46 env parametrization audit `f13fa65` (8 new vars, derived-path
+    validator fix, blank-env-means-unset; full 24-item audit table posted as
+    the evidence comment on the issue - the "audit not evidenced" gap)
+  - #36 external-CA `b5feb97` (auto|external switch, pending-CSR operator
+    queue + endpoints, dialer cert via config, NV-never-touches-CA-key
+    enforced structurally, docs/CAPTURE_PKI.md, real-TLS loopback test)
+  - #85 (P1, filed from the #44 audit): bcrypt >72-byte password 500s
+    register AND login - NOT fixed yet; #44 audit slice `607938a` (36
+    fixture-free tests, refresh endpoint deliberately dropped per user)
+  - #86 `4ff98a8` (bonus): boolean server_default '0' broke fresh-Postgres
+    upgrade head at e6f7a8b9c0d1 - fixed same-day incl. the ORM twin,
+    verified live on fresh Postgres + fresh sqlite
+- **Verification.** Milestone integration on main: backend 947 passed/91
+  fixture-skipped, ruff clean; frontend tsc exit 0, vite build clean. The
+  known #83 flake (test_concurrent_stop_confirmations_finalize_once) fired
+  transiently in ~4 xdist runs across the day - always passed standalone and
+  on full re-runs; still open as #83.
+- **Gotchas.** (1) Squash-merge requires the branch COMMITS - an uncommitted
+  worktree fix silently drops out of the squash (caught by the #86 reviewer:
+  "diff empty"); same for knowledge-file edits made directly in a worktree -
+  commit them ON the branch or make them on main. (2) A squash commit's
+  "Closes #N" auto-closes the issue even when the issue bundles later slices
+  - #45 had to be reopened mid-milestone; for multi-slice issues reference
+  the issue WITHOUT "Closes" until the last slice lands. (3) PowerShell `;`
+  chains run the NEXT command even when the squash failed - the #45 branch
+  deletion fired mid-conflict; recovered from origin. (4) The shared venv is
+  an editable install of the MAIN checkout: scripts run as FILES from other
+  cwds import the wrong src - use `python -c "exec(open(...))"` or
+  pytest/pythonpath.
+- **Not shipped / next.** v1.17.0 release round NOT started (needs user OK -
+  WARN+WAIT); lab-cluster rollout of the new image after release. Pending
+  user decisions: GA4 README mechanism mention (waive or strip), #85's
+  sibling email-less-Google-token 500 (file + priority), turnkey
+  postgres-flavored image follow-up (gate recommendation from #4). The Attic
+  (#84, #34) untouched. Version coupling: vendor PoC still 1.16.0 agents.
+
 ## 2026-12-16 — Stage 2 (Don't Ship Garbage) complete; v1.16.3 shipped
 
 - **Done.** #67 closed (user-confirmed resolved). #42 parity harness merged

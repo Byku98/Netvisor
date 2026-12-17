@@ -76,8 +76,7 @@
   `v1.16.3-3-g62beb1d` (config buffer raised to 8 MiB; backups kept as
   `.v1.16.0.bak`). The vendor PoC still runs 1.16.0 agents — joint
   NV+agent redeploy required there before further capture testing.
-- main @ `ac3bad5` (v1.16.4 tag re-point) — stage-2/3 merges + UX rounds
-  logged in the session log.
+- main @ `cbea7fe` — **🚰 Plumbing & Wires COMPLETE 2026-12-17:** #2/#3/#4 external-DB chain (3bbf284/7b28d6d/dae7d41), #45 AI analyze BE+FE (bacf63e/cbea7fe), #49 host classification BE+FE (241f500/6b2b88c), #46 env audit (f13fa65), #36 external-CA (b5feb97), #86 Postgres boolean fix (4ff98a8) — every branch through the two-axis gate, every claim independently verified. Milestone integration: backend 947 passed/ruff clean, tsc 0, vite build clean. Release round (v1.17.0) NOT started — WARN+WAIT pending.
 
 ## Open items (indexed by issue)
 
@@ -97,7 +96,7 @@
 - [x] #42 — Packet engine parity harness + CI wiring (Done — merged e674798 2026-12-16; follow-up #82)
 - [ ] #43 — Quick-filter backlog: retransmissions/errors + new-hosts (Todo)
 - [x] #44 — Auth hardening: refresh-token rotation + auth test review (Done 2026-12-17 — refresh endpoint DROPPED per user decision on the issue, single 7-day httpOnly cookie stands; audit-only slice merged 607938a: 36 fixture-free tests + coverage matrix; two bugs found and filed: #85 P1 bcrypt >72-byte 500 + email-less-Google-token 500)
-- [x] #45 — AI analyze endpoints (session/stream/node) + explain-packet — backend slice Done (merged bacf63e 2026-12-17 after gate: 800 passed; API contract AI section in-commit). FE counterparts (Explain button + one-click insights UI) remain — tracked under #45, reopened
+- [x] #45 — AI analyze endpoints (session/stream/node) + explain-packet (Done 2026-12-17 — backend bacf63e + FE cbea7fe, both after gate; FE: AIAnalysisPanel + four triggers, panelShared extraction, i18n EN/PL, errors per contract; contract AI section in-commit)
 - [x] #46 — Full NETVISOR_* env parametrization audit (Done — merged f13fa65 2026-12-17 after gate: 709 passed/91 skipped; 8 new vars + derived-path validator fix + blank-as-unset semantics; full 24-item audit table recorded as an evidence comment on the issue; conftest pins the new vars)
 - [x] #36 — External-CA mode: config switch + dialer client cert + rotation docs (Done — merged b5feb97 2026-12-17 after gate: 700 passed/91 skipped incl. real-TLS loopback test; NETVISOR_CAPTURE_CA_MODE auto|external, pending-CSR operator queue, dialer cert via config, docs/CAPTURE_PKI.md)
 - [ ] #47 — Deployment targets B (VPS) + C (demo tunnel) (Todo)
@@ -124,6 +123,7 @@
 ## Already tracked (no new issue — reference only)
 
 - [ ] #82 — protocol=https/http/ssh filter results diverge between engines (surfaced by #42 parity harness) (Todo — P2)
+- [x] #86 — Migration e6f7a8b9c0d1: server_default 0 on Boolean breaks fresh-Postgres alembic upgrade (Fixed 2026-12-17 — merged 4ff98a8 same-day incl. the ORM twin in models.py; verified fresh Postgres + fresh sqlite upgrade head live)
 - [ ] #83 — Flaky: test_concurrent_stop_confirmations_finalize_once (discovered by #38 audit) (Todo — P3)
 - [ ] #84 — Agent: one dead capture interface fails the whole multi-interface mission (evidence 2026-12-16 incident) (Todo — P3, The Attic)
 
