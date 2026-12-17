@@ -3,6 +3,29 @@
 Running log of work sessions for the NetVisor backend.
 Read this file at the start of every session for context.
 
+## 2026-12-17 (night, addendum 2) — #6 merged (smoke 429-tolerant)
+
+- **#6** merged `1dfad26` (squash of `fix/smoke-429-handling`: fd0516b +
+  review fixes 8a6bb62 zero-floor/cap + 809ede8 base-10 Retry-After) — gate
+  first pass FAIL (blocking B1: Retry-After: 0 -> wait_s=0 -> budget never
+  drained -> infinite hammer loop; reviewer reproduced), fixed, re-check
+  PASS / PASS-WITH-NOTES (B1/N1/N2 resolved).
+  - 90s + 0-30s jitter settle; a 429 never consumes an attempt: Retry-After
+    default 120, cap 300, zero/non-positive -> 120, base-10; shared 600s
+    429 budget + per-probe cap 5 waits.
+  - PASS/FAIL/RATE_LIMITED: real failures (old version/unreachable) FAIL
+    exit 1; blind full-429 probe INCONCLUSIVE + ::warning:: + summary manual
+    verification note, exit 0.
+  - smoke timeout 20 -> 30 min (worst-case sleep 1500s).
+  - Verified via YAML parse + bash -n + stub-server simulations (orchestrator
+    edge harness + reviewer's independent harness).
+  - Closed; board Done; labels bug + P3 (needs-triage removed).
+- **The Attic now 3 open, ALL need user direction**: #61 (responsive layout +
+  routing — product call), #58 (packet decryption, parked branch, big),
+  #47 (deployment targets B/C — needs VPS). Sanding the Edges holds #88
+  (tag-vs-APP_VERSION check in Gates, small) + #90 (resolveAnchorEpoch fix,
+  one-liner) ready if wanted.
+
 ## 2026-12-17 (night, addendum) — #59 merged (vitest FE gate), #90 filed
 
 - **#59** merged `770142f` (gate Standards PASS, Spec PASS-WITH-NOTES): vitest
