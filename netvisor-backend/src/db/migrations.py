@@ -45,12 +45,13 @@ def run_auto_migrations() -> None:
         # any working directory.
         ini_path = settings.base_dir / "alembic.ini"
         cfg = Config(str(ini_path))
-        # env.py reads the DB URL from src.config.settings, so this targets
-        # the SAME database the app uses (NETVISOR_DB_PATH / data dir).
-        # The in_process attribute tells env.py to skip its fileConfig()
-        # call — applying alembic's logging config in-process would clobber
-        # the app's logging (disables the netvisor.* loggers and replaces
-        # the root handler). Standalone CLI runs are unaffected.
+        # env.py resolves the DB URL from src.config.settings (via
+        # src.db.engine.database_url), so this targets the SAME database
+        # the app uses (NETVISOR_DB_URL when set, the local data dir
+        # otherwise). The in_process attribute tells env.py to skip its
+        # fileConfig() call — applying alembic's logging config in-process
+        # would clobber the app's logging (disables the netvisor.* loggers
+        # and replaces the root handler). Standalone CLI runs are unaffected.
         cfg.attributes["in_process"] = True
         # Fresh-deploy insurance: alembic does not create the DB's parent
         # directory (e.g. a new named volume mount point).

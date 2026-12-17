@@ -28,6 +28,13 @@ dev = [
     "httpx>=0.27.0",
     "ruff>=0.5.0",
 ]
+# External database driver (issue #2): NOT a hard dependency - SQLite
+# installs stay lean. Install it to target an external PostgreSQL via
+# NETVISOR_DB_URL:
+#   pip install .[postgres]
+postgres = [
+    "psycopg[binary]>=3.1.0",
+]
 
 [build-system]
 requires = ["setuptools>=68.0"]

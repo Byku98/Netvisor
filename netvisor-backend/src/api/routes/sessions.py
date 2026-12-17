@@ -208,7 +208,12 @@ def delete_session(
     pcap_path = session.pcap_path
     topo_path = session.topology_json_path
 
-    # Delete chats + messages (no FK pragma on SQLite — explicit cleanup)
+    # Delete chats + messages explicitly BEFORE the parent row (issue #2):
+    # on SQLite FKs are inert (no PRAGMA foreign_keys), so this is the only
+    # cleanup; on external engines (NETVISOR_DB_URL, e.g. PostgreSQL) the
+    # ondelete=CASCADE FKs fire on the parent delete instead, making these
+    # statements a no-op. Kept unconditionally: idempotent on every dialect
+    # and the delete ordering stays dialect-independent.
     db.query(AiChatMessage).filter(AiChatMessage.session_id == session_id).delete()
     db.query(AiChat).filter(AiChat.session_id == session_id).delete()
 

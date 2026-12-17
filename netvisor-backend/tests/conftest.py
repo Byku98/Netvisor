@@ -48,6 +48,10 @@ os.environ["NETVISOR_LLM_API_KEY"] = ""
 # GA4 analytics OFF by default in tests (demo-only setting; tests that
 # exercise it monkeypatch settings.ga4_measurement_id explicitly).
 os.environ["NETVISOR_GA4_MEASUREMENT_ID"] = ""
+# Engine selection (issue #2): tests exercise the sqlite fallback path;
+# a NETVISOR_DB_URL exported in the developer's shell would otherwise
+# redirect every test run's DB connection.
+os.environ["NETVISOR_DB_URL"] = ""
 os.environ["NETVISOR_JWT_SECRET"] = "test-secret"
 # Slice 4: the background orphan sweeper (owned by the dialer thread) is
 # DISABLED in tests — tests that exercise orphan handling call
