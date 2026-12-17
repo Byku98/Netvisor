@@ -102,6 +102,36 @@ Then open `https://netvisor.tomaszbyczek.pl` — upload `test_drop.pcapng`.
   `NETVISOR_LOG_STDOUT=false` in `/backend/.env` (see §4) to keep it
   file-only here. No rotation yet — keep an eye on the file size.
 
+## External database (optional)
+
+Every install defaults to a local SQLite file (`NETVISOR_DB_PATH`).
+Setting `NETVISOR_DB_URL` redirects the whole app — ORM engine **and**
+Alembic — to any SQLAlchemy URL (e.g. `postgresql+psycopg://...`) and
+overrides the SQLite file entirely; the on-disk stores keep holding the
+uploaded PCAPs, the pcapstore and the topology JSON either way.
+
+When you'd want it: several app instances sharing one database, a
+database managed (and backed up) by dedicated tooling or another team, or
+keeping the web host disposable. Whether the hosting plan even offers a
+reachable PostgreSQL database decides this on shared hosting — container
+deployments are the natural fit (the compose file ships a commented
+`db` service to uncomment, including the one-line image extension for
+the psycopg driver). Shared-hosting prod keeps SQLite.
+
+**The backup story changes with the engine:**
+
+- **SQLite (default)** — the database IS one file: stop the app (or take
+  a `sqlite3 ... ".backup"` snapshot to avoid a mid-write copy), copy
+  `netvisor.db` somewhere safe, restore by copying it back. No tooling.
+- **PostgreSQL (external)** — a file copy no longer applies: the data
+  lives inside the database server. Back up with `pg_dump` (restore by
+  piping the dump into `psql`) or the host's point-in-time snapshots.
+  Whatever backs the database up now owns the restore path — verify it
+  before you need it.
+
+Moving a live install between engines, including the one-shot tool:
+[Move to an external database](../netvisor-backend/README.md#move-to-an-external-database-one-shot-migration-tool).
+
 ## Rollback (pipeline era — releases deploy via `.github/workflows/release.yml`)
 
 Every tag's GitHub Release keeps both deploy artifacts permanently
