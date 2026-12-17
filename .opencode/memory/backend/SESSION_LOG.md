@@ -3,6 +3,21 @@
 Running log of work sessions for the NetVisor backend.
 Read this file at the start of every session for context.
 
+## 2026-12-17 (night, addendum) — #59 merged (vitest FE gate), #90 filed
+
+- **#59** merged `770142f` (gate Standards PASS, Spec PASS-WITH-NOTES): vitest
+  4.0.18 jsdom + RTL + jest-dom (pinned for Node 20 CI), vite.config test block
+  + src/test/setup.ts, scripts test/test:watch; 17 starter tests in 5 files;
+  release Gates job renamed `Gates (ruff + pytest + tsc + vitest)` and runs
+  `npx vitest run` (a failing FE test now blocks build/deploy). ESLint decision:
+  skipped (optional; recorded on the issue). Closed, board Done. Note: vitest
+  4.0.18 nests Vite 7 while the app builds on Vite 8 — a future bump to ^4.1.x
+  dedupes (not filed).
+- **#90 filed** (bug, P2, Sanding the Edges): pre-existing `resolveAnchorEpoch`
+  ms/s mix found while writing #59 tests; pinning test annotated; fix small.
+- **The Attic remaining after #59 (4 open)**: #6 (smoke 429 flake — in flight
+  next), #61 (needs product call), #58 (parked branch, big), #47 (needs a VPS).
+
 ## 2026-12-17 (night) — v1.17.1 SHIPPED; Attic sweep: #89 + #84 + #64 merged; next #59/#6
 
 - **v1.17.1 SHIPPED** — tag v1.17.1 -> release run 50114107125 ALL GREEN
