@@ -7,6 +7,20 @@ from pydantic import BaseModel
 
 # --- Node & Edge data (inside Cytoscape { data: ... } wrapper) ---
 
+
+class HostnameEvidence(BaseModel):
+    """One hostname-candidate observation trail entry (issue #49 M1/M2).
+
+    `source` is where the claim was seen: dhcp (option 12),
+    mdns_a/mdns_aaaa/mdns_srv/mdns_ptr/mdns_query, nbns (registration or
+    answer), dns_answer/dns_ptr/dns_query. confidence is 0.0-1.0.
+    """
+
+    name: str
+    source: str
+    confidence: float
+
+
 class NetworkNodeData(BaseModel):
     """Matches frontend NetworkNode interface."""
 
@@ -16,6 +30,13 @@ class NetworkNodeData(BaseModel):
     totalPackets: int
     totalBytes: int
     protocols: list[str]
+    # --- Host classification M1/M2 (issue #49) — optional so pre-#49
+    # cached topology JSONs keep loading (defaults serialize as null).
+    vendor: str | None = None  # resolved manufacturer ("Google, Inc.")
+    confidence: float | None = None  # device-type ladder confidence
+    hostname: str | None = None  # best-evidence candidate name
+    hostnameConfidence: float | None = None  # of the best candidate
+    hostnameEvidence: list[HostnameEvidence] | None = None  # ranked trail
 
 
 class NetworkEdgeData(BaseModel):

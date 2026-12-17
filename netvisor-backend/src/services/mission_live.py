@@ -75,11 +75,18 @@ from src.services import capture_audit, chunk_ingest, mission_service
 # chunk directory, so it must use the exact same sanitization.
 from src.services.chunk_ingest import safe_component
 from src.services.device_classifier import (
+    DeviceProfile,
     IpBehavior,
     accumulate_packet,
-    classify_behaviors,
+    profile_behaviors,
+)
+from src.services.hostnames import (
+    IpHostnameEvidence,
+    evidence_fingerprint,
+    fold_hints,
 )
 from src.services.parser import RawPacket, parse_pcap_bytes
+from src.services.topology import node_extra_fields
 
 log = get_logger("mission_live")
 
@@ -107,6 +114,10 @@ class MissionGraphState:
     protocol_counts: dict[str, int] = field(default_factory=dict)
     # Per-IP behavior for the device classifier (accumulate_packet).
     behaviors: dict[str, IpBehavior] = field(default_factory=dict)
+    # Per-IP hostname evidence (issue #49 M1) — hints folded per packet
+    # exactly like behaviors, so a re-derived graph is identical to a
+    # session build over the same packets.
+    hostnames: dict[str, IpHostnameEvidence] = field(default_factory=dict)
     total_packets: int = 0
     total_bytes: int = 0
     min_ts: float | None = None
@@ -155,11 +166,35 @@ def apply_packets(
         state.min_ts = ts if state.min_ts is None else min(state.min_ts, ts)
         state.max_ts = ts if state.max_ts is None else max(state.max_ts, ts)
         accumulate_packet(state.behaviors, pkt)
+        # Fold the packet's hostname hints (issue #49 M1) and re-report
+        # every REAL node whose SERIALIZED evidence changed — the SSE
+        # delta must re-send that node so the live graph's evidence stays
+        # consistent with a from-scratch session build. The fingerprint
+        # covers the whole serializeable evidence (ranked trail + the
+        # vendor class), not just the best candidate: a new weaker
+        # candidate or a source/confidence change on an existing entry
+        # must re-report the node too. Hint targets that are not packet
+        # endpoints have no node yet; their evidence is stored and
+        # surfaces when the IP starts talking.
+        before = {
+            target: evidence_fingerprint(state.hostnames.get(target))
+            for target in {hint[2] for hint in pkt.name_hints}
+        }
+        fold_hints(state.hostnames, pkt.name_hints)
+        touched_nodes.update(
+            hint[2]
+            for hint in pkt.name_hints
+            if hint[2] in state.node_packets
+            and evidence_fingerprint(state.hostnames.get(hint[2]))
+            != before[hint[2]]
+        )
     return touched_nodes, touched_edges
 
 
-def _classification(state: MissionGraphState) -> dict[str, tuple[str, float]]:
-    """Fresh per-IP device types for the CURRENT behavior state.
+def _classification(
+    state: MissionGraphState,
+) -> dict[str, DeviceProfile]:
+    """Fresh per-IP device profiles for the CURRENT behavior state.
 
     ttl_values stay in FIRST-SEEN packet order (no sort): classify_all —
     the engine build_topology runs over the packet list — counts the
@@ -172,18 +207,20 @@ def _classification(state: MissionGraphState) -> dict[str, tuple[str, float]]:
     — so each path always replays its own ttl sequence identically, the
     same first-seen semantics classify_all gives build_topology.
     """
-    return classify_behaviors(state.behaviors)
+    return profile_behaviors(state.behaviors, state.hostnames)
 
 
-def _node_element(state: MissionGraphState, ip: str, types: dict) -> CytoscapeNode:
+def _node_element(state: MissionGraphState, ip: str, profiles: dict) -> CytoscapeNode:
+    profile = profiles.get(ip)
     return CytoscapeNode(
         data=NetworkNodeData(
             id=ip,
             label=ip,
-            type=types.get(ip, ("unknown", 0.0))[0],
+            type=profile.device_type if profile else "unknown",
             totalPackets=state.node_packets[ip],
             totalBytes=state.node_bytes[ip],
             protocols=sorted(state.node_protocols[ip]),
+            **node_extra_fields(ip, profiles, state.hostnames),
         )
     )
 
@@ -206,9 +243,9 @@ def _edge_element(state: MissionGraphState, src: str, dst: str) -> CytoscapeEdge
 def topology_elements(state: MissionGraphState) -> dict:
     """Cytoscape elements dict, nodes and edges both id-sorted (the merge
     order of agents must never leak into the rendered element order)."""
-    types = _classification(state)
+    profiles = _classification(state)
     nodes = [
-        _node_element(state, ip, types) for ip in sorted(state.node_packets)
+        _node_element(state, ip, profiles) for ip in sorted(state.node_packets)
     ]
     edges = [_edge_element(state, *pair) for pair in sorted(state.edge_data)]
     return CytoscapeElements(nodes=nodes, edges=edges).model_dump()

@@ -13,6 +13,7 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 
 from src.logging import get_logger
+from src.services.hostnames import IpHostnameEvidence, dhcp_vendor_hint
 from src.services.parser import RawPacket
 
 log = get_logger("classifier")
@@ -1669,6 +1670,34 @@ def _lookup_manuf(mac: str) -> tuple[str, float] | None:
     return None
 
 
+# Module-level cache: MAC prefix → vendor name (None = no manuf entry).
+# Loaded alongside the manuf DB, never per call.
+_MANUF_VENDOR_CACHE: dict[str, str | None] = {}
+
+
+def _lookup_vendor(mac: str) -> str | None:
+    """The manufacturer name of a real MAC from scapy's manuf DB
+    (e.g. "Google, Inc.") — independent of the device-type keywords, so
+    an unknown-for-typing vendor still surfaces on the node. Cached per
+    prefix; None for broadcast/multicast/local MACs and DB misses."""
+    if not _is_real_mac(mac) or len(mac) < 8:
+        return None
+    prefix = mac[:8]
+    if prefix in _MANUF_VENDOR_CACHE:
+        return _MANUF_VENDOR_CACHE[prefix]
+    vendor: str | None = None
+    db = _get_manuf_db()
+    if db is not None:
+        try:
+            if prefix.upper() in db:
+                short, long_name = db.lookup(mac)
+                vendor = (long_name or short).strip() or None
+        except Exception:
+            vendor = None
+    _MANUF_VENDOR_CACHE[prefix] = vendor
+    return vendor
+
+
 def _lookup_oui(mac: str) -> tuple[str, float] | None:
     """Look up device type by MAC OUI prefix (first 3 bytes).
 
@@ -1686,6 +1715,23 @@ def _lookup_oui(mac: str) -> tuple[str, float] | None:
 
 
 # ── Per-IP Behavior Tracking ───────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class DeviceProfile:
+    """The classification verdict for one IP, in full detail.
+
+    device_type/confidence are the existing ladder's outputs; vendor is
+    the resolved manufacturer (scapy manuf DB first, DHCP vendor class
+    fallback) or None. Exposed to the FE via the topology schema
+    (issue #49 M2) — the ladder itself is UNCHANGED by hostname evidence
+    (the behavioral-model rewrite is explicitly deferred, issue #49 L).
+    """
+
+    device_type: str
+    confidence: float
+    vendor: str | None = None
+
 
 @dataclass
 class IpBehavior:
@@ -1800,12 +1846,17 @@ def classify_device(ip: str, behavior: IpBehavior) -> tuple[str, float]:
     # Check cache first
     if ip in _classification_cache:
         return _classification_cache[ip]
-    result = _classify_device_uncached(ip, behavior)
+    profile = _classify_device_uncached(ip, behavior)
+    result = (profile.device_type, profile.confidence)
     _classification_cache[ip] = result
     return result
 
 
-def _classify_device_uncached(ip: str, behavior: IpBehavior) -> tuple[str, float]:
+def _classify_device_uncached(
+    ip: str,
+    behavior: IpBehavior,
+    hostname_evidence: IpHostnameEvidence | None = None,
+) -> DeviceProfile:
     """The classification ladder proper — no global cache involved.
 
     Split from classify_device so the live mission merger can RE-classify
@@ -1837,7 +1888,7 @@ def _classify_device_uncached(ip: str, behavior: IpBehavior) -> tuple[str, float
         and behavior.arp_mentions > 0
         and behavior.protocols <= {"ARP"}
     ):
-        return ("arp", 0.5)
+        return DeviceProfile("arp", 0.5)
 
     # ── Step 2: Header/behavior analysis ──
 
@@ -1936,8 +1987,22 @@ def _classify_device_uncached(ip: str, behavior: IpBehavior) -> tuple[str, float
         final_type = behavior_type
         final_confidence = behavior_confidence
 
+    # ── Vendor resolution (issue #49 M2) ──
+    # First real MAC with a manuf DB entry wins (sorted = deterministic,
+    # same discipline as the type ladder). DHCP option 60 vendor class
+    # fills the gap when no MAC vendor resolved.
+    vendor: str | None = None
+    for mac in sorted(behavior.macs):
+        vendor = _lookup_vendor(mac)
+        if vendor:
+            break
+    if vendor is None and hostname_evidence is not None:
+        vendor_class = hostname_evidence.vendor_class
+        if vendor_class:
+            vendor = dhcp_vendor_hint(vendor_class)
+
     # ── Cache and return ──
-    return final_type, final_confidence
+    return DeviceProfile(final_type, final_confidence, vendor)
 
 
 def _local_prefix(ip: str) -> str | None:
@@ -1952,47 +2017,77 @@ def _local_prefix(ip: str) -> str | None:
     return ".".join(parts[:3])
 
 
-def classify_behaviors(
+def _profile_results(
     behaviors: dict[str, IpBehavior],
-) -> dict[str, tuple[str, float]]:
-    """Classify from PRE-AGGREGATED per-IP behaviors (no cache writes,
-    no mutation of the input).
+    hostnames: dict[str, IpHostnameEvidence] | None,
+) -> dict[str, DeviceProfile]:
+    """Shared tail of the classification entry points: infer the dominant
+    (local) subnet, strip MAC evidence from non-local IPs (it belongs to
+    the router, not them), and run the uncached ladder per IP.
 
-    Shared tail of classify_all, public for the live mission merger: it
-    keeps the behavior aggregates incrementally (accumulate_packet) and
-    re-runs classification over the WHOLE map on every apply batch —
-    types may legitimately change as evidence accumulates, so caching
-    would freeze a first-chunk first impression. Same dominant-subnet
-    inference and ladder as classify_all, therefore the same results for
-    the same behavior state. Non-dominant-subnet IPs are classified from
-    a COPY with MAC evidence removed (dataclasses.replace) — the caller's
-    aggregates stay intact, so a later re-classification after the
-    dominant subnet shifts still sees the full MAC evidence.
+    MAC/OUI evidence is only trusted for IPs in the dominant subnet:
+    for remote IPs we only ever observe the router's MAC as L2 next-hop,
+    never the remote host's own MAC. The input aggregates are never
+    mutated (stripping happens on a COPY via dataclasses.replace), so a
+    live mission re-classification after the dominant subnet shifts
+    still sees the full MAC evidence.
     """
-    # Infer local subnet from the dominant /24 prefix
     prefix_counts: Counter[str] = Counter(
         p for ip in behaviors if (p := _local_prefix(ip)) is not None
     )
     dominant = prefix_counts.most_common(1)[0][0] if prefix_counts else None
+    evidence_map = hostnames or {}
 
-    # Strip MAC evidence from non-local IPs — it belongs to the router, not
-    # them (on a copy: the caller's aggregate must stay reusable).
-    if dominant:
-        classified = {
-            ip: _classify_device_uncached(
-                ip,
-                behavior
-                if ip == dominant or ip.startswith(dominant + ".")
-                else replace(behavior, macs=set()),
-            )
-            for ip, behavior in behaviors.items()
-        }
-    else:
-        classified = {
-            ip: _classify_device_uncached(ip, behavior)
-            for ip, behavior in behaviors.items()
-        }
+    classified: dict[str, DeviceProfile] = {}
+    for ip, behavior in behaviors.items():
+        stripped = (
+            behavior
+            if not dominant or ip == dominant or ip.startswith(dominant + ".")
+            else replace(behavior, macs=set())
+        )
+        classified[ip] = _classify_device_uncached(
+            ip, stripped, evidence_map.get(ip)
+        )
     return classified
+
+
+def profile_behaviors(
+    behaviors: dict[str, IpBehavior],
+    hostnames: dict[str, IpHostnameEvidence] | None = None,
+) -> dict[str, DeviceProfile]:
+    """Full-detail classification from PRE-AGGREGATED per-IP behaviors
+    (no cache writes, no mutation of the input).
+
+    Shared by the live mission merger: it keeps the behavior aggregates
+    incrementally (accumulate_packet) and re-runs classification over
+    the WHOLE map on every apply batch — types may legitimately change
+    as evidence accumulates, so caching would freeze a first-chunk
+    first impression. Same dominant-subnet inference and ladder as
+    classify_all, therefore the same results for the same behavior
+    state.
+    """
+    return _profile_results(behaviors, hostnames)
+
+
+def classify_behaviors(
+    behaviors: dict[str, IpBehavior],
+) -> dict[str, tuple[str, float]]:
+    """Tuple-shaped variant of profile_behaviors (the existing public
+    contract, kept for callers/tests that consume (type, confidence))."""
+    return {
+        ip: (profile.device_type, profile.confidence)
+        for ip, profile in _profile_results(behaviors, None).items()
+    }
+
+
+def profile_all(
+    packets: list[RawPacket],
+    hostnames: dict[str, IpHostnameEvidence] | None = None,
+) -> dict[str, DeviceProfile]:
+    """Full-detail classification over a packet list — the topology
+    builder's entry point. Every unique IP gets a DeviceProfile."""
+    behaviors = _collect_behavior(packets)
+    return _profile_results(behaviors, hostnames)
 
 
 def classify_all(packets: list[RawPacket]) -> dict[str, tuple[str, float]]:
@@ -2008,9 +2103,10 @@ def classify_all(packets: list[RawPacket]) -> dict[str, tuple[str, float]]:
     global _classification_cache
     _classification_cache = {}  # Reset for each session
 
-    behaviors = _collect_behavior(packets)
-
-    results = classify_behaviors(behaviors)
+    results = {
+        ip: (profile.device_type, profile.confidence)
+        for ip, profile in profile_all(packets).items()
+    }
 
     log.info(
         "Classified %d devices: %s",

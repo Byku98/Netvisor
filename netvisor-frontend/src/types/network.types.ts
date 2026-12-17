@@ -8,6 +8,36 @@ export type NodeType =
   | "arp"
   | "unknown";
 
+/**
+ * Where one hostname candidate was observed in the serialized evidence
+ * trail (backend HostnameEvidence.source). Every source that claims a
+ * NAME — the DHCP vendor class (option 60) never appears here: the
+ * fold diverts it into the node's vendor field, so the union mirrors
+ * only sources in services/hostnames.py that produce hostnameEvidence
+ * entries (dhcp = option 12 hostnames).
+ */
+export type HostnameSource =
+  | "dhcp"
+  | "mdns_a"
+  | "mdns_aaaa"
+  | "mdns_srv"
+  | "mdns_ptr"
+  | "mdns_query"
+  | "nbns"
+  | "dns_answer"
+  | "dns_ptr"
+  | "dns_query";
+
+/** One hostname-candidate observation for a host (backend HostnameEvidence). */
+export interface HostnameEvidenceItem {
+  /** The candidate hostname as it appeared in the packet. */
+  name: string;
+  /** Which protocol claimed it (HostnameSource). */
+  source: HostnameSource;
+  /** Evidence strength, 0.0-1.0 (dhcp 0.9 ... dns_query 0.3). */
+  confidence: number;
+}
+
 /** Represents a single network host (node) in the topology graph. */
 export interface NetworkNode {
   /** Unique identifier (typically the IP address). */
@@ -22,6 +52,17 @@ export interface NetworkNode {
   totalBytes: number;
   /** List of protocols used by this host (e.g. "TCP", "UDP", "HTTP"). */
   protocols: string[];
+  /** Resolved manufacturer from MAC OUI (DHCP vendor class fallback) —
+   *  null on pre-#49 cached topologies. */
+  vendor?: string | null;
+  /** Device-type classification confidence (0.0-1.0), or null pre-#49. */
+  confidence?: number | null;
+  /** Best-evidence hostname candidate (highest-confidence source), or null. */
+  hostname?: string | null;
+  /** Confidence of the best hostname candidate, or null. */
+  hostnameConfidence?: number | null;
+  /** Ranked hostname evidence trail (best first, capped server-side), or null. */
+  hostnameEvidence?: HostnameEvidenceItem[] | null;
 }
 
 /** Represents a connection (edge) between two network hosts. */

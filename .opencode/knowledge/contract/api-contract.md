@@ -436,6 +436,18 @@ Engine parity rules (tshark vs scapy — MUST stay identical):
 
 Cytoscape-compatible topology response: {session_id, elements:{nodes,edges},
 stats} — node: id/label/type/totalPackets/totalBytes/protocols; edge:
-id/source/target/weight/protocols/totalBytes/totalPackets. Frontend mirror:
+id/source/target/weight/protocols/totalBytes/totalPackets. Since issue
+#49 (host classification M1/M2) each node ALSO carries vendor
+(resolved manufacturer — scapy manuf DB first, DHCP option 60
+vendor-class fallback, null when unknown), confidence (0.0-1.0 device-
+type ladder confidence), hostname (best-evidence candidate name —
+DHCP option 12 / mDNS A-AAAA-SRV-PTR / NBNS registrations / DNS
+answers + PTR + qnames, ranked by confidence), hostnameConfidence and
+hostnameEvidence (ranked {name, source, confidence} trail, capped at
+10; all three null when no hostname was claimed). The fields are
+optional in the schema — pre-#49 cached topology JSONs keep loading.
+The node TYPE/confidence ladder is UNCHANGED by hostname evidence (the
+behavioral-model rewrite is issue #49 L, deferred). Topology is built
+by the scapy parse engine only (see Engine note above). Frontend mirror:
 netvisor-frontend/src/types/network.types.ts — KEEP IN SYNC with
 netvisor-backend/src/schemas/topology.py.
