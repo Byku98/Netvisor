@@ -2,6 +2,78 @@
 
 All notable changes to NetVisor. Format: keep-a-changelog; semver tags.
 
+## v1.18.0 — 2026-12-18
+
+> **DATABASE MIGRATIONS**: none.
+>
+> **VERSION COUPLING**: CHANGED — this release changes the capture-agent
+> binary (interface degradation #84, dropped-chunk detail note #77): deploy
+> NetVisor and the capture agents together when upgrading from <= v1.17.1.
+>
+> **RELEASE STATUS**: hardening round — auth, capture-agent reliability,
+> engine parity, release gates, frontend test framework.
+
+### Added
+
+- **Frontend test framework (#59)**: vitest + @testing-library/react + jest-dom
+  (jsdom) with starter tests (helpers, store, hook, component) and `npm test`;
+  the release Gates job now runs `npx vitest run` (renamed `Gates (version +
+  ruff + pytest + tsc + vitest)`), so a failing FE test blocks build/deploy.
+- **Auth: reject email-less Google ID tokens (#89)**: `POST /api/auth/google`
+  rejects a token without an email claim with 401 `Google account has no
+  email` before any DB access — no email-less accounts (kills the
+  `users.email` UNIQUE("") 500 path).
+
+### Fixed
+
+- **Capture agent degrades on a dead interface (#84)**: a read error or open
+  failure on one interface of a multi-interface mission no longer kills the
+  mission — the agent retries/reopens briefly, marks that interface dead and
+  keeps capturing on the healthy ones (`; degraded: <iface>: <err>` in the
+  terminal detail); it fails only when no interface remains. Duplicate
+  interface names are refused.
+- **Dropped chunks are visible in the final state (#77)**: the agent appends
+  `; dropped: N chunks` to non-failed terminal details; the four byte
+  counters are defined (agent bytes incl. dropped, `bundled_bytes` applied,
+  chunk gzip on disk, merged session) and UI counter tooltips clarified.
+- **`protocol=` filters match the same frames on both engines (#82)**:
+  protocol labels (`https`/`http`/`ssh`/`dns`) are matched by the shared port
+  table on tshark and scapy alike (port-based, not wire dissection); unknown
+  labels match nothing; the parity matrix is extended.
+- **Never-dispatched offers get an honest detail (#81)**: tasks whose offer
+  frame was never sent report `offer never dispatched (mission state changed
+  before offer)` instead of the misleading agent-restart wording.
+- **Dialer: bounded offer-send drains (#30)**: each offer frame send is
+  wrapped in `NOTIFY_TIMEOUT_SEC`, so a stalled peer can no longer hang the
+  probe sweep.
+- **Time filter clock anchors fixed (#90)**: `resolveAnchorEpoch` now returns
+  epoch seconds; typing a clock in the time filter applies the right window.
+- **Flaky stop-confirmation test fixed (#83)**: cross-thread lazy ORM refresh
+  on the shared session (expire_on_commit) — `mission_id` is captured eagerly
+  on the main thread.
+
+### Changed
+
+- **Release pipeline: tag-vs-APP_VERSION gate (#88)**: Gates now fails when
+  the pushed tag does not match `APP_VERSION` in
+  `netvisor-backend/src/config.py` — before Build / Release / Docker / FTP.
+- **Release smoke is 429-tolerant (#6)**: honors `Retry-After` without
+  burning attempts (shared 600 s budget + 5-wait per-probe cap, zero →
+  120 s), jittered settle; a rate-limited blind probe ends INCONCLUSIVE with
+  a `::warning::` + manual-verification note (exit 0) instead of a red X;
+  smoke timeout 20 → 30 min.
+- **Frontend bundle split (#64)**: graph/cytoscape chunk lazy-loaded
+  (`React.lazy` + Suspense, EN/PL `loadingGraph` fallback) + rolldown
+  `codeSplitting` groups; initial JS 1,260 kB → ~645 kB, no chunk >500 kB.
+- **Frontend cleanup (#41)**: one shared `formatBytes` (9 duplicates removed)
+  and `CapturePage` split (896 → 487 lines: MissionComposer,
+  CapturePageHeader, use-mission-composer hook).
+- **Self-traffic capture exclusion documented + tested (#78)**: the agent
+  already excludes its own `listen_addr` transport from every capture (since
+  v1.16.0); now pinned by agent-layer tests and documented.
+- **Ansible agent role (#79)**: collection requirement pinned
+  (`community.crypto >= 2.0.0` via `requirements.yml`).
+
 ## v1.17.1 — 2026-12-17
 
 > **DATABASE MIGRATIONS**: none.

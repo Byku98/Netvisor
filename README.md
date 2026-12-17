@@ -274,7 +274,10 @@ a readout shows how many packet filters are active).
   silently degrades to "no filter".
 - ✅ **Protocol chips** — tri-state per protocol: off → include → exclude
   (exclude shows struck-through); include lists are OR within, AND across
-  chips; the graph prunes per-protocol aware.
+  chips; the graph prunes per-protocol aware. Packet-level `protocol=`
+  filtering is **label-based on both engines** (shared port table):
+  `https` = every TCP frame on 443, `http` = 80/8080, `ssh` = 22,
+  `dns` = UDP 53; a label the parser never assigns matches nothing.
 - ✅ **Scope** — All / Local / External traffic.
 - ✅ **TCP flag chips** — ACK / PSH / RST / FIN / SYN with **AND semantics**
   (ACK + PSH = data-carrying acks); apply immediately; clickable from a
@@ -426,6 +429,17 @@ operator flow plus the rotation/revocation story:
   transport (both directions on its listen port), enforced at both capture
   layers (kernel BPF + userspace matcher) — even for capture-everything
   missions.
+- ✅ **Interface degradation** — a capture error or open failure on one
+  interface of a multi-interface mission no longer fails the whole mission:
+  the agent briefly retries/reopens the interface, marks it dead and keeps
+  capturing on the healthy ones (the terminal detail notes
+  `degraded: <iface>: <err>`); the mission fails only when no interface is
+  left capturing. Duplicate interface names in one request are refused.
+- ✅ **Dropped chunks are visible** — when the agent's chunk buffer drops
+  chunks (overflow / oversize), the task's terminal detail carries
+  `; dropped: N chunks` instead of silently reading `completed`; the capture
+  UI tooltips spell out the four byte counters (agent bytes incl. dropped
+  vs applied vs compressed chunks on disk vs the merged session).
 - ✅ **Server-driven caps** — max hosts per mission (default 10), the
   per-mission byte budget and the max mission duration come from
   `/api/config`; the composer UI consumes them instead of hardcoding limits.
@@ -587,6 +601,7 @@ For development and contributing only — the target deployment is Docker (see
 cd netvisor-frontend
 npm install
 npm run dev        # http://localhost:5173
+npm test           # vitest unit tests (jsdom; same suite runs in the release gate)
 ```
 
 ### Backend
@@ -633,9 +648,13 @@ If you see "Port 5173 is in use" or the Vite proxy stops working, run:
 
 ### Release gates
 
-Tags run the full pipeline: **ruff + pytest (backend) and `tsc` (frontend)
-are release gates** → build:prod → Docker image → release → smoke test. Keep
-ruff clean before tagging.
+Tags run the full pipeline: the **`tag ↔ APP_VERSION` check, ruff + pytest
+(backend) and `tsc` + `vitest` (frontend) are release gates** → build:prod →
+Docker image → release → smoke test. A tag that does not match `APP_VERSION`
+fails in the gates before anything is built or deployed. The smoke probe is
+429-tolerant (honors `Retry-After` within a budget; when it is rate-limited
+blind it ends with a loud MANUAL VERIFICATION REQUIRED warning instead of a
+failure). Keep ruff clean before tagging.
 
 ---
 

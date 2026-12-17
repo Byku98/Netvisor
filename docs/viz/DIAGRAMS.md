@@ -1,6 +1,6 @@
-# NetVisor â€” architecture &amp; flows
+# NetVisor — architecture &amp; flows
 
-> grounded in .opencode/knowledge + memory TODOs Â· 2026-12-14
+> grounded in .opencode/knowledge + memory TODOs · 2026-12-18
 
 Each diagram below is rendered from the Mermaid source in
 [`diagrams.json`](diagrams.json) — the single source of truth.
@@ -19,13 +19,13 @@ Edit the JSON, then regenerate with this project's `project-viz` renderer.
 
 ## Contents
 
-1. [Scope & implementation](#1-scope--implementation)
+1. [Scope &amp; implementation](#1-scope--implementation)
 2. [System architecture](#2-system-architecture)
-3. [Process: PCAP upload & dedup](#3-process-pcap-upload--dedup)
-4. [Process: session lifecycle & capture storage](#4-process-session-lifecycle--capture-storage)
-5. [Process: packet filtering & search](#5-process-packet-filtering--search)
+3. [Process: PCAP upload &amp; dedup](#3-process-pcap-upload--dedup)
+4. [Process: session lifecycle &amp; capture storage](#4-process-session-lifecycle--capture-storage)
+5. [Process: packet filtering &amp; search](#5-process-packet-filtering--search)
 6. [Process: AI assistant round-trip](#6-process-ai-assistant-round-trip)
-7. [Process: auth & session ownership](#7-process-auth--session-ownership)
+7. [Process: auth &amp; session ownership](#7-process-auth--session-ownership)
 8. [Process: release pipeline](#8-process-release-pipeline)
 9. [Process: capture agent mission run (implemented)](#9-process-capture-agent-mission-run-implemented)
 10. [Process: live capture end-to-end](#10-process-live-capture-end-to-end)
@@ -37,7 +37,7 @@ Edit the JSON, then regenerate with this project's `project-viz` renderer.
 
 ## 1. Scope &amp; implementation
 
-*v1.16.0: Wave 2 shipped on main (2026-12-14) â€” two-phase synchronized start (#16), streaming finalize (#17), self-traffic exclusion (#18); agents need an approved manifest (API) before missions; remaining planned: AIA (analyze node/stream) only*
+*v1.18.0: AI analysis (#45) and external database (#2-#4) shipped — all scope items implemented; hardening round (#59 #64 #77 #78 #82 #84) landed; remaining work parked in the 2027 milestone*
 
 ![Scope &amp; implementation](svg/01-scope-implementation.svg)
 <details><summary>Mermaid source</summary>
@@ -49,27 +49,27 @@ flowchart TB
 
   subgraph S1["Capture intake"]
     direction LR
-    UP["PCAP upload<br/>multi-file Â· dedup Â· rename"]
-    AGT["Capture agent binary<br/>Go Â· stdlib-only Â· signed missions<br/>arm â†’ release Â· self-traffic excluded"]
-    MS["Mission service<br/>CA Â· registry Â· CSR Â· manifest approval<br/>arm â†’ release Â· streaming finalize Â· SSE"]
-    CUI["Capture page UI<br/>missions Â· live graph"]
+    UP["PCAP upload<br/>multi-file · dedup · rename"]
+    AGT["Capture agent binary<br/>Go · stdlib-only · signed missions<br/>arm → release · self-traffic excluded"]
+    MS["Mission service<br/>CA · registry · CSR · manifest approval<br/>arm → release · streaming finalize · SSE"]
+    CUI["Capture page UI<br/>missions · live graph"]
   end
   subgraph S2["Analysis"]
     direction LR
     TOP["Topology graph"]
-    PKT["Packet table<br/>search Â· drill-down Â· streams"]
+    PKT["Packet table<br/>search · drill-down · streams"]
     EXP["Session export<br/>owner-only pcap download"]
-    FIL["Filter stack<br/>scope Â· IP Â· port Â· protocols Â· flags Â· time"]
+    FIL["Filter stack<br/>scope · IP · port · protocols · flags · time"]
   end
   subgraph S3["AI layer"]
     direction LR
-    AIC["Chat Â· insights Â· apply-to-filters"]
+    AIC["Chat · insights · apply-to-filters"]
     AIA["Analyze node/stream<br/>explain-packet"]
   end
   subgraph S4["Platform"]
     direction LR
-    AUTH["Auth â€” cookie Â· Google OAuth"]
-    REL["Release pipeline Â· Docker Â· K8s"]
+    AUTH["Auth — cookie · Google OAuth"]
+    REL["Release pipeline · Docker · K8s"]
     EDB["External database"]
   end
 
@@ -79,15 +79,13 @@ flowchart TB
   TOP --> AIC
 
   class UP,TOP,PKT,EXP,FIL,AIC,AUTH,REL,AGT,MS impl
-  class CUI impl
-  class AIA planned
-  class EDB future
+  class CUI,AIA,EDB impl
 ```
 </details>
 
 ## 2. System architecture
 
-*agent merged 873bdff Â· mission service complete + review-gated on branch 7f5b778*
+*agent merged 873bdff · mission service complete + review-gated on branch 7f5b778*
 
 ![System architecture](svg/02-system-architecture.svg)
 <details><summary>Mermaid source</summary>
@@ -98,31 +96,31 @@ flowchart LR
   classDef planned fill:#e8f0fc,stroke:#4a7fd4,color:#1e3a8a
 
   BR(["Browser"]) --> SPA
-  subgraph FE["netvisor-frontend Â· React 19 + Vite"]
-    SPA["SPA â€” Cytoscape graph<br/>stores Â· i18n EN/PL"]
+  subgraph FE["netvisor-frontend · React 19 + Vite"]
+    SPA["SPA — Cytoscape graph<br/>stores · i18n EN/PL"]
   end
-  subgraph BE["netvisor-backend Â· FastAPI"]
-    API["routes/ â€” pcap Â· sessions Â· auth Â· config"]
+  subgraph BE["netvisor-backend · FastAPI"]
+    API["routes/ — pcap · sessions · auth · config"]
     SRC["packet_source dispatcher"]
     TSH["tshark engine"]
     SCY["scapy engine"]
-    PAR["parser Â· topology Â· device_classifier"]
-    MSR["mission service â€” CA Â· registry Â· CSR<br/>missions Â· dialer Â· chunk ingest Â· live graph Â· SSE Â· finalize"]
+    PAR["parser · topology · device_classifier"]
+    MSR["mission service — CA · registry · CSR<br/>missions · dialer · chunk ingest · live graph · SSE · finalize"]
   end
-  subgraph AGM["netvisor-agent Â· Go stdlib-only Â· merged"]
-    AGC["mTLS listener Â· mission runner"]
-    AGK["AF_PACKET capture Â· chunker<br/>buffer Â· watchdog Â· allowlist Â· audit"]
+  subgraph AGM["netvisor-agent · Go stdlib-only · merged"]
+    AGC["mTLS listener · mission runner"]
+    AGK["AF_PACKET capture · chunker<br/>buffer · watchdog · allowlist · audit"]
   end
-  subgraph STORE["data Â· runtime"]
-    DB[("SQLite<br/>sessions Â· users Â· ai_usage")]
+  subgraph STORE["data · runtime"]
+    DB[("SQLite<br/>sessions · users · ai_usage")]
     PS[("pcapstore blobs<br/>content-addressed")]
     TJ[("topology JSON<br/>per session")]
-    CH[("capture-chunks<br/>per mission Â· applied markers")]
+    CH[("capture-chunks<br/>per mission · applied markers")]
   end
   EXT["Google OAuth"]
-  GA["GA4 â€” demo only"]
-  HOST["Deployments â€” shared host Â· k3s cluster"]
-  HST["Target hosts â€” VMs Â· bare metal"]
+  GA["GA4 — demo only"]
+  HOST["Deployments — shared host · k3s cluster"]
+  HST["Target hosts — VMs · bare metal"]
 
   SPA -->|"REST /api"| API
   API --> SRC
@@ -135,9 +133,9 @@ flowchart LR
   API -.-> EXT
   SPA -.-> GA
   API --- HOST
-  MSR ==>|"outbound mTLS Â· NV dials"| AGC
+  MSR ==>|"outbound mTLS · NV dials"| AGC
   AGC --- AGK
-  AGC -.->|"signed missions Â· gzipped chunks"| MSR
+  AGC -.->|"signed missions · gzipped chunks"| MSR
   AGK --- HST
 
   class SPA,API,SRC,TSH,SCY,PAR,AGC,AGK,MSR,CH impl
@@ -156,17 +154,17 @@ flowchart TB
   classDef impl fill:#e9f7ef,stroke:#2f9e5f,color:#14532d
   classDef ext fill:#f1f3f7,stroke:#aab2bf,color:#374151
 
-  U(["User drops 1..N files"]) --> V["Validate â€” extensions Â· sizes Â· bundle cap"]
+  U(["User drops 1..N files"]) --> V["Validate — extensions · sizes · bundle cap"]
   V -->|"400/413 naming file"| ERR["Error to user"]
-  V --> DED["SHA256 dedup â€” single file or sorted joined set"]
+  V --> DED["SHA256 dedup — single file or sorted joined set"]
   DED -->|"existing checksum + owner"| EX["Return existing session<br/>cached topology"]
-  DED -->|"new"| PARSE["Deep parse â€” all-or-nothing"]
+  DED -->|"new"| PARSE["Deep parse — all-or-nothing"]
   PARSE -->|"400 naming file"| ERR
-  PARSE -->|"N >= 2"| MERGE["Merge chronologically â€” mergecap, scapy fallback"]
+  PARSE -->|"N >= 2"| MERGE["Merge chronologically — mergecap, scapy fallback"]
   MERGE --> BLOB
   PARSE -->|"single"| BLOB["Store blob in pcapstore<br/>sha256 blobkey"]
   BLOB --> SESS["Create session row<br/>auto-label or user label"]
-  SESS --> RESP["TopologyResponse â€” nodes Â· edges Â· stats"]
+  SESS --> RESP["TopologyResponse — nodes · edges · stats"]
   RESP --> U2(["Graph renders"])
 
   class U,U2,ERR ext
@@ -175,6 +173,7 @@ flowchart TB
 </details>
 
 ## 4. Process: session lifecycle &amp; capture storage
+
 ![Process: session lifecycle &amp; capture storage](svg/04-session-lifecycle-capture-storage.svg)
 <details><summary>Mermaid source</summary>
 ```mermaid
@@ -183,13 +182,13 @@ flowchart TB
 
   SESS["Session created"] --> REF["pcapstore blob refcount +1"]
   REF --> USE["Load topology from JSON<br/>self-edges stripped"]
-  USE --> LIVE["Session active â€” packets Â· filters Â· AI"]
+  USE --> LIVE["Session active — packets · filters · AI"]
   LIVE -->|"user deletes"| GC["Reference-release GC<br/>lock-guarded"]
   LIVE -->|"anonymous 24h expiry"| GC2["Startup cleanup<br/>expired sessions"]
   GC -->|"zero refs remain"| DEL["Unlink blob"]
   GC -->|"other sessions share it"| KEEP["Blob stays"]
   GC2 --> DEL
-  DEL --> DONE(["DB row Â· blob Â· topology removed"])
+  DEL --> DONE(["DB row · blob · topology removed"])
   KEEP --> LIVE
 
   class SESS,REF,USE,LIVE,GC,GC2,DEL,KEEP impl
@@ -198,7 +197,7 @@ flowchart TB
 
 ## 5. Process: packet filtering &amp; search
 
-*both engines must stay identical*
+*both engines must stay identical — protocol= labels are port-table-based on both engines (#82); unknown labels match nothing*
 
 ![Process: packet filtering &amp; search](svg/05-packet-filtering-search.svg)
 <details><summary>Mermaid source</summary>
@@ -206,13 +205,13 @@ flowchart TB
 flowchart TB
   classDef impl fill:#e9f7ef,stroke:#2f9e5f,color:#14532d
 
-  UI(["Left panel filters<br/>or searchbar"]) --> DRAFT["Draft state â€” applied on Apply<br/>search live-applies 400ms debounce"]
+  UI(["Left panel filters<br/>or searchbar"]) --> DRAFT["Draft state — applied on Apply<br/>search live-applies 400ms debounce"]
   DRAFT --> API["GET packets or packets/endpoints<br/>query params"]
   API --> SAN["search_terms sanitizer<br/>strip quotes caret whitespace"]
-  API --> FLAGS["parse_flag_filter â€” AND semantics"]
-  API --> IPF["parse_ip_filter â€” octet prefix"]
+  API --> FLAGS["parse_flag_filter — AND semantics"]
+  API --> IPF["parse_ip_filter — octet prefix"]
   API --> DISP{"Engine dispatch<br/>NETVISOR_PACKET_SOURCE"}
-  DISP -->|"tshark available"| TS["Build display filter<br/>version-aware WSRE"]
+  DISP -->|"tshark available"| TS["Build display filter<br/>version-aware WSRE<br/>protocol= labels from shared port table"]
   DISP -->|"fallback"| SC["Python filtering<br/>scapy packets"]
   TS --> PAG["Paginated rows + endpoint IPs"]
   SC --> PAG
@@ -236,18 +235,18 @@ flowchart TB
   classDef ext fill:#f1f3f7,stroke:#aab2bf,color:#374151
 
   Q(["User asks in panel"]) --> KEY{"Key source"}
-  KEY -->|"personal"| PK["BYO key â€” encrypted in DB"]
+  KEY -->|"personal"| PK["BYO key — encrypted in DB"]
   KEY -->|"enterprise"| EK["Env key + rate limit 20/15min"]
   PK --> ASK["POST sessions/id/ask"]
   EK --> ASK
-  ASK --> CTX["Context builder â€” topology summary<br/>question focus Â· packet sample ~4k budget"]
-  CTX --> LLM["Provider adapter â€” OpenAI-compat or Anthropic"]
+  ASK --> CTX["Context builder — topology summary<br/>question focus · packet sample ~4k budget"]
+  CTX --> LLM["Provider adapter — OpenAI-compat or Anthropic"]
   LLM -->|"429"| BAN["Banner with provider reason"]
   LLM --> RESP["Answer markdown + fenced JSON insights"]
-  RESP --> INSP["Parse insights â€” filter intents + highlight"]
-  INSP --> APPLY["One-click APPLY â€” patch filters Â· graph highlight layer"]
-  RESP --> HIST["Chat history â€” export md Â· delete"]
-  AIA["Analyze node/stream Â· explain-packet"]
+  RESP --> INSP["Parse insights — filter intents + highlight"]
+  INSP --> APPLY["One-click APPLY — patch filters · graph highlight layer"]
+  RESP --> HIST["Chat history — export md · delete"]
+  AIA["Analyze node/stream · explain-packet"]
 
   class Q,APPLY,HIST,AIA ext
   class KEY,PK,EK,ASK,CTX,LLM,RESP,INSP impl
@@ -265,12 +264,12 @@ flowchart TB
   classDef impl fill:#e9f7ef,stroke:#2f9e5f,color:#14532d
   classDef ext fill:#f1f3f7,stroke:#aab2bf,color:#374151
 
-  GO(["Visitor"]) -->|"no login"| ANON["Anonymous â€” netvisor_session cookie<br/>sessions expire 24h"]
-  GO -->|"email"| REG["Register / login â€” JWT"]
-  GO -->|"Google"| OAUTH["Google Identity â€” token verification<br/>client id served via config endpoint"]
+  GO(["Visitor"]) -->|"no login"| ANON["Anonymous — netvisor_session cookie<br/>sessions expire 24h"]
+  GO -->|"email"| REG["Register / login — JWT"]
+  GO -->|"Google"| OAUTH["Google Identity — token verification<br/>client id served via config endpoint"]
   OAUTH --> LOGIN["7-day httpOnly Secure cookie"]
   REG --> LOGIN
-  LOGIN --> OWN["Owner-scoped everything â€”<br/>sessions Â· dedup Â· rename Â· AI keys"]
+  LOGIN --> OWN["Owner-scoped everything —<br/>sessions · dedup · rename · AI keys"]
   ANON --> OWN2["Owner-scoped by cookie"]
 
   class GO,OAUTH ext
@@ -279,6 +278,9 @@ flowchart TB
 </details>
 
 ## 8. Process: release pipeline
+
+*v1.18.0: Gates checks tag vs APP_VERSION (#88) and runs vitest (#59); smoke is 429-tolerant (#6); Docker pushes latest only*
+
 ![Process: release pipeline](svg/08-release-pipeline.svg)
 <details><summary>Mermaid source</summary>
 ```mermaid
@@ -286,13 +288,13 @@ flowchart TB
   classDef impl fill:#e9f7ef,stroke:#2f9e5f,color:#14532d
   classDef ext fill:#f1f3f7,stroke:#aab2bf,color:#374151
 
-  T(["Tag push vN.N.N"]) --> GATES["Gates â€” ruff Â· pytest xdist Â· tsc"]
+  T(["Tag push vN.N.N"]) --> GATES["Gates — tag↔APP_VERSION · ruff · pytest xdist · tsc · vitest"]
   GATES -->|"fail"| STOP(["Release blocked"])
-  GATES --> BUILD["Build â€” build:prod + backend package"]
-  BUILD --> GHREL["GitHub Release â€” changelog body Â· artifacts"]
+  GATES --> BUILD["Build — build:prod + backend package"]
+  BUILD --> GHREL["GitHub Release — changelog body · artifacts"]
   GHREL --> FTP["FTP deploy to shared host<br/>data and env protected"]
-  FTP --> DOCKER["Docker image build Â· smoke Â· push<br/>version tag + latest"]
-  DOCKER --> SMOKE["Prod smoke â€” health 200 Â· config version equals tag<br/>429-aware poll 10min"]
+  FTP --> DOCKER["Docker image build · smoke · push<br/>latest only (fresh installs)"]
+  DOCKER --> SMOKE["Prod smoke — health 200 · config version equals tag<br/>429-tolerant: Retry-After + budget · warning exit 0 when blind"]
   SMOKE --> DONE(["Release live"])
 
   class T,GATES,STOP,BUILD,GHREL,FTP,DOCKER,SMOKE,DONE impl
@@ -302,7 +304,7 @@ flowchart TB
 
 ## 9. Process: capture agent mission run (implemented)
 
-*v1.16.0: two-phase start â€” agent PREPARES on accept, opens capture only on mission_release (PROTOCOL.md Â§8: self-traffic exclusion Â· Â§10: NV/agent version coupling)*
+*v1.16.0: two-phase start — agent PREPARES on accept, opens capture only on mission_release (PROTOCOL.md §8: self-traffic exclusion · §10: NV/agent version coupling)*
 
 ![Process: capture agent mission run (implemented)](svg/09-capture-agent-mission-run.svg)
 <details><summary>Mermaid source</summary>
@@ -311,33 +313,36 @@ flowchart TB
   classDef impl fill:#e9f7ef,stroke:#2f9e5f,color:#14532d
   classDef ext fill:#f1f3f7,stroke:#aab2bf,color:#374151
 
-  NV(["NV dials agent :7600<br/>TLS 1.3 Â· client cert CN checked"]) --> HELLO["hello â€” identity + version<br/>capability sheet: interfaces Â· IPs Â· MTU Â· listening ports<br/>passive sysfs + /proc/net only"]
+  NV(["NV dials agent :7600<br/>TLS 1.3 · client cert CN checked"]) --> HELLO["hello — identity + version<br/>capability sheet: interfaces · IPs · MTU · listening ports<br/>passive sysfs + /proc/net only"]
   HELLO --> OFFER["NV offers signed mission<br/>ed25519 over canonical JSON"]
-  OFFER --> VER{"Verify â€” signature Â· pinned NV key<br/>host CN Â· window Â· caps Â· slot"}
+  OFFER --> VER{"Verify — signature · pinned NV key<br/>host CN · window · caps · slot"}
   VER -->|"fail"| REF["Explicit refusal code<br/>+ audit event"]
-  VER -->|"pass"| ALLOW{"Allowlist â€” approved ports<br/>+ interfaces Â· panic file"}
+  VER -->|"pass"| ALLOW{"Allowlist — approved ports<br/>+ interfaces · panic file"}
   ALLOW -->|"violation"| REF
-  ALLOW -->|"pass"| PREP["PREPARE on accept â€” no capture yet<br/>release-timeout armed: arm+30s grace"] -->|"mission_release (mTLS, unsigned)"| CAP["Open sources â€” AF_PACKET capture<br/>kernel BPF + userspace matcher<br/>agent's own NV transport excluded"]
-  PREP -->|"no release in time"| RTO["Abort Â· audit mission_release_timeout"]
-  CAP --> CHUNK["Chunk rotate â€” 5 s or 5 MiB first<br/>gzip classic pcap"]
-  CHUNK --> BUF["5 MiB rolling buffer<br/>4 retries Â· ack-then-delete<br/>overflow drops oldest + audit"]
+  ALLOW -->|"pass"| PREP["PREPARE on accept — no capture yet<br/>release-timeout armed: arm+30s grace"] -->|"mission_release (mTLS, unsigned)"| CAP["Open sources — AF_PACKET capture<br/>kernel BPF + userspace matcher<br/>agent's own NV transport excluded"]
+  PREP -->|"no release in time"| RTO["Abort · audit mission_release_timeout"]
+  CAP -->|"open/read error on one iface"| DEG["Bounded reopen ×2 (~1s)<br/>still dead: iface marked dead<br/>healthy siblings keep capturing<br/>detail gains a degraded note"]
+  DEG -->|"all sources dead"| ENDF["Mission failed<br/>detail lists the dead interfaces"]
+  DEG -->|"recovered"| CAP
+  CAP --> CHUNK["Chunk rotate — 5 s or 5 MiB first<br/>gzip classic pcap"]
+  CHUNK --> BUF["5 MiB rolling buffer<br/>4 retries · ack-then-delete<br/>overflow drops oldest + audit<br/>terminal detail notes dropped chunks"]
   BUF -->|"chunk frames"| ACK{"NV ack by id + seq"}
   ACK -->|"yes"| DEL["Chunk freed"]
-  ACK -->|"no Â· x4"| PARK["Chunk parked<br/>reconnect resets retries"]
+  ACK -->|"no · x4"| PARK["Chunk parked<br/>reconnect resets retries"]
   PING["NV pings every 5s"] --> WD{"3 missed?"}
-  WD -->|"yes"| ORPH["Agent stops capture itself<br/>buffer retained Â· mission orphaned"]
+  WD -->|"yes"| ORPH["Agent stops capture itself<br/>buffer retained · mission orphaned"]
   WD -->|"no"| CAP
-  STOPC["NV stop Â· SIGTERM Â· panic file"] --> END["Graceful stop<br/>terminal status + mission_complete frame"]
-  AUD["Every transition â†’ JSONL audit<br/>+ host syslog/journald"]
+  STOPC["NV stop · SIGTERM · panic file"] --> END["Graceful stop<br/>terminal status + mission_complete frame"]
+  AUD["Every transition → JSONL audit<br/>+ host syslog/journald"]
 
   class NV,ACK ext
-  class HELLO,OFFER,VER,REF,ALLOW,PREP,RTO,CAP,CHUNK,BUF,DEL,PARK,PING,WD,ORPH,STOPC,END,AUD impl
+  class HELLO,OFFER,VER,REF,ALLOW,PREP,RTO,CAP,CHUNK,BUF,DEL,PARK,PING,WD,ORPH,STOPC,END,AUD,DEG,ENDF impl
 ```
 </details>
 
 ## 10. Process: live capture end-to-end
 
-*end-to-end verified at small scale on the live minipc (65-packet SSH mission -&gt; session) Â· v1.15.0 fixed the offer/settle races Â· v1.16.0: synchronized start shipped â€” the mission arms then releases, hosts capture together from the release instant, and streaming finalize (#17) removed the 11-host OOM*
+*end-to-end verified at small scale on the live minipc (65-packet SSH mission -&gt; session) · v1.15.0 fixed the offer/settle races · v1.16.0: synchronized start shipped — the mission arms then releases, hosts capture together from the release instant, and streaming finalize (#17) removed the 11-host OOM*
 
 ![Process: live capture end-to-end](svg/10-live-capture-end-to-end.svg)
 <details><summary>Mermaid source</summary>
@@ -348,22 +353,22 @@ flowchart TB
   classDef future fill:#fdf5e0,stroke:#c99a35,color:#854d0e,stroke-dasharray:5 4
   classDef ext fill:#f1f3f7,stroke:#aab2bf,color:#374151
 
-  OP(["Operator opens Capture page"]) --> REG2["Registry â€” agents online Â· capability sheets"]
-  REG2 --> SEL["Pick hosts + interfaces + approved ports<br/>per-host include Â· online-only<br/>optional IP constraints"]
-  SEL --> REASON["Mandatory reason â€” audited"]
-  REASON --> SIGN["NV signs mission â€” id Â· filter Â· window Â· limits"]
-  SIGN --> PREF["Pre-flight at create â€” agents online + manifest-approved<br/>per-host failure reasons block the mission"]
-  PREF --> DIAL["Dispatch â€” NV dials agents over mTLS"]
-  DIAL --> ARM["Mission ARMS â€” agents PREPARE, no capture yet<br/>60s arm timeout Â· â‰¤10 hosts (config cap)"]
-  ARM -->|"all armed"| REL2["RELEASE â€” hosts start capturing together"]
+  OP(["Operator opens Capture page"]) --> REG2["Registry — agents online · capability sheets"]
+  REG2 --> SEL["Pick hosts + interfaces + approved ports<br/>per-host include · online-only<br/>optional IP constraints"]
+  SEL --> REASON["Mandatory reason — audited"]
+  REASON --> SIGN["NV signs mission — id · filter · window · limits"]
+  SIGN --> PREF["Pre-flight at create — agents online + manifest-approved<br/>per-host failure reasons block the mission"]
+  PREF --> DIAL["Dispatch — NV dials agents over mTLS"]
+  DIAL --> ARM["Mission ARMS — agents PREPARE, no capture yet<br/>60s arm timeout · ≤10 hosts (config cap)"]
+  ARM -->|"all armed"| REL2["RELEASE — hosts start capturing together"]
   ARM -->|"partial"| REL2
-  ARM -->|"zero armed Â· refusals"| FAILM["Mission fails â€” per-host reasons"]
-  REL2 --> CAPA["Agent mission run â€” see agent internals diagram"]
-  CAPA -->|"gzipped chunks"| ING["Chunk ingest â€” ack idempotent<br/>re-ack on reconnect"]
-  ING --> DELTA["Parse chunk â€” incremental topology deltas"]
-  DELTA --> SSE["SSE push â€” one merged growing graph"]
+  ARM -->|"zero armed · refusals"| FAILM["Mission fails — per-host reasons"]
+  REL2 --> CAPA["Agent mission run — see agent internals diagram"]
+  CAPA -->|"gzipped chunks"| ING["Chunk ingest — ack idempotent<br/>re-ack on reconnect"]
+  ING --> DELTA["Parse chunk — incremental topology deltas"]
+  DELTA --> SSE["SSE push — one merged growing graph"]
   SSE --> STOPU(["Operator STOP ALL or per-host stop"])
-  STOPU --> FINISH["Finalize â€” streaming merge â†’ blob store â†’ parse<br/>standard session Â· per-host attribution"]
+  STOPU --> FINISH["Finalize — streaming merge → blob store → parse<br/>standard session · per-host attribution"]
   CAPA -->|"NV lost 15s"| ORPH["Mission orphaned<br/>partial data per retention config"]
   PODC["Pod-netns capture"]
 
@@ -375,7 +380,7 @@ flowchart TB
 
 ## 11. Process: NV mission pipeline (Branch 2 backend)
 
-*Branch 2 complete @ 7f5b778 Â· pytest 488 Â· both review axes PASS-WITH-NOTES*
+*Branch 2 complete @ 7f5b778 · pytest 488 · both review axes PASS-WITH-NOTES*
 
 ![Process: NV mission pipeline (Branch 2 backend)](svg/11-nv-mission-pipeline.svg)
 <details><summary>Mermaid source</summary>
@@ -385,28 +390,28 @@ flowchart TB
   classDef planned fill:#e8f0fc,stroke:#4a7fd4,color:#1e3a8a
   classDef ext fill:#f1f3f7,stroke:#aab2bf,color:#374151
 
-  U(["Operator â€” POST /capture/missions"]) --> VAL["Validate â€” reason Â· owner Â· limits"]
-  VAL --> STATE["Mission + per-host tasks created<br/>SQLite Â· 6-state machine"]
-  STATE --> SIGN["Sign envelope â€” ed25519<br/>canonical JSON Â· sorted filters"]
+  U(["Operator — POST /capture/missions"]) --> VAL["Validate — reason · owner · limits"]
+  VAL --> STATE["Mission + per-host tasks created<br/>SQLite · 6-state machine"]
+  STATE --> SIGN["Sign envelope — ed25519<br/>canonical JSON · sorted filters"]
   SIGN --> LIVE{"Agent connection live?"}
-  LIVE -->|"yes"| DIRECT["Direct dispatch on live connection<br/>session-live gate Â· dispatch lock"]
-  LIVE -->|"no"| DIAL["Dialer thread dials agent<br/>TLS 1.3 Â· CA + peer-CN check"]
+  LIVE -->|"yes"| DIRECT["Direct dispatch on live connection<br/>session-live gate · dispatch lock"]
+  LIVE -->|"no"| DIAL["Dialer thread dials agent<br/>TLS 1.3 · CA + peer-CN check"]
   DIAL --> HELLO["hello + capability sheet"]
   HELLO --> OFFERD["Dispatch offers, then stops"]
   DIRECT --> RUN["Receive chunks across heartbeat ticks"]
   OFFERD --> RUN
-  RUN --> ING["Persist chunk â€” fsync, DB row<br/>then ack by (mission, agent, seq)"]
-  ING -->|"redelivery"| REACK["Re-ack no-op Â· conflict audited"]
-  ING --> APPLY["Ordered apply by seq<br/>gap stalls Â· retries fill it"]
+  RUN --> ING["Persist chunk — fsync, DB row<br/>then ack by (mission, agent, seq)"]
+  ING -->|"redelivery"| REACK["Re-ack no-op · conflict audited"]
+  ING --> APPLY["Ordered apply by seq<br/>gap stalls · retries fill it"]
   APPLY --> MERGE["ONE merged growing graph<br/>classifier folds incrementally"]
-  MERGE --> SSEP["SSE stream â€” snapshot then deltas<br/>owner-scoped Â· keepalive Â· clean close"]
-  SSEP --> UI(["FE Capture page â€” planned"])
-  RUN -->|"agent silent 300s"| SWEEP["Orphan sweep â€” mission orphaned<br/>partial capture finalized"]
+  MERGE --> SSEP["SSE stream — snapshot then deltas<br/>owner-scoped · keepalive · clean close"]
+  SSEP --> UI(["FE Capture page — planned"])
+  RUN -->|"agent silent 300s"| SWEEP["Orphan sweep — mission orphaned<br/>partial capture finalized"]
   RUN -->|"mission_complete"| CNT["Reconcile counters<br/>chunks_dropped audited"]
-  CNT --> FINAL["Finalize â€” assemble per agent by seq<br/>merge â†’ pcapstore"]
+  CNT --> FINAL["Finalize — assemble per agent by seq<br/>merge → pcapstore"]
   FINAL --> SESS["Standard session + capture_meta<br/>browsable with all existing tooling"]
-  FINAL --> RET["Retention sweep â€” chunk files<br/>removed once session exists"]
-  AUD["Every transition â†’ append-only audit"]
+  FINAL --> RET["Retention sweep — chunk files<br/>removed once session exists"]
+  AUD["Every transition → append-only audit"]
 
   class U,UI ext
   class VAL,STATE,SIGN,DIRECT,DIAL,HELLO,OFFERD,ING,REACK,APPLY,MERGE,SSEP,SWEEP,CNT,FINAL,SESS,RET,AUD impl
@@ -450,7 +455,7 @@ flowchart TB
 
 ## 13. Process: multi-host mission dispatch (POC findings)
 
-*validated against dialer.py + POC evidence 2026-12-10 Â· fixes merged on main: v1.15.0 (2026-12-13) offer race #9, settle race #19 + sweep heal #20 + stop force-settle #21 Â· Wave 2 merged 2026-12-14 on main (v1.16.0): two-phase synchronized start (#16), streaming finalize (#17), self-traffic exclusion (#18); remaining planned: none from the POC report â€” the deployment-stages doc and GitHub project track future work*
+*validated against dialer.py + POC evidence 2026-12-10 · fixes merged on main: v1.15.0 (2026-12-13) offer race #9, settle race #19 + sweep heal #20 + stop force-settle #21 · Wave 2 merged 2026-12-14 on main (v1.16.0): two-phase synchronized start (#16), streaming finalize (#17), self-traffic exclusion (#18); remaining planned: none from the POC report — the deployment-stages doc and GitHub project track future work*
 
 ![Process: multi-host mission dispatch (POC findings)](svg/13-multi-host-mission-dispatch.svg)
 <details><summary>Mermaid source</summary>
@@ -460,19 +465,19 @@ flowchart TB
   classDef planned fill:#e8f0fc,stroke:#4a7fd4,color:#1e3a8a
   classDef ext fill:#f1f3f7,stroke:#aab2bf,color:#374151
 
-  OP(["Operator starts mission"]) --> CMP["Compose tasks â€”<br/>included + online hosts"]
+  OP(["Operator starts mission"]) --> CMP["Compose tasks —<br/>included + online hosts"]
   CMP --> DIAL["Offers dispatched<br/>per agent connection"]
-  DIAL -->|"first agent accepts"| R1{{"RACE 1 â€” offer race:<br/>first accept flips mission to running"}}
-  R1 -->|"later hello"| NOOFF["No offer found â€”<br/>pending tasks stranded"]
+  DIAL -->|"first agent accepts"| R1{{"RACE 1 — offer race:<br/>first accept flips mission to running"}}
+  R1 -->|"later hello"| NOOFF["No offer found —<br/>pending tasks stranded"]
   NOOFF --> FIX1["FIXED: pending_offers accepts<br/>mission state pending + running"]
 
   ST(["Operator presses STOP"]) --> SET["Stop / settle path"]
-  SET --> R2{{"RACE 2 â€” concurrent stop<br/>confirmations settle on stale reads"}}
+  SET --> R2{{"RACE 2 — concurrent stop<br/>confirmations settle on stale reads"}}
   R2 --> FIX2["FIXED: serialize<br/>frame handlers"]
   R2 --> FIX3["FIXED: re-settle<br/>after commit"]
   R2 --> FIX4["FIXED: orphan sweep heals<br/>non-terminal missions with<br/>all-terminal tasks"]
 
-  DIAL -->|"11 hosts Â· unfiltered"| OOM["N-host start + backend OOM<br/>under unfiltered capture"]
+  DIAL -->|"11 hosts · unfiltered"| OOM["N-host start + backend OOM<br/>under unfiltered capture"]
   OOM --> FIX5["FIXED: two-phase synchronized start (#16)<br/>+ streaming finalize (#17)<br/>+ self-traffic exclusion (#18)"]
 
   class OP,ST ext
