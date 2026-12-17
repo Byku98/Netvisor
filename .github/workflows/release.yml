@@ -33,7 +33,7 @@ jobs:
   #    typecheck/tests. Fail here => nothing is built, released, or deployed.
   # ---------------------------------------------------------------------------
   gates:
-    name: Gates (ruff + pytest + tsc + vitest)
+    name: Gates (version + ruff + pytest + tsc + vitest)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
