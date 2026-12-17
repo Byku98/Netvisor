@@ -2074,7 +2074,17 @@ class AgentConnection:
             sent = 0
             try:
                 for _mission_id, envelope in dispatch:
-                    await self._send_json(writer, frame_codec.MISSION, envelope)
+                    # Issue #30: bound the send (writer.write + drain) with
+                    # the same NOTIFY_TIMEOUT_SEC the notify path uses. A
+                    # stalled/dead peer whose TCP window is full would
+                    # otherwise hang this coroutine — and with it the probe
+                    # sweep's gather, which awaits this dispatch for
+                    # stranded offers — unbounded. A TimeoutError lands in
+                    # the revert branch below like any other send failure.
+                    await asyncio.wait_for(
+                        self._send_json(writer, frame_codec.MISSION, envelope),
+                        timeout=NOTIFY_TIMEOUT_SEC,
+                    )
                     sent += 1
             except Exception:
                 # The connection dropped mid-dispatch: revert every offer
