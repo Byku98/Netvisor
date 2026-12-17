@@ -15,8 +15,12 @@ config = context.config
 # (NETVISOR_DB_URL, issue #2): set -> the external URL verbatim; unset ->
 # the local sqlite fallback. Re-executed on every alembic command, so the
 # URL is always resolved live from src.config.settings.
+# set_main_option routes through configparser interpolation, so a literal
+# '%' (e.g. a percent-encoded password like https://...:%40host) would
+# raise InterpolationSyntaxError on the alembic path while the ORM honors
+# the same URL — escape it back to verbatim ('%%' decodes to '%').
 _db_url = database_url()
-config.set_main_option("sqlalchemy.url", _db_url)
+config.set_main_option("sqlalchemy.url", _db_url.replace("%", "%%"))
 
 # Batch mode is the SQLite ALTER TABLE workaround: render_as_batch is
 # only for sqlite dialects (on server dialects it would force pointless

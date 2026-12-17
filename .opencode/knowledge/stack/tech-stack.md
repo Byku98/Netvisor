@@ -2,11 +2,15 @@
 
 Backend (`netvisor-backend/`, Python 3.13 venv in `.venv/`):
 - FastAPI + Pydantic v2 (pydantic-settings for config), uvicorn
-- SQLite (`data/netvisor.db`) via SQLAlchemy + Alembic — NOT PostgreSQL
+- SQLite (`data/netvisor.db`) via SQLAlchemy + Alembic — DEFAULT engine. Optional
+  external DB: `NETVISOR_DB_URL` (issue #2) selects any SQLAlchemy URL verbatim
+  (e.g. `postgresql+psycopg://...` via the `[postgres]` optional extra, never a
+  hard dep); unset = the local SQLite fallback, byte-identical zero-config behavior
 - Scapy (pure-Python) + tshark (C binary, preferred when installed) — dual packet
   engine behind `src/services/packet_source.py`; parity between engines is a hard rule
 - Topology stored as JSON file (`data/topology/{session_id}.json`), NOT DB rows
-- pytest NOT yet set up (P1 TODO)
+- pytest configured (xdist parallel, per-process temp-dir isolation via
+  tests/conftest.py, fixture-gated PCAP skips in CI)
 
 Frontend (`netvisor-frontend/`, Node, npm):
 - React 19 + TypeScript, Vite (rolldown), Tailwind CSS v4 (CSS-first `@theme` in
