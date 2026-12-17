@@ -1864,6 +1864,15 @@ class TestMissionStateSerialization:
         owner, _ = user
         cn1, cn2 = _unique_cn(), _unique_cn()
         mission = self._make_mission(db, owner, {cn1: "stopping", cn2: "stopping"})
+        # Capture the id eagerly on the MAIN thread (issue #83): db.commit()
+        # inside _make_mission expired the ORM attributes, and SQLAlchemy
+        # Sessions are not thread-safe. Two workers evaluating the expired
+        # mission.id concurrently refreshed the main thread's session on
+        # the shared sqlite connection and intermittently failed with
+        # sqlite3.InterfaceError / ObjectDeletedError under full-suite
+        # load. The workers receive the plain id string only; each handler
+        # opens its OWN session.
+        mission_id = mission.id
 
         # Force the pre-lock race shape: BOTH handlers meet inside
         # settle_mission, so both compute the aggregate from the DB
@@ -1902,7 +1911,7 @@ class TestMissionStateSerialization:
             try:
                 barrier.wait(timeout=10)
                 dialer_module._handle_mission_status(
-                    cn, mission.id, {"type": "mission_status", "state": "stopped"}
+                    cn, mission_id, {"type": "mission_status", "state": "stopped"}
                 )
             except BaseException as exc:  # surfaced below
                 failures.append(exc)
@@ -1921,18 +1930,18 @@ class TestMissionStateSerialization:
         # Both tasks stopped and flagged as user-stop confirmations; the
         # aggregate completed and the mission finalized EXACTLY once (the
         # zero-chunk finalize stamps finalized_at without a session).
-        assert self._task_state(cn1, mission.id) == "stopped"
-        assert self._task_state(cn2, mission.id) == "stopped"
+        assert self._task_state(cn1, mission_id) == "stopped"
+        assert self._task_state(cn2, mission_id) == "stopped"
         for cn in (cn1, cn2):
             task = _db_read(
                 lambda session, cn=cn: session.query(CaptureMissionTask)
-                .filter_by(agent_cn=cn, mission_id=mission.id)
+                .filter_by(agent_cn=cn, mission_id=mission_id)
                 .first()
             )
             assert task.stopped_by_user is True
-        assert self._mission_state(mission.id) == "completed"
-        assert finalize_calls == [mission.id]
-        assert self._mission_row(mission.id).finalized_at is not None
+        assert self._mission_state(mission_id) == "completed"
+        assert finalize_calls == [mission_id]
+        assert self._mission_row(mission_id).finalized_at is not None
 
     def test_revert_after_accept_does_not_clobber_accepted_task(
         self, dialer_env, db, user
