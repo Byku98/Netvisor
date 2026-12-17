@@ -158,12 +158,16 @@ services:
 #      "Move to an external database"). Run it from a checkout — the
 #      image does not ship scripts/:
 #        cd netvisor-backend && pip install .[postgres]
+#        docker compose up -d db          # START the db FIRST (the
+#                                         # tool needs the schema step)
 #        docker compose stop netvisor
 #        python scripts/migrate_db.py \
 #          --to postgresql+psycopg://netvisor:change-me@127.0.0.1:5432/netvisor
 #   3. Password — replace `change-me` here AND in NETVISOR_DB_URL above
 #      (the port is published for the migration/backup story below, so
-#      the default must never ship).
+#      the default must never ship). NOTE: the loopback publish uses host
+#      port 5432 — change the LEFT side if a local Postgres already
+#      listens there (container-side stays 5432).
 # Backups: pg_dump against the published port (or `docker compose exec
 # db pg_dump ...`) — the SQLite-volume copy story does not apply here.
   # db:
