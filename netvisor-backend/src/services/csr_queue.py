@@ -116,6 +116,8 @@ def upsert_request(
             cn=cn,
             csr_pem=csr_pem,
             public_key_sha256=key_sha256,
+            listen_addr=listen_addr,
+            listen_port=listen_port,
             status=STATUS_PENDING,
         )
         db.add(row)
