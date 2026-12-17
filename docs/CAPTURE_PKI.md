@@ -41,14 +41,24 @@ Set `NETVISOR_CAPTURE_CA_MODE=external`. In this mode:
 
 - **NV never configures or touches the CA private key.**
   `NETVISOR_CAPTURE_CA_KEY` must be UNSET — configuring it is a loud
-  startup/config error (NV refuses to run a mode whose whole point is
-  keeping the CA key away from NV). The auto-generated CA files are
-  never created or read in this mode either.
+  error, enforced TWICE: a config-level check logs it at **startup**
+  (`CAPTURE PKI CONFIG` error, startup continues) and the hard rejection
+  fires lazily on the first CSR/dial (NV refuses to run a mode whose
+  whole point is keeping the CA key away from NV). The auto-generated
+  CA files are never created or read in this mode either.
 - **`NETVISOR_CAPTURE_CA_CERT` is REQUIRED** (the operator PKI
   certificate, public part only): it is the trust anchor NV verifies
   agent certificates against during the dialer TLS handshake.
 - **The dialer client certificate is provided via config** — see the
   next section.
+- **Startup validation:** the external-CA config (CA cert present, CA
+  key absent, dialer pair present and complete) is validated at boot —
+  every problem is logged as a `CAPTURE PKI CONFIG` error before any
+  agent interaction, with the app still starting (never raises); the
+  lazy path re-enforces the same rules on every CSR/dial, so a config
+  fixed mid-run is picked up there. No key material is read or
+  generated at startup — the auto-CA generation keeps its documented
+  first-use timing.
 - **Agent CSRs are queued PENDING.** The operator flow:
 
   1. **Agent enrolls as usual.** `POST /api/agents/csr` (same deploy
@@ -118,8 +128,9 @@ the peer CN against its `nv_client_cn` config). Resolution order:
    `nv-mission-client.crt` / `.key` under `capture_ca_dir`.
 
 **EXTERNAL-CA mode REQUIRES the provided pair** — auto-issuance would
-need the CA private key, which external mode forbids. Without it NV
-fails every dial loudly with a config-error log.
+need the CA private key, which external mode forbids. A missing or
+half-configured pair is logged at startup (`CAPTURE PKI CONFIG` error)
+and, until fixed, every dial fails loudly with a config-error log.
 
 ```bash
 # external-CA deployment (all paths examples)

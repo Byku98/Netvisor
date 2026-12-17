@@ -19,15 +19,14 @@ issues immediately and the queue stays empty.
 """
 
 import hashlib
-from datetime import UTC, datetime
 
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
-from cryptography.x509.oid import NameOID
 from sqlalchemy.orm import Session as DbSession
 
-from src.db.models import CaptureCsrRequest
+from src.db.models import CaptureCsrRequest, _now
 from src.logging import get_logger
+from src.services.capture_ca import cert_common_name
 
 log = get_logger("csr_queue")
 
@@ -56,10 +55,6 @@ class CsrQueueConflict(CsrQueueError):
     """A certificate is bound to a different CSR key (-> 409)."""
 
 
-def _now_utc() -> datetime:
-    return datetime.now(UTC)
-
-
 def public_key_sha256(public_key) -> str:
     """Hex sha256 over the public key's DER SubjectPublicKeyInfo.
 
@@ -70,17 +65,6 @@ def public_key_sha256(public_key) -> str:
         serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
     )
     return hashlib.sha256(der).hexdigest()
-
-
-def _cert_common_name(cert: x509.Certificate) -> str | None:
-    """The certificate's subject CN (None when absent)."""
-    attrs = cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
-    if not attrs:
-        return None
-    value = attrs[0].value
-    if isinstance(value, bytes):
-        return value.decode("utf-8", "replace")
-    return str(value)
 
 
 def get_request(db: DbSession, cn: str) -> CaptureCsrRequest | None:
@@ -149,7 +133,7 @@ def upsert_request(
     row.cert_pem = None
     row.delivered_at = None
     row.delivered_by = None
-    row.requested_at = _now_utc()
+    row.requested_at = _now()
     if listen_addr is not None:
         row.listen_addr = listen_addr
     if listen_port is not None:
@@ -182,7 +166,7 @@ def deliver_cert(
         raise CsrQueueInvalid(
             "body.cert_pem is not a parseable PEM certificate"
         ) from None
-    subject_cn = _cert_common_name(cert)
+    subject_cn = cert_common_name(cert)
     if not subject_cn:
         raise CsrQueueInvalid("certificate subject must contain a commonName")
     if subject_cn != cn:
@@ -197,7 +181,7 @@ def deliver_cert(
         )
     row.cert_pem = cert.public_bytes(serialization.Encoding.PEM).decode("ascii")
     row.status = STATUS_DELIVERED
-    row.delivered_at = _now_utc()
+    row.delivered_at = _now()
     row.delivered_by = actor_user_id
     return row
 

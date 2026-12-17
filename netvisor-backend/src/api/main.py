@@ -78,6 +78,18 @@ def startup_init():
 
     ensure_dialer_started()
 
+    # External-CA config validation (issue #36): every capture-PKI config
+    # problem is reported loudly AT BOOT, not only lazily on the first
+    # CSR/dial. Config-level only — no material is read or generated
+    # here (the auto-CA generation keeps its documented first-use
+    # timing). Never raises: startup continues like every other startup
+    # step, and the lazy enforcement in capture_ca.py remains the hard
+    # gate (a config fixed mid-run is picked up there).
+    from src.services.capture_ca import validate_external_ca_config
+
+    for problem in validate_external_ca_config():
+        logger.error("CAPTURE PKI CONFIG: %s", problem)
+
 
 # Import-time init — required for WSGI deployments (no lifespan there)
 startup_init()

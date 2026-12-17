@@ -423,6 +423,21 @@ class TestExternalCsrEndpoint:
 
 
 class TestExternalCaMaterial:
+    def test_startup_config_validation(self, external_env, tmp_path, monkeypatch):
+        """The startup-level validator reports every external-CA config
+        problem without raising or reading material (the lazy path stays
+        the hard gate)."""
+        # Baseline external-CA fixture state: only the dialer pair missing.
+        problems = capture_ca.validate_external_ca_config()
+        assert len(problems) == 1
+        assert "DIALER" in problems[0]
+        # A configured CA key is reported as forbidden (the invariant).
+        monkeypatch.setattr(settings, "capture_ca_key", tmp_path / "ca.key")
+        assert any("CA_KEY" in p for p in capture_ca.validate_external_ca_config())
+        # AUTO mode: nothing to validate.
+        monkeypatch.setattr(settings, "capture_ca_mode", "auto")
+        assert capture_ca.validate_external_ca_config() == []
+
     def test_external_mode_requires_ca_cert(self, monkeypatch):
         monkeypatch.setattr(settings, "capture_ca_mode", "external")
         monkeypatch.setattr(settings, "capture_ca_cert", None)

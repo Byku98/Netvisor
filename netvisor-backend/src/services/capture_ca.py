@@ -442,6 +442,59 @@ def _load_ca_from_paths(
     return CaptureCAMaterial(cert=cert, key=key, source=source)
 
 
+def cert_common_name(cert: x509.Certificate, *, issuer: bool = False) -> str:
+    """The certificate's subject (or issuer with issuer=True) commonName
+    as str ("" when absent) — the ONE shared name-extraction helper for
+    the capture PKI (CSR-queue binding checks, audit details): attrs
+    lookup + the bytes/str decode dance live here and nowhere else.
+    """
+    name = cert.issuer if issuer else cert.subject
+    attrs = name.get_attributes_for_oid(NameOID.COMMON_NAME)
+    if not attrs:
+        return ""
+    value = attrs[0].value
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    return str(value)
+
+
+def validate_external_ca_config() -> list[str]:
+    """Startup-time validation of the EXTERNAL-CA config (issue #36).
+
+    Returns every config problem found (empty list = OK); never raises,
+    never reads or generates key material — the material-side checks stay
+    in get_capture_ca()/ensure_nv_client_cert(), which remain the hard
+    lazy gate on the first CSR/dial. Called from startup_init() so a
+    misconfigured external-CA deployment signals AT BOOT, not only on
+    the first agent interaction.
+    """
+    problems: list[str] = []
+    if settings.capture_ca_mode != "external":
+        return problems
+    if settings.capture_ca_key is not None:
+        problems.append(
+            "NETVISOR_CAPTURE_CA_KEY is set — external CA mode forbids it"
+            " (NV never touches the CA private key)"
+        )
+    if settings.capture_ca_cert is None:
+        problems.append(
+            "NETVISOR_CAPTURE_CA_CERT is required — the operator PKI"
+            " certificate is the trust anchor for agent certificates"
+        )
+    if (settings.capture_dialer_cert is None) != (settings.capture_dialer_key is None):
+        problems.append(
+            "NETVISOR_CAPTURE_DIALER_CERT and NETVISOR_CAPTURE_DIALER_KEY"
+            " must be configured together (got only one)"
+        )
+    elif settings.capture_dialer_cert is None:
+        problems.append(
+            "NETVISOR_CAPTURE_DIALER_CERT/NETVISOR_CAPTURE_DIALER_KEY are"
+            " required — the dialer client certificate must be PROVIDED"
+            " (issued by the operator PKI), not auto-issued"
+        )
+    return problems
+
+
 def _load_ca_cert_only(cert_path: Path) -> CaptureCAMaterial:
     """Load an external CA as a CERT-ONLY trust anchor (external-CA mode).
 

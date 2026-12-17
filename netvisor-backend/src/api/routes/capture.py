@@ -72,6 +72,7 @@ from src.db.models import (
 from src.logging import get_logger
 from src.schemas.capture import (
     AgentCertDeliverRequest,
+    AgentCsrPendingResponse,
     AgentCsrRequest,
     AgentCsrResponse,
     AgentManifestRequest,
@@ -89,7 +90,12 @@ from src.services import (
     mission_live,
     mission_service,
 )
-from src.services.capture_ca import CaptureCAError, get_capture_ca, sign_csr
+from src.services.capture_ca import (
+    CaptureCAError,
+    cert_common_name,
+    get_capture_ca,
+    sign_csr,
+)
 
 router = APIRouter()
 log = get_logger("capture")
@@ -127,7 +133,18 @@ def _ca_subject_cn(ca) -> str:
     return str(attrs[0].value) if attrs else ""
 
 
-@router.post("/agents/csr", response_model=AgentCsrResponse)
+@router.post(
+    "/agents/csr",
+    response_model=AgentCsrResponse,
+    responses={
+        202: {
+            "model": AgentCsrPendingResponse,
+            "description": "EXTERNAL-CA mode: the CSR is queued PENDING"
+            " for the operator (issue #36); retry the identical CSR to"
+            " receive the delivered certificate",
+        }
+    },
+)
 def submit_agent_csr(
     body: AgentCsrRequest,
     authorization: str | None = Header(default=None),
@@ -255,9 +272,8 @@ def _handle_external_csr(
         log.info(
             "CSR queued PENDING for CN=%s (external CA mode; operator signs)", cn
         )
-        return JSONResponse(
-            status_code=202, content={"pending": True, "cn": cn}
-        )
+        payload = AgentCsrPendingResponse(cn=cn)
+        return JSONResponse(status_code=202, content=payload.model_dump())
 
     # The operator already delivered a certificate bound to this CSR
     # public key: hand it out (this IS the "issue" moment from the
@@ -292,13 +308,7 @@ def _delivered_cert_issuer_cn(row: CaptureCsrRequest) -> str:
         cert = x509.load_pem_x509_certificate(row.cert_pem.encode("ascii"))
     except (ValueError, TypeError):
         return ""
-    attrs = cert.issuer.get_attributes_for_oid(NameOID.COMMON_NAME)
-    if not attrs:
-        return ""
-    value = attrs[0].value
-    if isinstance(value, bytes):
-        return value.decode("utf-8", "replace")
-    return str(value)
+    return cert_common_name(cert, issuer=True)
 
 
 # ── Agent list (owner-scoped, JWT cookie) ──────────────────────────────
