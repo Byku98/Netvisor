@@ -149,6 +149,7 @@ def upsert_request(
     row.cert_pem = None
     row.delivered_at = None
     row.delivered_by = None
+    row.requested_at = _now_utc()
     if listen_addr is not None:
         row.listen_addr = listen_addr
     if listen_port is not None:
