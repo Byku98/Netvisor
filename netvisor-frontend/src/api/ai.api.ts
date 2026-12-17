@@ -15,16 +15,51 @@
  *   DELETE /ai/key              — remove the personal key
  *   POST   /ai/list-models      — models available at the provider (saves nothing)
  *   POST   /ai/models           — models via the STORED key (no body; saves nothing)
+ *   POST   /sessions/{id}/analyze              — one-click AI briefing of the
+ *                                                whole capture (stateless)
+ *   POST   /sessions/{id}/streams/{n}/analyze  — one-click briefing of one stream
+ *   POST   /sessions/{id}/nodes/{ip}/analyze   — one-click briefing of one node
+ *   POST   /sessions/{id}/packets/{index}/explain — plain-English packet explanation
+ *   GET    /ai/chats            — all of the user's chats, newest first
+ *   DELETE /ai/chats/{id}       — delete one chat and its messages (204)
+ *   GET    /ai/chats/{id}/export  — one chat as a markdown download
+ *   GET    /ai/config           — which AI mode is active for this user
+ *   PUT    /ai/key              — save personal LLM key (encrypted server-side);
+ *                               api_key optional (omit = keep stored key)
+ *   GET    /ai/key              — stored key metadata (NEVER the raw key)
+ *   DELETE /ai/key              — remove the personal key
+ *   POST   /ai/list-models      — models available at the provider (saves nothing)
+ *   POST   /ai/models           — models via the STORED key (no body; saves nothing)
  *   GET    /ai/usage            — per-day usage for the last 30 days
  *   GET    /ai/usage/export     — usage as a markdown download
  *   DELETE /ai/usage            — clear all usage rows (204)
  */
 
 import { logger } from "@/utils/logger";
+import type {
+  Insights,
+  AnalyzeResponse,
+  ExplainResponse,
+} from "@/types/ai.types";
 
 const API_BASE = import.meta.env.VITE_API_URL ?? "/api";
 
 // ── Types (mirror the backend schemas) ──────────────────────────────────
+
+// Insight contract types (ADR-0001) and the one-click analyze / explain
+// response shapes live in src/types/ai.types.ts (contract surface) —
+// re-exported here for backward compatibility of existing imports.
+export type {
+  IntentSide,
+  FilterIntent,
+  InsightsHighlight,
+  DroppedIntent,
+  Insights,
+  AiTokenUsage,
+  AiRateLimitState,
+  AnalyzeResponse,
+  ExplainResponse,
+} from "@/types/ai.types";
 
 /** AI mode: enterprise (admin env key) | personal (BYO key) | none | unavailable. */
 export type AiMode = "enterprise" | "personal" | "none" | "unavailable";
@@ -75,46 +110,6 @@ export interface AskResponse {
   chat_id: string;
   /** Structured Insight (Graph Highlight + Filter Intents), or null/absent. */
   insights?: Insights | null;
-}
-
-// ── Insights contract (ADR-0001; mirrors routes/ai.py) ──────────────────
-
-/** Side of a directed Filter Intent. */
-export type IntentSide = "either" | "src" | "dst";
-
-/**
- * One AI-proposed filter change (Filter Intent). Typed vocabulary — never a
- * raw store patch; applied only on explicit user consent (one-click card).
- */
-export type FilterIntent =
-  | { type: "ip"; side: IntentSide; value: string }
-  | { type: "port"; side: IntentSide; value: string }
-  | { type: "protocol"; mode: "include" | "exclude"; names: string[] }
-  | { type: "scope"; value: "all" | "local" | "external" }
-  | { type: "search"; value: string }
-  | { type: "syn_only" }
-  | { type: "rst_only" }
-  /** Time window (anchor = ISO 8601 UTC): from/to set one bound, around a symmetric ±window_s. */
-  | { type: "time"; mode: "from" | "to"; anchor: string }
-  | { type: "time"; mode: "around"; anchor: string; window_s: number };
-
-/** Graph Highlight section: node ids (IPs) + edges as IP pairs (FE normalizes). */
-export interface InsightsHighlight {
-  nodes: string[];
-  edges: [string, string][];
-}
-
-/** One intent the backend could not map — surfaced to the user, never fatal. */
-export interface DroppedIntent {
-  intent: string;
-  reason: string;
-}
-
-/** Structured Insight accompanying an AI answer (may carry either section). */
-export interface Insights {
-  highlight: InsightsHighlight;
-  filter_intents: FilterIntent[];
-  dropped: DroppedIntent[];
 }
 
 /** One chat summary from GET /ai/chats (newest first). */
@@ -227,6 +222,63 @@ export async function askQuestion(sessionId: string, body: AskRequest): Promise<
   });
   if (!response.ok) throw await parseError(response);
   return response.json() as Promise<AskResponse>;
+}
+
+/**
+ * POST /sessions/{id}/analyze — one-click AI briefing of the whole capture.
+ * Stateless: no chat is created and no chat_id is returned.
+ */
+export async function analyzeSession(sessionId: string): Promise<AnalyzeResponse> {
+  const url = `${API_BASE}/sessions/${sessionId}/analyze`;
+  logger.info("ai-api", `POST ${url}`);
+  const response = await fetch(url, { method: "POST", credentials: "include" });
+  if (!response.ok) throw await parseError(response);
+  return response.json() as Promise<AnalyzeResponse>;
+}
+
+/**
+ * POST /sessions/{id}/streams/{streamId}/analyze — one-click briefing of one
+ * TCP stream (streamId is the tcp.stream index from the packet table).
+ */
+export async function analyzeStream(
+  sessionId: string,
+  streamId: number,
+): Promise<AnalyzeResponse> {
+  const url = `${API_BASE}/sessions/${sessionId}/streams/${streamId}/analyze`;
+  logger.info("ai-api", `POST ${url}`, { streamId });
+  const response = await fetch(url, { method: "POST", credentials: "include" });
+  if (!response.ok) throw await parseError(response);
+  return response.json() as Promise<AnalyzeResponse>;
+}
+
+/**
+ * POST /sessions/{id}/nodes/{nodeIp}/analyze — one-click briefing of one node.
+ * nodeIp is the raw topology node id (an IP address) — URI-encoded verbatim.
+ */
+export async function analyzeNode(
+  sessionId: string,
+  nodeIp: string,
+): Promise<AnalyzeResponse> {
+  const url = `${API_BASE}/sessions/${sessionId}/nodes/${encodeURIComponent(nodeIp)}/analyze`;
+  logger.info("ai-api", `POST ${url}`, { nodeIp });
+  const response = await fetch(url, { method: "POST", credentials: "include" });
+  if (!response.ok) throw await parseError(response);
+  return response.json() as Promise<AnalyzeResponse>;
+}
+
+/**
+ * POST /sessions/{id}/packets/{packetIndex}/explain — plain-English
+ * explanation of one packet built from its protocol dissection.
+ */
+export async function explainPacket(
+  sessionId: string,
+  packetIndex: number,
+): Promise<ExplainResponse> {
+  const url = `${API_BASE}/sessions/${sessionId}/packets/${packetIndex}/explain`;
+  logger.info("ai-api", `POST ${url}`, { packetIndex });
+  const response = await fetch(url, { method: "POST", credentials: "include" });
+  if (!response.ok) throw await parseError(response);
+  return response.json() as Promise<ExplainResponse>;
 }
 
 /** Download a fetch Response body using its Content-Disposition filename. */
