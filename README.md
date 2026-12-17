@@ -88,7 +88,8 @@ running version is visible at `/api/config`) before switching compose files.
 - **Non-root** — the app runs as the unprivileged `netvisor` user; only the
   volume paths and `/app/logs` are writable.
 - **Logging** — logs stream to **stdout** by default (`docker logs` works out
-  of the box) and are also written to `/app/logs` inside the container.
+  of the box) and are also written to `/app/logs` inside the container
+  (relocatable via `NETVISOR_LOG_DIR`).
   `NETVISOR_LOG_STDOUT=false` turns the stdout stream off — only needed on
   hosts where stdout is not a real log surface (e.g. shared hosting, see
   [docs/DEPLOY_SHARED_HOSTING.md](docs/DEPLOY_SHARED_HOSTING.md) §4).
@@ -104,9 +105,15 @@ running version is visible at `/api/config`) before switching compose files.
 
 ### Ports & exposure
 
-- **One port, that's it.** The container listens on 8000 internally; the
-  compose file exposes exactly one port (`8000:8000`, host side freely
-  remappable, e.g. `8080:8000`).
+- **One port, that's it.** The container listens on 8000 internally (uvicorn
+  binds `0.0.0.0:8000`); the compose file exposes exactly one port
+  (`${NETVISOR_HOST_PORT:-8000}:${NETVISOR_UVICORN_PORT:-8000}` — host side
+  freely remappable, e.g. `8080:8000` or a `NETVISOR_HOST_PORT=8080` env).
+- **The bind host/port inside the container is env-settable** —
+  `NETVISOR_UVICORN_HOST` / `NETVISOR_UVICORN_PORT` (defaults `0.0.0.0` /
+  `8000`). If you move the port, move the compose `ports` mapping with it —
+  the built-in healthcheck follows the variable, but the k8s manifests'
+  probes assume the default 8000.
 - **That single port serves BOTH the UI and the API** — same origin, so no
   CORS setup is needed (`NETVISOR_CORS_ORIGINS` only matters when you split
   frontend and API onto different origins yourself).
@@ -226,9 +233,9 @@ What's inside (`kubectl apply -f` order):
   capture as a PCAP file named after the session (extension appended when
   missing); owner-only, requires a signed-in account.
 - ✅ **Expiry policy** — anonymous sessions expire after **24 hours**
-  (hardcoded, not configurable; the cookie max-age matches); account sessions
-  never expire. Expired sessions (DB row + capture + topology) are cleaned up
-  at the next backend startup.
+  (default `NETVISOR_ANON_RETENTION_HOURS`; the cookie max-age follows);
+  account sessions never expire. Expired sessions (DB row + capture +
+  topology) are cleaned up at the next backend startup.
 
 ### Network visualization
 
@@ -488,7 +495,7 @@ practice):
 |---|---|---|
 | `NETVISOR_JWT_SECRET` | `change-me-in-production` | Secret used to sign the login-session cookies and JWTs (HS256). **MUST be set in production** — with the default, anyone can forge login cookies. Generate with `python -c "import secrets; print(secrets.token_urlsafe(48))"` |
 | `NETVISOR_JWT_ALGORITHM` | `HS256` | JWT signing algorithm. Change only if you have a reason to; the cookie flow assumes HMAC |
-| `NETVISOR_AUTH_TOKEN_EXPIRE_DAYS` | `7` | Lifetime of the login cookie + JWT, in days. Users re-login after it passes; there is no refresh-token rotation yet. (Unrelated to anonymous *sessions*, which expire after 24 h regardless) |
+| `NETVISOR_AUTH_TOKEN_EXPIRE_DAYS` | `7` | Lifetime of the login cookie + JWT, in days. Users re-login after it passes; there is no refresh-token rotation yet. (Unrelated to anonymous *sessions*, which expire after 24 h by default — `NETVISOR_ANON_RETENTION_HOURS`) |
 | `NETVISOR_AUTO_MIGRATE` | `true` | Run pending database migrations automatically at app startup (`alembic upgrade head` via alembic's Python API — works in the Docker image and on shared hosting; both ship the migration scripts). Failure is logged loudly (**"AUTO-MIGRATION FAILED"** with the manual remediation) and the app keeps serving. `false` = manage migrations yourself |
 | `NETVISOR_GOOGLE_CLIENT_ID` | *(empty)* | Google OAuth client ID (OAuth 2.0 **token-verification** flow — only the ID is needed, no client secret). Empty = Google button hidden, local accounts still work. Also served by `GET /api/config` so one build works everywhere |
 | `NETVISOR_MAX_UPLOAD_BYTES` | `15728640` (15 MB) | Max PCAP upload size per file in bytes. Enforced on upload (413 beyond it) and surfaced to the UI via `GET /api/config` (the upload badge shows the real number). Mind the reverse proxy's body limit too (LiteSpeed/Docker/nginx each have their own) |
@@ -500,7 +507,7 @@ practice):
 | `NETVISOR_PCAPSTORE_DIR` | `{data_dir}/pcapstore` | Content-addressed capture store (blobs keyed by SHA-256 of the capture combination; shared across accounts transparently; blobs are garbage-collected at zero references) |
 | `NETVISOR_TOPOLOGY_DIR` | `data/topology` | Where per-session topology JSON snapshots are stored |
 
-| `NETVISOR_BASE_DIR` | backend app root | Parent used to *derive* the defaults above. Note: overriding `BASE_DIR` does not recompute the other paths — set them individually if you relocate storage |
+| `NETVISOR_BASE_DIR` | backend app root | Parent used to *derive* the defaults above. Overriding `BASE_DIR` recomputes `DATA_DIR` and every per-store path under it (any explicitly-set per-store variable still wins) — one variable relocates the whole tree |
 | `NETVISOR_STATIC_DIR` | *(disabled)* | Directory of a built frontend (`dist/`) served by the API itself at `/` — enables single-URL deployments (the Docker image sets `/app/dist`). Unset = API-only, frontend served separately |
 | `NETVISOR_CORS_ORIGINS` | `["http://localhost:5173","http://localhost:3000"]` | Allowed CORS origins as a JSON list. Only relevant when frontend and API run on **different** origins — the single-origin Docker/served-static setups need nothing here |
 | `NETVISOR_ENCRYPTION_KEY` | *(unset)* | Fernet key encrypting users' stored personal AI keys (AES, at rest, DB only). **Required for the personal-key AI mode** — without it that mode reports unavailable. Fallback: a plain file `data/encryption.key` containing the key as its only content. Generate with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`. Losing this key = stored personal keys become undecryptable (users re-enter them) |
@@ -511,6 +518,12 @@ practice):
 | `NETVISOR_LLM_ALLOW_PERSONAL_KEYS` | `true` | `false` = disable the personal BYO-key mode — everyone uses the enterprise key (or nothing); personal setup endpoints refuse with an admin message |
 | `NETVISOR_LLM_RATE_LIMIT_15MIN` | `20` | Enterprise-mode only: max questions per user per rolling 15 min (429 with `Retry-After` when hit). `0` = unlimited, counter hidden. Personal keys are never rate-limited by the app |
 | `NETVISOR_LLM_ENABLED` | `true` | Master kill-switch for all AI features; `false` = the assistant reports disabled regardless of keys |
+| `NETVISOR_COOKIE_SECURE` | *(auto)* | Force the `Secure` flag on **both** cookies (login + anonymous session). Unset = auto: the login cookie is Secure over HTTPS (detected directly or via `X-Forwarded-Proto` — uvicorn's `--proxy-headers` is already on in the image), the anonymous-session cookie is never Secure. Set `true` on HTTPS-only deployments (e.g. when the proxy header is unreachable), `false` to pin plain HTTP |
+| `NETVISOR_COOKIE_SAMESITE` | `lax` | `SameSite` attribute for both cookies: `lax` \| `none` \| `strict` (browsers compare case-insensitively). An invalid value fails the startup loudly — a deploy-time misconfiguration is never silently ignored |
+| `NETVISOR_ANON_RETENTION_HOURS` | `24` | How long anonymous sessions live — the upload-side cookie max-age and the row expiry derive from this single value. `0` would expire anonymous sessions at the next request; account sessions never expire regardless |
+| `NETVISOR_LOG_DIR` | `<backend>/logs` (`/app/logs` in the image) | Server-side log file dir (`netvisor.log`), independent of the data root. Must be writable — the image creates and mounts `/app/logs` on its own volume |
+| `NETVISOR_TSHARK_PATH` | *(auto)* | Explicit tshark binary path for hosts where it lives outside `PATH` and the standard install locations. Empty = auto-detect (the UI badge shows the active engine either way) |
+| `NETVISOR_MERGECAP_PATH` | *(auto)* | Explicit mergecap binary path (same auto-detect fallback; mergecap ships next to tshark). Empty = auto-detect; without either, multi-file uploads use the pure-scapy streaming merge |
 
 > **Compose users:** the four path variables above (`NETVISOR_DB_PATH`,
 > `NETVISOR_PCAP_DIR`, `NETVISOR_PCAPSTORE_DIR`, `NETVISOR_TOPOLOGY_DIR`) are
@@ -519,6 +532,14 @@ practice):
 > They're for **advanced / non-compose deployments** only (custom directory
 > layouts, bare-metal installs); if you change them, change the volume mounts
 > to match.
+
+> **Shared-hosting production (Passenger):** hosting-panel env vars do NOT
+> reliably reach the Passenger process on that host — `netvisor-backend/.env`
+> uploaded to `/backend/.env` is the real prod config surface there (see
+> [docs/DEPLOY_SHARED_HOSTING.md](docs/DEPLOY_SHARED_HOSTING.md) §4). The
+> same out-of-band pattern is available for any future prod-only value: the
+> release pipeline already delivers such fragments outside the panel (GA4
+> via `/backend/.env.ga4`, from a repo secret).
 
 Storage defaults are derived from the backend app root (`data/` — SQLite,
 captures, topology JSON); every individual path IS overridable via the

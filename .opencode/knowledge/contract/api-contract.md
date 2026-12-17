@@ -37,8 +37,10 @@ REST API (all under the API base: `/api` local, `/backend/api` prod):
   session; same checksum+owner returns the EXISTING session — cached
   topology JSON!). Session filename = `label` if provided, else auto-label
   (1 file: its own name; 2: "A + B"; >2: "A + B (+N more)" — basenames
-  without extension). Anonymous retention 24h hardcoded (cookie max_age
-  86400); logged-in sessions never expire.
+  without extension). Anonymous retention 24h
+  (NETVISOR_ANON_RETENTION_HOURS, default 24; the anonymous cookie's
+  max-age is derived from the same value — no drift); logged-in sessions
+  never expire.
 - `POST /api/pcap/checksums` — JSON body `{checksums: ["<64 hex>", ...]}`
   (max 20 → 400 over; invalid format → 400). Owner-scoped (access_token
   user or netvisor_session cookie — same resolution as upload dedup).
