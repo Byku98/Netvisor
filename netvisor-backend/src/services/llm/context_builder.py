@@ -74,6 +74,50 @@ INSIGHTS_PROMPT = (
 
 SYSTEM_PROMPT = _BASE_PROMPT + INSIGHTS_PROMPT
 
+# ── One-click analyze + explain prompts (issue #45) ────────────────────
+# The analyze endpoints share the /ask persona and the fenced Insight
+# block rules (INSIGHTS_PROMPT) so the FE can reuse the Apply/highlight
+# machinery; the briefing structure is analyze-specific.
+
+ANALYZE_SYSTEM_PROMPT = (
+    "You are NetVisor's AI Traffic Assistant, a network-analysis expert. "
+    "The user triggered ONE-CLICK ANALYZE on the capture context provided "
+    "in the user message (no question was typed). Write a concise "
+    "network-analysis briefing in Markdown covering: what the capture (or "
+    "the focused subset) is, the dominant hosts/flows/protocols, and "
+    "notable observations (odd ports, scanning, retransmissions, plaintext "
+    "credentials, failed connections) — only when the context actually "
+    "shows them; say plainly 'no anomalies visible in the context' "
+    "otherwise. When the context names a focused TCP stream or node, "
+    "brief that focus and use the whole-capture summary only as canvas. "
+    "Never invent data; if the context lacks an answer, say so plainly."
+) + INSIGHTS_PROMPT
+
+EXPLAIN_SYSTEM_PROMPT = (
+    "You are NetVisor's AI Traffic Assistant. The user selected one packet "
+    "in a capture and wants it explained in plain English. You receive the "
+    "packet's protocol dissection. Answer in concise Markdown: one short "
+    "paragraph saying what the packet is and what it does in the "
+    "conversation, then a 'Key fields' bullet list translating the "
+    "important technical values (ports, flags, opcodes, addresses) into "
+    "plain English, then one sentence about what typically follows. Cite "
+    "ONLY fields present in the dissection — never invent values. Keep the "
+    "whole reply under about 200 words."
+)
+
+# One-click analyze task lines (append as the "Task:" line of the user
+# message — the /ask "Question:" slot's analyze counterpart).
+
+ANALYZE_SESSION_TASK = (
+    "Analyze the WHOLE capture: its composition, dominant conversations "
+    "and anything notable."
+)
+
+# Cap for the packet-dissection text fed to the explain prompt — the
+# tshark -V tree of a large frame can be huge; ~4k tokens is the same
+# budget the /ask context builder uses (chars/4 estimate).
+MAX_DISSECTION_CHARS = 16000
+
 
 class ContextVocabulary(NamedTuple):
     """Exact names the model may use in Filter Intents / highlights.
@@ -205,10 +249,30 @@ def build_context(
             log.warning("Stream detail failed for stream %s: %s", focus_stream_id, e)
 
     # ── Packet sample (truncatable) ──────────────────────────────────
+    # Focus-aware: with a node/stream focus the sample is scoped to that
+    # focus (the summary block stays capture-wide as the canvas). When a
+    # scoped sample would be empty, fall back to the capture-wide sample
+    # so the model never sees an empty block.
+    sample_filter: dict = {}
+    scope_note = ""
+    if focus_node_id:
+        sample_filter = {"ip": focus_node_id, "ip_direction": "any"}
+        scope_note = f"node {focus_node_id}"
+    elif focus_stream_id is not None:
+        sample_filter = {"stream": focus_stream_id}
+        scope_note = f"TCP stream {focus_stream_id}"
     try:
-        result = filter_packets(pcap_path, page=1, page_size=1000)
+        result = filter_packets(pcap_path, page=1, page_size=1000, **sample_filter)
+        if focus_node_id or focus_stream_id is not None:
+            rows = result["packets"]
+            if not rows:
+                result = filter_packets(pcap_path, page=1, page_size=1000)
+                scope_note = ""
         sample = _protocol_spanning_sample(result["packets"], SAMPLE_SIZE)
-        sample_text = "## Packet sample (protocol-spanning)\n" + "\n".join(
+        header = "## Packet sample (protocol-spanning)"
+        if scope_note:
+            header = f"## Packet sample (protocol-spanning, {scope_note})"
+        sample_text = header + "\n" + "\n".join(
             _fmt_row(r) for r in sample
         )
         blocks.append(("packet_sample", sample_text))
@@ -262,3 +326,48 @@ def _iso_to_epoch(iso: str) -> float | None:
 
 def _total_chars(blocks: list[tuple[str, str]]) -> int:
     return sum(len(t) for _, t in blocks)
+
+
+# ── One-click analyze task lines + explain dissection text ─────────────
+
+def analyze_stream_task(stream_id: int) -> str:
+    """Task line for POST /sessions/{id}/streams/{n}/analyze."""
+    return (
+        f"Analyze TCP stream {stream_id} specifically: its endpoints, what "
+        "was exchanged and anything notable. The packet sample is scoped "
+        "to that stream; the summary is only the canvas."
+    )
+
+
+def analyze_node_task(node_ip: str) -> str:
+    """Task line for POST /sessions/{id}/nodes/{ip}/analyze."""
+    return (
+        f"Analyze the node {node_ip} specifically: what it talks to, over "
+        "which protocols, and anything notable about its behavior. The "
+        "packet sample is scoped to that node; the summary is the canvas."
+    )
+
+
+def packet_dissection_context(detail: dict) -> str:
+    """User-message text describing ONE packet for the explain prompt.
+
+    Prefers the raw dissection text (tshark -V — the richest source);
+    falls back to the structured layer tree (scapy engine) when
+    rawDissection is empty. Both engines yield the same message shape,
+    and overlong dissections are truncated (never fatal).
+    """
+    raw = (detail.get("rawDissection") or "").strip()
+    if not raw:
+        lines: list[str] = []
+        for layer in detail.get("layers") or []:
+            lines.append(f"Layer: {layer.get('name', '?')}")
+            if layer.get("summary"):
+                lines.append(f"Summary: {layer['summary']}")
+            for field in layer.get("fields") or []:
+                lines.append(f"- {field.get('key', '?')}: {field.get('value', '')}")
+        raw = "\n".join(lines).strip()
+    if not raw:
+        raw = "(no dissection available for this packet)"
+    if len(raw) > MAX_DISSECTION_CHARS:
+        raw = raw[:MAX_DISSECTION_CHARS] + "\n... (dissection truncated)"
+    return f"Packet #{detail.get('packetIndex')} protocol dissection:\n\n{raw}"

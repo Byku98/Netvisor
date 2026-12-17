@@ -1,4 +1,13 @@
-"""AI assistant endpoints: /ask + multi-chat management + key management."""
+"""AI assistant endpoints: /ask + multi-chat management + key management.
+
+One-click analysis (issue #45): /sessions/{id}/analyze (whole capture),
+/streams/{n}/analyze and /nodes/{ip}/analyze produce a structured
+briefing via the same key resolution, Insight machinery and usage
+accounting as /ask; /packets/{index}/explain turns one packet's protocol
+dissection into plain English. All four are authenticated (LLM key
+resolution + per-user usage accounting need an identity) and reuse the
+packet endpoints' no-existence-leak session semantics (404 unknown id).
+"""
 
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -15,9 +24,25 @@ from src.db.models import AiChat, AiChatMessage, AiUsage, User, UserLlmKey
 from src.db.models import Session as SessionModel
 from src.services import crypto
 from src.services.llm import key_resolution
-from src.services.llm.context_builder import SYSTEM_PROMPT, ContextVocabulary, build_context
+from src.services.llm.context_builder import (
+    ANALYZE_SESSION_TASK,
+    ANALYZE_SYSTEM_PROMPT,
+    EXPLAIN_SYSTEM_PROMPT,
+    SYSTEM_PROMPT,
+    ContextVocabulary,
+    analyze_node_task,
+    analyze_stream_task,
+    build_context,
+    packet_dissection_context,
+)
 from src.services.llm.exceptions import LLMError
 from src.services.llm.insights import Insights, extract_insights
+from src.services.packet_source import (
+    get_mode,
+    get_packet_detail,
+    get_stream_endpoints,
+)
+from src.services.topology import load_topology
 
 router = APIRouter()
 
@@ -54,6 +79,32 @@ class AskResponse(BaseModel):
     # Insight (glossary): optional structured Graph Highlight + Filter
     # Intents. Null/absent when the answer implies no actions.
     insights: Insights | None = None
+
+
+class AnalyzeResponse(BaseModel):
+    """One-click AI insight (whole session, one stream, or one node).
+
+    No chat is created and nothing is persisted beyond the usage row —
+    one-click analysis is stateless. `insights` carries the same
+    Graph Highlight / Filter Intent payload as /ask so the FE can
+    reuse the Apply card + highlight machinery."""
+
+    answer_md: str
+    insights: Insights | None = None
+    usage: dict
+    rate_limit: dict | None
+
+
+class ExplainResponse(BaseModel):
+    """Plain-English explanation of one packet (built from its
+    dissection — tshark -V text or the scapy layer tree)."""
+
+    packet_index: int
+    # Packet engine that produced the dissection: "tshark" | "scapy"
+    source: str
+    explanation_md: str
+    usage: dict
+    rate_limit: dict | None
 
 
 class KeyPayload(BaseModel):
@@ -169,11 +220,7 @@ def ask(
     )
     db.commit()
 
-    rate_limit = None
-    if resolved.mode == "enterprise":
-        state = key_resolution.enterprise_rate_state(db, user.id)
-        if state:
-            rate_limit = {"limit": state[0], "remaining": state[1]}
+    rate_limit = _enterprise_rate_limit(db, resolved, user.id)
 
     return AskResponse(
         answer_md=answer_md,
@@ -204,6 +251,267 @@ def _user_content(context_text: str, vocabulary: ContextVocabulary, question: st
         f"Protocols: {protocols}\n"
         f"Node IPs: {_vocab_ip_list(vocabulary.node_ips)}\n\n"
         f"Question: {question}"
+    )
+
+
+# ── One-click analyze + explain (issue #45) ─────────────────────────────
+
+def _enterprise_rate_limit(db: DbSession, resolved, user_id: str) -> dict | None:
+    """Post-call enterprise-window state — same payload as /ask reports."""
+    if resolved.mode != "enterprise":
+        return None
+    state = key_resolution.enterprise_rate_state(db, user_id)
+    if not state:
+        return None
+    return {"limit": state[0], "remaining": state[1]}
+
+
+def _analyzable_session(session_id: str, db: DbSession) -> tuple[SessionModel, Path]:
+    """Session lookup + capture-content gate shared by the analyze routes.
+
+    Same no-existence-leak semantics as the packet endpoints (404 for
+    unknown ids) and the same content gate as /ask (400 when there is
+    no capture content to analyze)."""
+    session = db.query(SessionModel).filter(SessionModel.id == session_id).first()
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+    pcap_path = Path(session.pcap_path)
+    if not pcap_path.exists() or session.total_packets == 0:
+        raise HTTPException(
+            status_code=400, detail="No capture content for this session"
+        )
+    return session, pcap_path
+
+
+def _analysis_context(
+    session_id: str,
+    pcap_path: Path,
+    focus_node_id: str | None = None,
+    focus_stream_id: int | None = None,
+) -> tuple[str, list[dict], ContextVocabulary]:
+    """build_context with the /ask-style 400 on missing topology JSON."""
+    try:
+        return build_context(
+            session_id,
+            pcap_path,
+            focus_node_id=focus_node_id,
+            focus_stream_id=focus_stream_id,
+        )
+    except FileNotFoundError:
+        raise HTTPException(
+            status_code=400, detail="No capture content for this session"
+        ) from None
+
+
+def _analyze(
+    db: DbSession,
+    user: User,
+    messages: list[dict[str, str]],
+    vocabulary: ContextVocabulary,
+) -> AnalyzeResponse:
+    """Run one analyze LLM call: provider call -> Insight extraction ->
+    usage accounting (no chat persisted)."""
+    resolved = key_resolution.resolve(db, user.id)
+    result = key_resolution.call_provider(resolved, messages)
+
+    answer_md, insights = extract_insights(
+        result["text"],
+        vocabulary.protocols,
+        capture_range=(vocabulary.capture_start, vocabulary.capture_end),
+    )
+
+    key_resolution.record_usage(
+        db,
+        user.id,
+        tokens=result["prompt_tokens"] + result["completion_tokens"],
+        model=resolved.model,
+        prompt_tokens=result["prompt_tokens"],
+        completion_tokens=result["completion_tokens"],
+    )
+
+    return AnalyzeResponse(
+        answer_md=answer_md,
+        insights=insights,
+        usage={
+            "prompt_tokens": result["prompt_tokens"],
+            "completion_tokens": result["completion_tokens"],
+        },
+        rate_limit=_enterprise_rate_limit(db, resolved, user.id),
+    )
+
+
+@router.post("/sessions/{session_id}/analyze", response_model=AnalyzeResponse)
+def analyze_session(
+    session_id: str,
+    db: DbSession = Depends(get_db),
+    user: User = Depends(require_auth),
+):
+    """One-click AI briefing of the WHOLE session capture."""
+    _session, pcap_path = _analyzable_session(session_id, db)
+    context_text, _manifest, vocabulary = _analysis_context(session_id, pcap_path)
+    return _analyze(
+        db,
+        user,
+        [
+            {"role": "system", "content": ANALYZE_SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": _user_content(context_text, vocabulary, ANALYZE_SESSION_TASK),
+            },
+        ],
+        vocabulary,
+    )
+
+
+@router.post("/sessions/{session_id}/streams/{stream_id}/analyze", response_model=AnalyzeResponse)
+def analyze_stream(
+    session_id: str,
+    stream_id: int,
+    db: DbSession = Depends(get_db),
+    user: User = Depends(require_auth),
+):
+    """One-click AI briefing of one TCP stream (`stream_id` is the
+    tcp.stream / Follow TCP Stream index from the packet table)."""
+    _session, pcap_path = _analyzable_session(session_id, db)
+
+    # Stream existence: an unknown stream number is a client error,
+    # not an empty briefing. get_stream_endpoints is the cheapest
+    # per-engine check (and both engines number streams consistently —
+    # the parity harness pins that agreement).
+    try:
+        endpoints = get_stream_endpoints(pcap_path, stream_id)
+    except TimeoutError:
+        raise HTTPException(status_code=504, detail="tshark timed out") from None
+    except RuntimeError as e:
+        raise HTTPException(status_code=500, detail=str(e)) from e
+    if not endpoints.get("packetCount"):
+        raise HTTPException(
+            status_code=404, detail=f"Stream {stream_id} not found in this capture"
+        )
+
+    context_text, _manifest, vocabulary = _analysis_context(
+        session_id, pcap_path, focus_stream_id=stream_id
+    )
+    return _analyze(
+        db,
+        user,
+        [
+            {"role": "system", "content": ANALYZE_SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": _user_content(
+                    context_text, vocabulary, analyze_stream_task(stream_id)
+                ),
+            },
+        ],
+        vocabulary,
+    )
+
+
+@router.post("/sessions/{session_id}/nodes/{node_ip}/analyze", response_model=AnalyzeResponse)
+def analyze_node(
+    session_id: str,
+    node_ip: str,
+    db: DbSession = Depends(get_db),
+    user: User = Depends(require_auth),
+):
+    """One-click AI briefing of one node (`node_ip` is the topology
+    node id — an IP address)."""
+    _session, pcap_path = _analyzable_session(session_id, db)
+
+    # Node existence: validated against the CACHED TOPOLOGY (the same
+    # node list the graph renders) — an unknown IP is a client error.
+    try:
+        topology = load_topology(session_id)
+    except FileNotFoundError:
+        raise HTTPException(
+            status_code=400, detail="No capture content for this session"
+        ) from None
+    if node_ip not in {n.data.id for n in topology.elements.nodes}:
+        raise HTTPException(
+            status_code=404, detail=f"Node {node_ip} not found in this capture"
+        )
+
+    context_text, _manifest, vocabulary = _analysis_context(
+        session_id, pcap_path, focus_node_id=node_ip
+    )
+    return _analyze(
+        db,
+        user,
+        [
+            {"role": "system", "content": ANALYZE_SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": _user_content(
+                    context_text, vocabulary, analyze_node_task(node_ip)
+                ),
+            },
+        ],
+        vocabulary,
+    )
+
+
+@router.post(
+    "/sessions/{session_id}/packets/{packet_index}/explain",
+    response_model=ExplainResponse,
+)
+def explain_packet(
+    session_id: str,
+    packet_index: int,
+    db: DbSession = Depends(get_db),
+    user: User = Depends(require_auth),
+):
+    """Plain-English explanation of one packet, built from its protocol
+    dissection (tshark -V text, or the scapy layer tree in scapy mode).
+
+    Packet-engine error semantics mirror GET .../packets/{index}/detail:
+    410 PCAP gone, 404 unknown packet, 504 tshark timeout, 500 tshark
+    failure. LLM errors keep the /ask semantics (403/429 key issues,
+    provider errors mapped by the adapter)."""
+    session = db.query(SessionModel).filter(SessionModel.id == session_id).first()
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    pcap_path = Path(session.pcap_path)
+    if not pcap_path.exists():
+        raise HTTPException(status_code=410, detail="PCAP file no longer exists on disk")
+
+    try:
+        detail = get_packet_detail(pcap_path, packet_index)
+    except FileNotFoundError:
+        raise HTTPException(
+            status_code=404, detail=f"Packet index {packet_index} not found"
+        ) from None
+    except TimeoutError:
+        raise HTTPException(status_code=504, detail="tshark timed out dissecting packet") from None
+    except RuntimeError as e:
+        raise HTTPException(status_code=500, detail=str(e)) from e
+
+    resolved = key_resolution.resolve(db, user.id)
+    messages = [
+        {"role": "system", "content": EXPLAIN_SYSTEM_PROMPT},
+        {"role": "user", "content": packet_dissection_context(detail)},
+    ]
+    result = key_resolution.call_provider(resolved, messages)
+
+    key_resolution.record_usage(
+        db,
+        user.id,
+        tokens=result["prompt_tokens"] + result["completion_tokens"],
+        model=resolved.model,
+        prompt_tokens=result["prompt_tokens"],
+        completion_tokens=result["completion_tokens"],
+    )
+
+    return ExplainResponse(
+        packet_index=packet_index,
+        source=detail.get("source") or get_mode(),
+        explanation_md=result["text"],
+        usage={
+            "prompt_tokens": result["prompt_tokens"],
+            "completion_tokens": result["completion_tokens"],
+        },
+        rate_limit=_enterprise_rate_limit(db, resolved, user.id),
     )
 
 
