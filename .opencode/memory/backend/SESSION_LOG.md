@@ -3,6 +3,50 @@
 Running log of work sessions for the NetVisor backend.
 Read this file at the start of every session for context.
 
+## 2026-12-17 (evening) — #85 fixed (bcrypt 72-byte 500) after gate; subagent models → DeepSeek; board via T3 tracker
+
+- **Done.** #85 (P1, filed from the #44 audit) fixed and merged to main as
+  `bdc8a2e` after the two-axis gate (Standards PASS-WITH-NOTES, Spec PASS;
+  review notes folded in-commit: contract auth note synced, guard test
+  added, docstrings refreshed):
+  - RegisterRequest rejects passwords over 72 UTF-8 BYTES with 422 (byte
+    count, not characters — multibyte passwords measured correctly);
+    login oversize input stays 401 Invalid credentials, never 500
+    (_verify_password returns False — NO silent truncation, so a 72-byte
+    password + suffix cannot match); _hash_password guard; shared
+    MAX_PASSWORD_BYTES = 72 constant.
+  - 6 new fixture-free tests (TestPasswordLengthLimit). Verification:
+    auth file 42 passed, FULL suite 952 passed, ruff clean. Issue
+    auto-closed via "Closes #85"; board Status = Done (set through the
+    T3 Code tracker `set_issue_state`, which maps the "NetVisor roadmap"
+    Status column — the gh CLI stays PAT-blocked on user.projectV2).
+  - Reviewer note (no action): under bcrypt <5 hashpw silently truncated —
+    a hypothetical pre-bcrypt-5 account with a >72-byte password can now
+    log in only with its first 72 bytes; blast radius ~zero (bcrypt 5
+    never allowed creating one), mention in CHANGELOG if listing behavior
+    changes.
+- **Infra.** Subagent model pins switched from openrouter/z-ai/glm-5.3-flash
+  (retired) to opencode-go/deepseek-v4.1-flash (`2a131c4`). The running
+  harness cached the old agent defs at startup — "Model unavailable" kept
+  repeating until the subagent call passed `model: opencode-go/deepseek-v4.1-flash`
+  explicitly (also: `git checkout` onto a branch cut before the model
+  commit reverted the agent files — rebase/reset branches onto main).
+  First subagent attempt failed on the retired GLM model; the second
+  failed the same way after checking out the stale branch; explicit
+  `model` worked.
+- **Not shipped / next.** #85 is post-v1.17.0 (unreleased; next release
+  round picks it up; no migration). FE follow-up noted by the reviewer:
+  `netvisor-frontend/src/api/auth.api.ts` passes a FastAPI 422 `detail`
+  array to `new Error(detail)` → `[object Object]` for an oversize
+  register password in the UI (pre-existing generic 422 limitation; the
+  `capture.api.ts` renderValidationDetail helper already exists).
+- **Pending user decisions (unchanged + noted).** GA4 README mechanism
+  mention (waive or strip); email-less-Google-token 500 (unfiled — type
+  bug, priority?); turnkey postgres-image follow-up; two pipeline-hardening
+  proposals on #62; deploy-target deliberation; FE 422 display nit (above).
+- **Branch state.** main @ `bdc8a2e`, clean, synced. fix/bcrypt-72-byte-500
+  squash-merged; local branch deleted; remote ref kept.
+
 ## 2026-12-17 (later) — lab-cluster rollout of v1.17.0 DONE; vendor PoC deferred
 
 - **Done.** k3s lab cluster (minipc) upgraded to the v1.17.0 content via the

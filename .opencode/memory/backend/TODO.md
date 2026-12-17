@@ -76,6 +76,7 @@
   `v1.16.3-3-g62beb1d` (config buffer raised to 8 MiB; backups kept as
   `.v1.16.0.bak`). The vendor PoC still runs 1.16.0 agents — joint
   NV+agent redeploy required there before further capture testing.
+- **Post-v1.17.0 main**: `2a131c4` (subagent models → opencode-go/deepseek-v4.1-flash), `bdc8a2e` (#85 bcrypt 72-byte fix) — unreleased; next release round picks them up.
 - main @ `79c2b7d` + release `e8475a0`/tag re-point `b39b81a` — **v1.17.0 SHIPPED 2026-12-17**, run 50036696675 all green (Gates/Build/Release/FTP/Docker/Smoke ✓). 🚰 Plumbing & Wires complete: #2/#3/#4 external-DB chain, #45 BE+FE, #49 BE+FE, #46, #36, #44 audit, #86 Postgres fix. Prod verified serving 1.17.0 via direct /backend/api/config probe (restart in-window this time). Migration flag: a3b4c5d6e7f8 (capture_csr_requests). **Lab-cluster (k3s) rollout DONE 2026-12-17**: push-dev-image.sh import verified by digest change (98f47159… -> 104e9111…), rollout restart, pod probe = 1.17.0. Vendor PoC: **user decision 2026-12-17 — deferred until the new year** (still 1.16.0 agents; joint NV+agent redeploy required before any capture testing there).
 
 ## Open items (indexed by issue)
@@ -95,7 +96,8 @@
 - [ ] #41 — Consolidate formatBytes (3rd FE copy) + split CapturePage (Todo)
 - [x] #42 — Packet engine parity harness + CI wiring (Done — merged e674798 2026-12-16; follow-up #82)
 - [ ] #43 — Quick-filter backlog: retransmissions/errors + new-hosts (Todo)
-- [x] #44 — Auth hardening: refresh-token rotation + auth test review (Done 2026-12-17 — refresh endpoint DROPPED per user decision on the issue, single 7-day httpOnly cookie stands; audit-only slice merged 607938a: 36 fixture-free tests + coverage matrix; two bugs found and filed: #85 P1 bcrypt >72-byte 500 + email-less-Google-token 500)
+- [x] #44 — Auth hardening: refresh-token rotation + auth test review (Done 2026-12-17 — refresh endpoint DROPPED per user decision on the issue, single 7-day httpOnly cookie stands; audit-only slice merged 607938a: 36 fixture-free tests + coverage matrix; two bugs found and filed: #85 P1 bcrypt >72-byte 500 [FIXED — see #85] + email-less-Google-token 500)
+- [x] #85 — Auth: bcrypt >72-byte password 500 on register AND login (Fixed 2026-12-17 — merged `bdc8a2e` after gate: register >72 UTF-8 bytes → 422, oversize login → 401 never 500, no silent truncation, shared MAX_PASSWORD_BYTES constant, 6 new tests; contract auth note synced; post-v1.17.0, not yet in a release; board Done)
 - [x] #45 — AI analyze endpoints (session/stream/node) + explain-packet (Done 2026-12-17 — backend bacf63e + FE cbea7fe, both after gate; FE: AIAnalysisPanel + four triggers, panelShared extraction, i18n EN/PL, errors per contract; contract AI section in-commit)
 - [x] #46 — Full NETVISOR_* env parametrization audit (Done — merged f13fa65 2026-12-17 after gate: 709 passed/91 skipped; 8 new vars + derived-path validator fix + blank-as-unset semantics; full 24-item audit table recorded as an evidence comment on the issue; conftest pins the new vars)
 - [x] #36 — External-CA mode: config switch + dialer client cert + rotation docs (Done — merged b5feb97 2026-12-17 after gate: 700 passed/91 skipped incl. real-TLS loopback test; NETVISOR_CAPTURE_CA_MODE auto|external, pending-CSR operator queue, dialer cert via config, docs/CAPTURE_PKI.md)
