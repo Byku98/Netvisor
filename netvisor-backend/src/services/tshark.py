@@ -12,6 +12,7 @@ from pathlib import Path
 
 from src.config import settings
 from src.logging import get_logger
+from src.services.parser import TCP_PORT_LABELS, UDP_PORT_LABELS
 from src.services.search_terms import parse_hex_term, sanitize_search_term
 
 log = get_logger("tshark")
@@ -158,23 +159,68 @@ def normalize_ip(value: str) -> str | None:
     return f"{padded}/{len(parts) * 8}"
 
 
-# UI protocol names → tshark display filter protocol identifiers
-_PROTO_MAP = {
-    "http": "http",
-    "https": "tls",
-    "tls": "tls",
-    "dns": "dns",
-    "icmp": "icmp",
-    "arp": "arp",
-    "ssh": "ssh",
-    "ftp": "ftp",
-    "smtp": "smtp",
-    "dhcp": "dhcp",
-    "telnet": "telnet",
-    "tcp": "tcp",
-    "udp": "udp",
-    "quic": "quic",
-}
+# ── protocol= filter: label-based, shared with the scapy parser ──────────
+# Issue #82: protocol= filters by the parser's protocol LABEL (the table's
+# protocol column), never by tshark's wire dissection. Port-labelled
+# protocols are built from the SAME port table the parser labels with
+# (parser.TCP_PORT_LABELS / UDP_PORT_LABELS), so both engines return
+# identical row sets.
+
+def _port_label_clause(
+    table: tuple[tuple[str, tuple[int, ...]], ...],
+    label: str,
+    field: str,
+) -> str | None:
+    """tshark clause for frames the parser labels `label` (uppercase).
+
+    Mirrors the parser's first-match-wins port table: a later entry's
+    clause also excludes the ports of every earlier entry, so a frame
+    carrying two table ports (e.g. 443 and 80) is filtered exactly like
+    the parser labels it.
+    """
+    earlier: list[int] = []
+    for entry_label, ports in table:
+        if entry_label == label:
+            port_clause = "||".join(f"{field}=={p}" for p in ports)
+            if earlier:
+                excluded = "||".join(f"{field}=={p}" for p in earlier)
+                return f"({port_clause})&&!({excluded})"
+            return port_clause
+        earlier.extend(ports)
+    return None
+
+
+def _protocol_filter_clause(name: str) -> str:
+    """tshark clause matching exactly the rows the parser labels `name`.
+
+    Parity contract (issue #82): `https` = every TCP frame on port 443
+    (SYN/ACK/ACK included, not just dissected TLS), `http` = TCP 80/8080,
+    `ssh` = TCP 22, `dns` = UDP 53; `tcp`/`udp` cover their whole
+    transport family (all TCP / all UDP frames, labelled sub-protocols
+    included); `arp`/`icmp`/`other` by layer presence. A label the parser
+    never assigns matches NOTHING (bogus-input rule) instead of producing
+    a tshark filter error or a dissection-based row set.
+    """
+    key = name.upper()
+    if key == "TCP":
+        return "tcp"
+    if key == "UDP":
+        return "udp"
+    if key == "ARP":
+        return "arp"
+    if key == "ICMP":
+        return "icmp"
+    if key == "OTHER":
+        # Parser: IP/IPv6 frames without a TCP, UDP or (v4) ICMP layer —
+        # ICMPv6 is not scapy's ICMP layer, so it is OTHER too (tshark's
+        # `icmp` matches only ICMPv4, so it stays in this clause).
+        return "(ip||ipv6)&&!(tcp||udp||icmp)"
+    clause = _port_label_clause(TCP_PORT_LABELS, key, "tcp.port")
+    if clause is None:
+        clause = _port_label_clause(UDP_PORT_LABELS, key, "udp.port")
+    if clause is None:
+        return "frame.number==0"
+    return clause
 
 
 def parse_ip_filter(value: str) -> tuple[str, str] | None:
@@ -404,6 +450,8 @@ def build_display_filter(
     Examples:
         protocol="tcp" → "tcp"
         protocol="tcp,udp" → "(tcp||udp)"
+        protocol="https" → "tcp.port==443" (port label, not TLS dissection)
+        protocol="http" → "tcp.port==80||tcp.port==8080"
         port="443", → "tcp.port==443||udp.port==443"
         port="443,8443" (also accepts "443 or 8443", "443||8443")
           → "(tcp.port==443||udp.port==443)||(tcp.port==8443||udp.port==8443)"
@@ -458,22 +506,23 @@ def build_display_filter(
         filters.append(f"frame.time_epoch <= {time_to}")
 
     if protocol and protocol.lower() != "all":
-        # Support comma-separated protocol lists, e.g. "tcp,udp" → (tcp||udp)
-        protos = [p.strip().lower() for p in protocol.split(",") if p.strip()]
-        mapped = [_PROTO_MAP.get(p, p) for p in protos]
-        if len(mapped) == 1:
-            filters.append(mapped[0])
-        elif mapped:
-            filters.append("||".join(mapped))
+        # Support comma-separated protocol lists, e.g. "tcp,udp" → (tcp||udp).
+        # Clauses are label-based (shared port table, issue #82).
+        protos = [p.strip() for p in protocol.split(",") if p.strip()]
+        clauses = [_protocol_filter_clause(p) for p in protos]
+        if len(clauses) == 1:
+            filters.append(clauses[0])
+        elif clauses:
+            filters.append("||".join(clauses))
 
     if protocol_exclude and protocol_exclude.lower() != "all":
-        # Excluded protocols: NOT (a||b) — packets in ANY excluded protocol drop out
-        protos = [p.strip().lower() for p in protocol_exclude.split(",") if p.strip()]
-        mapped = [_PROTO_MAP.get(p, p) for p in protos]
-        if len(mapped) == 1:
-            filters.append(f"!{mapped[0]}")
-        elif mapped:
-            filters.append(f"!({'||'.join(mapped)})")
+        # Excluded protocols: NOT (a||b) — packets in ANY excluded label drop out
+        protos = [p.strip() for p in protocol_exclude.split(",") if p.strip()]
+        clauses = [_protocol_filter_clause(p) for p in protos]
+        if len(clauses) == 1:
+            filters.append(f"!({clauses[0]})")
+        elif clauses:
+            filters.append(f"!({'||'.join(clauses)})")
 
     if port:
         # Multi-port OR: either side of the connection matches any listed port

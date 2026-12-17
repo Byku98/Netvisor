@@ -15,13 +15,12 @@ decimal timestamps, so every case's expected frame set is stable.
 Row identity is compared on the stable keys packetIndex, timestamp, srcIp,
 dstIp, srcPort, dstPort, length. Documented INTENTIONAL divergences —
 excluded from the comparison, never an accident:
-- protocol labels: scapy labels by well-known port (HTTPS for every TCP
-  frame on 443), tshark by dissection (TLSv1.2) — the protocol column is
-  not compared. (Consequently the protocol="https"/"http"/"ssh" FILTER
-  result sets can diverge on handshake-only frames: scapy matches the
-  whole port-labeled family, tshark only dissected traffic. Known gap,
-  NOT exercised here — fixing it is production work, not harness work.
-Tracked as Byku98/Netvisor#82.)
+- protocol labels: the protocol column is not compared — scapy labels
+  by well-known port (HTTPS for every TCP frame on 443), tshark shows its
+  wire dissection (TLSv1.2). The protocol= FILTER, however, is label-based
+  on BOTH engines (shared port table, issue #82: https = every TCP frame
+  on port 443, handshake frames included) and IS pinned by the matrix
+  (protocol_http / protocol_https / protocol_ssh / protocol_exclude_https).
 - info text: scapy enriched info strings (SNI/DNS/HTTP/ARP summaries) vs
   tshark native info; TLS Application Data info text is tshark-only.
 - filterApplied: tshark echoes the display-filter string, scapy stamps
@@ -192,8 +191,15 @@ CASES: list[tuple[str, dict, frozenset[int]]] = [
     ("protocol_dns", {"protocol": "dns"}, frozenset((16, 17))),
     ("protocol_arp", {"protocol": "arp"}, frozenset((19, 20))),
     ("protocol_multi", {"protocol": "tcp,udp"}, frozenset(range(1, 19))),
+    # Port-label filters (issue #82): both engines match the parser's port
+    # table, NOT wire dissection — every TCP frame on the port counts
+    # (SYN/ACK/ACK handshake frames included).
+    ("protocol_https", {"protocol": "https"}, frozenset((1, 2, 3, 4, 5))),
+    ("protocol_http", {"protocol": "http"}, frozenset(range(6, 13))),
+    ("protocol_ssh", {"protocol": "ssh"}, frozenset((13, 14, 15))),
     ("protocol_exclude_tcp", {"protocol_exclude": "tcp"}, frozenset((16, 17, 18, 19, 20))),
     ("protocol_exclude_arp_udp", {"protocol_exclude": "arp,udp"}, frozenset(range(1, 16))),
+    ("protocol_exclude_https", {"protocol_exclude": "https"}, frozenset(range(6, 21))),
     ("port_443", {"port": "443"}, frozenset((1, 2, 3, 4, 5))),
     ("port_53", {"port": "53"}, frozenset((16, 17))),
     ("port_multi", {"port": "443, 8080"}, frozenset(range(1, 13))),

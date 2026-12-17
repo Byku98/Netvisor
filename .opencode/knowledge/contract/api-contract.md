@@ -408,7 +408,19 @@ per-host tasks, never flipped directly):
   from the design spec's pcapng).
 
 Packet filter query params (BOTH /packets and /packets/endpoints):
-- protocol, protocol_exclude (comma lists; OR within, AND across)
+- protocol, protocol_exclude (comma lists; OR within, AND across) — match
+  the scapy parser's protocol LABEL (the table's protocol column), NOT
+  tshark's wire dissection (issue #82). Port labels come from the shared
+  port table (parser.TCP_PORT_LABELS / UDP_PORT_LABELS): https = every
+  TCP frame on port 443 (SYN/ACK/ACK handshake frames included), http =
+  TCP port 80/8080, ssh = TCP port 22, dns = UDP port 53; first match
+  wins when a frame carries two table ports (http > https > ssh). tcp /
+  udp cover their whole transport family (all TCP frames incl. the
+  http/https/ssh labels, all UDP frames incl. dns); arp / icmp / other by
+  layer presence (other = IP/IPv6 without TCP/UDP/ICMPv4, ICMPv6
+  included). Both engines build from the same table, so protocol=... row
+  sets are identical; a label the parser never assigns (e.g. tls) matches
+  NOTHING — never a tshark filter error.
 - port, src_port, dst_port (OR syntax: "443, 8443", "443||8443"; STRICT equality —
   443 never matches 8443; bogus input matches NOTHING, never "no filter")
 - ip (either side), src_ip, dst_ip — octet-prefix semantics via parse_ip_filter():
@@ -436,6 +448,10 @@ Packet filter query params (BOTH /packets and /packets/endpoints):
 
 Engine parity rules (tshark vs scapy — MUST stay identical):
 - packet_source.py dispatches; NETVISOR_PACKET_SOURCE env/settings overrides
+- protocol filters are label-based on both engines (shared port table in
+  parser.py, issue #82): tshark never filters protocol labels by wire
+  dissection (protocol=https is TCP port 443 on both, handshake frames
+  included); pinned by the #42 parity matrix (protocol_http/https/ssh)
 - IP filters match ARP protocol addresses (arp.src/dst.proto_ipv4; scapy uses
   parser psrc/pdst); self-traffic (src==dst) never becomes an edge
 - Parity regressions = the recurring bug class; test BOTH engines on the SAME pcap
