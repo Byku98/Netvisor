@@ -274,6 +274,11 @@ const dict = {
     aiAnalyzeRateLimit: "{n}/{m} calls (15 min)",
     aiAnalyzeEmpty:
       "Run a one-click briefing from the AI panel, the stream focus row, or a node's detail panel.",
+    aiExplainPacket: "Explain this packet",
+    aiExplainTitle: "AI explanation",
+    aiExplainSource: "Packet dissection source",
+    aiExplainThinking: "Explaining...",
+    aiExplainRetry: "Try again",
 
     // Live capture
     captureNav: "Live Capture",
@@ -676,6 +681,11 @@ const dict = {
     aiAnalyzeRateLimit: "{n}/{m} wywołań (15 min)",
     aiAnalyzeEmpty:
       "Uruchom jednorazowe opracowanie z panelu AI, wiersza fokusa strumienia lub panelu szczegółów hosta.",
+    aiExplainPacket: "Wytłumacz ten pakiet",
+    aiExplainTitle: "Wyjaśnienie AI",
+    aiExplainSource: "Źródło dekodowania pakietu",
+    aiExplainThinking: "Wyjaśnianie...",
+    aiExplainRetry: "Spróbuj ponownie",
 
     // Live capture
     captureNav: "Przechwytywanie na żywo",

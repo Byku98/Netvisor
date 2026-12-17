@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { Loader2, AlertTriangle, X, ChevronDown, ChevronRight, Copy, Check, ArrowLeft, Link2 } from "lucide-react";
+import { Loader2, AlertTriangle, X, ChevronDown, ChevronRight, Copy, Check, ArrowLeft, Link2, Brain } from "lucide-react";
 import { fetchPacketDetail } from "@/api/sessions.api";
 import type { PacketDetail, PacketLayer } from "@/api/sessions.api";
+import { explainPacket, ApiError, type ExplainResponse } from "@/api/ai.api";
 import { useUiStore } from "@/stores/ui.store";
 import { useI18n } from "@/i18n";
+import { cn } from "@/lib/utils";
+import { MD_CLASSES, renderMarkdown } from "@/components/ai/markdown";
 
 interface PacketDetailsProps {
   /** Session ID for API calls. */
@@ -333,6 +336,14 @@ export function PacketDetails({ sessionId }: PacketDetailsProps) {
   const [showHex, setShowHex] = useState(false);
   const [copied, setCopied] = useState(false);
 
+  // ── Explain this packet (issue #45) — one-click plain-English explanation ──
+  const [explain, setExplain] = useState<ExplainResponse | null>(null);
+  const [explainLoading, setExplainLoading] = useState(false);
+  const [explainError, setExplainError] = useState<string | null>(null);
+  const [explainRetryAfter, setExplainRetryAfter] = useState<number | null>(null);
+  const [explainSignedOut, setExplainSignedOut] = useState(false);
+  const { t } = useI18n();
+
   useEffect(() => {
     if (selectedPacketIndex == null) {
       setDetail(null);
@@ -342,6 +353,12 @@ export function PacketDetails({ sessionId }: PacketDetailsProps) {
     setLoading(true);
     setError(null);
     setDetail(null);
+    // Explain state is per packet — switching packets drops the old text.
+    setExplain(null);
+    setExplainError(null);
+    setExplainRetryAfter(null);
+    setExplainSignedOut(false);
+    setExplainLoading(false);
     fetchPacketDetail(sessionId, selectedPacketIndex)
       .then(setDetail)
       .catch((err) =>
@@ -349,6 +366,27 @@ export function PacketDetails({ sessionId }: PacketDetailsProps) {
       )
       .finally(() => setLoading(false));
   }, [sessionId, selectedPacketIndex]);
+
+  /** Run the one-click explain endpoint for the current packet. */
+  const runExplain = () => {
+    if (selectedPacketIndex == null || explainLoading) return;
+    setExplainLoading(true);
+    setExplainError(null);
+    setExplainRetryAfter(null);
+    setExplainSignedOut(false);
+    setExplain(null);
+    explainPacket(sessionId, selectedPacketIndex)
+      .then(setExplain)
+      .catch((err) => {
+        if (err instanceof ApiError && err.status === 401) {
+          setExplainSignedOut(true);
+          return;
+        }
+        setExplainError(err instanceof ApiError ? err.detail : (err as Error).message);
+        setExplainRetryAfter(err instanceof ApiError ? err.retryAfterSeconds : null);
+      })
+      .finally(() => setExplainLoading(false));
+  };
 
   const hexLines = detail ? formatHexDump(detail.raw) : [];
 
@@ -423,6 +461,20 @@ export function PacketDetails({ sessionId }: PacketDetailsProps) {
           <h3 className="font-semibold text-zinc-200">
             Packet #{selectedPacketIndex}
           </h3>
+          {/* Explain this packet — one-click plain-English explanation (#45) */}
+          <button
+            onClick={runExplain}
+            disabled={explainLoading}
+            className="text-zinc-500 hover:text-blue-300 disabled:opacity-40 transition-colors shrink-0 active:scale-90"
+            title={t("aiExplainPacket")}
+            aria-label={t("aiExplainPacket")}
+          >
+            {explainLoading ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <Brain className="h-4 w-4" />
+            )}
+          </button>
         </div>
         <button
           onClick={() => {
@@ -476,6 +528,62 @@ export function PacketDetails({ sessionId }: PacketDetailsProps) {
                 )
               )}
             </div>
+
+            {/* AI explanation — plain-English briefing of this packet (#45),
+                rendered consistently with the other AI markdown surfaces */}
+            {(explainLoading || explainError || explain || explainSignedOut) && (
+              <div className="p-3 border-b border-zinc-800">
+                <div className="flex items-center gap-2 mb-2">
+                  <Brain className="h-3 w-3 text-blue-400 shrink-0" />
+                  <span className="text-[11px] font-medium text-zinc-400 uppercase tracking-wider">
+                    {t("aiExplainTitle")}
+                  </span>
+                  {explain && (
+                    <span
+                      className="px-1.5 py-0.5 text-[10px] rounded bg-zinc-800 text-zinc-400 font-mono"
+                      title={t("aiExplainSource")}
+                    >
+                      {explain.source}
+                    </span>
+                  )}
+                </div>
+                {explainLoading ? (
+                  <div className="flex items-center gap-2 text-xs text-zinc-500 py-2">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    {t("aiExplainThinking")}
+                  </div>
+                ) : explainSignedOut ? (
+                  <p className="text-xs text-amber-400 bg-amber-950/20 rounded-lg p-2.5 flex items-start gap-1.5">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                    {t("aiAnalyzeSignIn")}
+                  </p>
+                ) : explainError ? (
+                  <div>
+                    <p className="text-xs text-amber-400 bg-amber-950/20 rounded-lg p-2.5 flex items-start gap-1.5">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                      {explainRetryAfter != null
+                        ? t("aiRateLimitHit").replace("{seconds}", String(explainRetryAfter))
+                        : explainError}
+                    </p>
+                    <button
+                      onClick={runExplain}
+                      disabled={explainLoading}
+                      className="mt-2 flex items-center gap-1.5 px-2 py-1 text-[11px] text-zinc-400 bg-zinc-800 hover:bg-zinc-700 rounded transition-colors active:scale-95 disabled:opacity-40"
+                    >
+                      {t("aiExplainRetry")}
+                    </button>
+                  </div>
+                ) : explain ? (
+                  <div
+                    className={cn(
+                      "bg-zinc-800/60 text-zinc-200 text-xs rounded-lg px-2.5 py-2 break-words",
+                      MD_CLASSES,
+                    )}
+                    dangerouslySetInnerHTML={{ __html: renderMarkdown(explain.explanation_md) }}
+                  />
+                ) : null}
+              </div>
+            )}
 
             {/* Dissection tree */}
             <div>
