@@ -128,7 +128,7 @@
 - [ ] #84 — Agent: one dead capture interface fails the whole multi-interface mission (evidence 2026-12-16 incident) (Todo — P3, The Attic)
 
 - [x] #2 — External DB: env-driven DB selection (NETVISOR_DB_URL, SQLite fallback) (Done — squash-merged 3bbf284 2026-12-17 after the two-axis gate; alembic %-interpolation fix + tech-stack sync in-commit; verified 695 passed/91 skipped + ruff clean)
-- [ ] #3 — External DB: one-shot migration tool (SQLite → external) (Todo — blocked by #2)
+- [x] #3 — External DB: one-shot migration tool (SQLite → external) (Done — merged 7b28d6d 2026-12-17 after gate: 705 passed/91 skipped; metadata-derived 11-table copy, upfront head-stamp guard, byte-for-byte Fernet copy, PG sequence reset (untested vs live Postgres — verification owed in the #4 round))
 - [ ] #4 — External DB: compose Postgres example + docs (Todo — blocked by #2)
 - [ ] #30 — dialer: `send_pending_offers` awaits `writer.drain()` without a timeout (Todo)
 - [ ] #31 — logging: no rotation on `/app/logs/netvisor.log` (Todo)
