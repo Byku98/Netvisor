@@ -320,6 +320,19 @@ Terminal states: `completed` | `stopped` | `orphaned` | `failed`.
 Terminal details: `window_end`, `size_cap`, `stopped`, `orphaned`,
 `failed:<reason>`, `agent_shutdown`.
 
+**Interface degradation note (additive, protocol 1, issue #84):** a capture
+interface that cannot be opened (while at least one other interface of the
+mission opened) or that dies on a read error (after bounded reopen attempts)
+is marked dead while the mission keeps capturing on the healthy interfaces.
+When such a mission still ends in a normal terminal state (`completed`,
+`stopped`, `orphaned`), the terminal `detail` keeps the base token FIRST and
+appends `; degraded: <iface>: <err>` — multiple dead interfaces are separated
+by `, ` — for example `window_end; degraded: wlp1s0: network is down`. When
+EVERY interface of the mission is dead the mission still ends `failed` with
+`failed:<dead interfaces>` (e.g. `failed: wlp1s0: network is down`) and no
+extra state. This is an additive protocol 1 change: the base detail token
+remains the first token and NV persists/serves `detail` as free text.
+
 ## 4. Chunks and acks
 
 Chunk frame (type 0x20), binary payload:
