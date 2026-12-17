@@ -1775,6 +1775,56 @@ class TestPendingOffers:
         assert self._mission_state(mission.id) == "running"
         assert dialer_module._pending_offers(cn) == []
 
+    def test_send_pending_offers_drain_is_bounded(
+        self, dialer_env, db, user, monkeypatch
+    ):
+        """Issue #30: a stalled peer (writer.drain() never resolves) must
+        not hang the direct offer dispatch — the probe sweep's re-kick
+        awaits _deliver_offers -> send_pending_offers directly. The send is
+        bounded with the same NOTIFY_TIMEOUT_SEC the notify path uses, and
+        the unanswered offer reverts to pending so a reconnect re-offers
+        it (the existing send-failure semantics)."""
+        owner, _ = user
+        cn = _unique_cn()
+        mission = self._make_mission(db, owner, {cn: "pending"})
+        monkeypatch.setattr(dialer_module, "NOTIFY_TIMEOUT_SEC", 0.2)
+
+        class StalledWriter:
+            """StreamWriter stand-in for a peer that stopped reading:
+            write() buffers, drain() never completes."""
+
+            def __init__(self):
+                self.written = 0
+
+            def write(self, data):
+                self.written += len(data)
+
+            async def drain(self):
+                await asyncio.Event().wait()  # never resolves
+
+        conn = dialer_module.AgentConnection(cn)
+        writer = StalledWriter()
+        conn._writer = writer
+        conn._session_live = True
+
+        async def dispatch():
+            started = time.monotonic()
+            with pytest.raises(TimeoutError):
+                await conn.send_pending_offers()
+            return time.monotonic() - started
+
+        elapsed = asyncio.run(dispatch())
+
+        assert elapsed < 2.0, f"stalled drain hung the dispatch for {elapsed:.2f}s"
+        assert writer.written > 0  # the offer frame hit the stalled writer
+        task = _db_read(
+            lambda session: session.query(CaptureMissionTask)
+            .filter_by(agent_cn=cn, mission_id=mission.id)
+            .first()
+        )
+        assert task.state == "pending"  # reverted; reconnect re-offers it
+        assert self._mission_state(mission.id) == "pending"
+
 
 # ── Mission state serialization (issue #19) ────────────────────────────
 
