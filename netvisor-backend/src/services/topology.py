@@ -13,13 +13,43 @@ from src.schemas.topology import (
     CytoscapeEdge,
     CytoscapeElements,
     CytoscapeNode,
+    HostnameEvidence,
     NetworkEdgeData,
     NetworkNodeData,
     SessionStats,
     TopologyResponse,
 )
-from src.services.device_classifier import classify_all
+from src.services.device_classifier import profile_all
+from src.services.hostnames import collect_hostnames
 from src.services.parser import RawPacket
+
+
+def node_extra_fields(
+    ip: str, profiles: dict, hostnames: dict
+) -> dict:
+    """The M1/M2 node fields (vendor, confidence, hostname evidence) for
+    one IP — shared by build_topology and the live mission merge so both
+    engines serialize node extras identically."""
+    profile = profiles.get(ip)
+    extra: dict = {}
+    extra["vendor"] = profile.vendor if profile else None
+    extra["confidence"] = profile.confidence if profile else None
+    entry = hostnames.get(ip)
+    best = entry.best() if entry else None
+    if best is not None:
+        extra["hostname"] = best.name
+        extra["hostnameConfidence"] = best.confidence
+        extra["hostnameEvidence"] = [
+            HostnameEvidence(
+                name=e.name, source=e.source, confidence=e.confidence
+            )
+            for e in entry.ranked()
+        ]
+    else:
+        extra["hostname"] = None
+        extra["hostnameConfidence"] = None
+        extra["hostnameEvidence"] = None
+    return extra
 
 
 def build_topology(
@@ -99,13 +129,17 @@ def build_topology(
         protocol_counts[pkt.protocol] += 1
 
     # --- Classify devices using MAC OUI + header analysis (cached, one-pass) ---
-    device_types = classify_all(packets)
+    # Full-detail profiles (type + confidence + vendor) over the hostname
+    # evidence collected from the same packets (issue #49 M1/M2).
+    hostnames = collect_hostnames(packets)
+    profiles = profile_all(packets, hostnames)
 
     # --- Build nodes ---
     all_ips = set(node_packets.keys())
     nodes: list[CytoscapeNode] = []
     for ip in sorted(all_ips):
-        host_type = device_types.get(ip, ("unknown", 0.0))[0]
+        profile = profiles.get(ip)
+        host_type = profile.device_type if profile else "unknown"
         nodes.append(
             CytoscapeNode(
                 data=NetworkNodeData(
@@ -115,6 +149,7 @@ def build_topology(
                     totalPackets=node_packets[ip],
                     totalBytes=node_bytes[ip],
                     protocols=sorted(node_protocols[ip]),
+                    **node_extra_fields(ip, profiles, hostnames),
                 )
             )
         )

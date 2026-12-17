@@ -4,6 +4,19 @@ All notable changes to NetVisor. Format: keep-a-changelog; semver tags.
 
 ## Unreleased
 
+### Added
+- Host classification M1/M2 (issue #49): every topology node now carries
+  hostname evidence harvested from the capture — DHCP option 12 hostnames
+  and option 60 vendor classes, mDNS A/AAAA/SRV/PTR announcements and
+  queries, NBNS registrations (RFC 1002 wire format, no engine layer
+  needed) and DNS A/AAAA/PTR answers plus qnames — ranked per host with
+  a capped evidence trail (`hostname`, `hostnameConfidence`,
+  `hostnameEvidence`), plus the resolved `vendor` (scapy manuf DB, DHCP
+  vendor-class fallback) and the device-type `confidence`. Schema fields
+  are optional — pre-#49 cached topologies keep loading. The FE tooltip
+  rendering follows in a separate slice; the node type/confidence ladder
+  itself is unchanged.
+
 ## v1.16.4 — 2026-12-16
 
 > **DATABASE MIGRATIONS**: none.
