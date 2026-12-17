@@ -1,9 +1,12 @@
 import {
   X,
   List,
+  Brain,
+  Loader2,
 } from "lucide-react";
 import type { NetworkNode } from "@/types/network.types";
 import { useUiStore } from "@/stores/ui.store";
+import { useAiAnalysisStore } from "@/stores/aiAnalysis.store";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 import {
@@ -43,6 +46,10 @@ export function NodeDetails({ node, sessionId }: NodeDetailsProps) {
   const setFilters = useUiStore((s) => s.setFilters);
   const setProtoMode = useUiStore((s) => s.setProtoMode);
   const filters = useUiStore((s) => s.filters);
+  // One-click AI briefing of this node (issue #45) — the node's topology id
+  // is the IP the backend validates against the cached topology.
+  const analyzeNode = useAiAnalysisStore((s) => s.analyzeNode);
+  const analysisLoading = useAiAnalysisStore((s) => s.loading);
   const { t } = useI18n();
 
   return (
@@ -179,6 +186,21 @@ export function NodeDetails({ node, sessionId }: NodeDetailsProps) {
             </div>
           </div>
         )}
+
+        {/* One-click AI briefing of this node — same style as the packet
+            panel's Follow-stream button (full-width, zinc). */}
+        <button
+          onClick={() => void analyzeNode(sessionId, node.id)}
+          disabled={analysisLoading}
+          className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-xs font-medium transition-all active:scale-[0.97] bg-zinc-800 text-zinc-300 hover:bg-zinc-700 disabled:opacity-40 disabled:cursor-not-allowed"
+        >
+          {analysisLoading ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <Brain className="h-3.5 w-3.5" />
+          )}
+          {t("aiAnalyzeNode").replace("{ip}", node.id)}
+        </button>
       </div>
 
       {/* Packet list header */}

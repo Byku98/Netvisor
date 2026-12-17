@@ -23,6 +23,7 @@ import {
   type KeyPayload,
 } from "@/api/ai.api";
 import { useUiStore } from "@/stores/ui.store";
+import { useAiAnalysisStore } from "@/stores/aiAnalysis.store";
 import { logger } from "@/utils/logger";
 
 /** One chat message. AI answers carry the context manifest + token usage. */
@@ -96,9 +97,19 @@ function nextMessageId(): string {
  * form used by the topology (AI sends IP pairs in arbitrary order; the
  * backend builds edge ids as min(src, dst)-max(src, dst)).
  */
-function normalizeEdgePair(pair: [string, string]): [string, string] {
+export function normalizeEdgePair(pair: [string, string]): [string, string] {
   const [a, b] = pair;
   return a <= b ? [a, b] : [b, a];
+}
+
+/**
+ * Hide the one-click analysis panel when the chat panel takes the same
+ * slide-in slot. The two stores import each other statically — safe because
+ * each module references the other only inside action bodies (never during
+ * module evaluation), so ESM resolves both bindings before any action runs.
+ */
+function hideAnalysisPanel(): void {
+  useAiAnalysisStore.getState().closePanel();
 }
 
 export const useAiStore = create<AiState>()(
@@ -121,6 +132,9 @@ export const useAiStore = create<AiState>()(
     togglePanel: () => {
       const open = !get().panelOpen;
       set({ panelOpen: open });
+      // Opening the chat hides the one-click analysis panel (same slide-in
+      // slot); closing the chat never reopens the other panel.
+      if (open) hideAnalysisPanel();
       // Load the config on first open (and refresh on re-open).
       if (open && get().configStatus !== "loading") {
         void get().loadConfig();
@@ -129,6 +143,7 @@ export const useAiStore = create<AiState>()(
 
     setPanelOpen: (open) => {
       set({ panelOpen: open });
+      if (open) hideAnalysisPanel();
       if (open && get().configStatus !== "loading") {
         void get().loadConfig();
       }
