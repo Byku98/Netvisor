@@ -20,7 +20,7 @@
 - Fixture-dependent tests MUST use the shared `require_fixture_pcap()`
   helper in conftest (e061f21); release gates run `pytest -q` + ruff + tsc.
 - Ops check before using the `deployment` MCP server: the supergateway
-  bridge (127.0.0.1:8931) must be running (it dies on reboot — #51).
+  bridge (127.0.0.1:8931) must be running (it dies on reboot).
 - Deploy stages: `deploy/pack-deploy.sh` scopes `yamls | image | netvisor |
   agent | all`; ground truth = `.opencode/knowledge/workflows/deployment-stages.md`.
   Latest-only image model: single tag `tbyczek/netvisor:latest`, digest-verified
@@ -88,7 +88,7 @@
 - [x] #32 — Per-task (per-host) stop: backend endpoint + dialer plumbing + FE TaskRow (Done — merged 62beb1d, 2026-12-16; UX refined live: detail status-card stop removed)
 - [x] #67 — Shared hosting: v1.16.0 FTP deploy caused a transient full-app hang (closed 2026-12-16, user-confirmed resolved; reopen with evidence if it recurs)
 - [x] #33 — Mission start/stop reliability remainder (fixed in v1.14.2; verified and closed)
-- [ ] #34 — cBPF capture filter does not match on WiFi interfaces (The Attic, P3 — demoted by user 2026-12-16; interim doc/UI hint not yet done)
+- [x] #34 — cBPF capture filter does not match on WiFi interfaces (Closed as NOT PLANNED 2026-12-17 — dropped from The Attic by user)
 - [ ] #35 — First-mission chicken-and-egg (needs-triage; largely resolved by #15/#16 + liveness probe — verify, then close)
 - [ ] #37 — Session-name dedup edge: date-tag suffix defeats step-1 dedup (Todo)
 - [x] #38 — Test suite: runtime audit + timing-test hardening + coverage push (Done — merged 73874f2 2026-12-16; 87% coverage measured; third flaky test → #83)
@@ -98,14 +98,17 @@
 - [ ] #43 — Quick-filter backlog: retransmissions/errors + new-hosts (Todo)
 - [x] #44 — Auth hardening: refresh-token rotation + auth test review (Done 2026-12-17 — refresh endpoint DROPPED per user decision on the issue, single 7-day httpOnly cookie stands; audit-only slice merged 607938a: 36 fixture-free tests + coverage matrix; two bugs found and filed: #85 P1 bcrypt >72-byte 500 [FIXED — see #85] + email-less-Google-token 500)
 - [x] #85 — Auth: bcrypt >72-byte password 500 on register AND login (Fixed 2026-12-17 — merged `bdc8a2e` after gate: register >72 UTF-8 bytes → 422, oversize login → 401 never 500, no silent truncation, shared MAX_PASSWORD_BYTES constant, 6 new tests; contract auth note synced; post-v1.17.0, not yet in a release; board Done)
+- [ ] #89 — Auth: Google login with an email-less ID token 500 → reject email-less tokens (The Attic, P3 — filed 2026-12-17; user decision: reject email-less tokens)
+- [ ] #88 — Release pipeline: move the tag-vs-APP_VERSION check into the Gates job (Sanding the Edges, P3 — filed 2026-12-17; proposal (b) release-prep script declined)
+- [ ] #87 — Docker image: turnkey PostgreSQL-flavored image (🤙 Waiting on You milestone, P3 — filed 2026-12-17; user: lowest priority, move to last milestone)
 - [x] #45 — AI analyze endpoints (session/stream/node) + explain-packet (Done 2026-12-17 — backend bacf63e + FE cbea7fe, both after gate; FE: AIAnalysisPanel + four triggers, panelShared extraction, i18n EN/PL, errors per contract; contract AI section in-commit)
 - [x] #46 — Full NETVISOR_* env parametrization audit (Done — merged f13fa65 2026-12-17 after gate: 709 passed/91 skipped; 8 new vars + derived-path validator fix + blank-as-unset semantics; full 24-item audit table recorded as an evidence comment on the issue; conftest pins the new vars)
 - [x] #36 — External-CA mode: config switch + dialer client cert + rotation docs (Done — merged b5feb97 2026-12-17 after gate: 700 passed/91 skipped incl. real-TLS loopback test; NETVISOR_CAPTURE_CA_MODE auto|external, pending-CSR operator queue, dialer cert via config, docs/CAPTURE_PKI.md)
 - [ ] #47 — Deployment targets B (VPS) + C (demo tunnel) (Todo)
 - [ ] #48 — Agent-readiness deferred: MCP/WebMCP + OAuth discovery files (needs-triage)
 - [x] #49 — Host classification M1 hostname evidence + M2 trust tooltips — BACKEND+SCHEMA Done (merged 241f500 2026-12-17 after gate: 721 passed/91 skipped, tsc clean; delta-fingerprint correctness fix in gate round; evidence fold capped at fold site). FE '?' tooltip slice in flight (ux/host-tooltips)
-- [ ] #50 — MCP cleanup backlog: rotate bearer token + bridge startup task (Todo)
-- [ ] #51 — Supergateway bridge resilience + minipc network stability (Todo)
+- [x] #50 — MCP cleanup backlog: rotate bearer token + bridge startup task (Closed as NOT PLANNED 2026-12-17 — replaced by a credential audit: NO prod credentials in git history verified — only .env.example ever tracked, 10-secret.yaml REPLACE_ME placeholders in all revisions, no PAT/private-key patterns in any diff)
+- [x] #51 — Supergateway bridge resilience + minipc network stability (Closed as NOT PLANNED 2026-12-17 — dropped from The Attic by user)
 - [ ] #62 — User actions pending on prod/demo (umbrella: encryption key, Docker pull-run, prod verifications, deploy-target deliberation) (needs-triage)
 - [x] #5 — DELETE /api/sessions/{id} had no auth (Done — merged d3f1502, closed 2026-12-14)
 

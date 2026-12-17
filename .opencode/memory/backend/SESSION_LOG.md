@@ -3,6 +3,27 @@
 Running log of work sessions for the NetVisor backend.
 Read this file at the start of every session for context.
 
+## 2026-12-17 (evening, addendum) — issue cleanup round + release pending approval
+
+- **Closed as NOT PLANNED (dropped from The Attic)**: #57 graph export,
+  #51 supergateway/minipc stability, #34 cBPF WiFi filter, #50 MCP cleanup
+  backlog. For #50 the user asked to instead verify there are no prod
+  credentials in the git repo: audit CLEAN — only .env.example ever tracked,
+  10-secret.yaml REPLACE_ME placeholders in all revisions, no PAT /
+  private-key / AWS-key patterns in any commit diff over --all, only
+  placeholder credentials in comments/tests (recorded in the #50 closing
+  comment). All four show Status "Not planned" on the roadmap board.
+- **Moved**: #87 (turnkey PostgreSQL image) → last milestone 🤙 Waiting on
+  You (user: lowest priority, last). Issues filed after the #85 session:
+  #89 (email-less Google token, bug P3, The Attic), #88 (tag-vs-APP_VERSION
+  check in Gates, enhancement P3, Sanding the Edges), #87 (enhancement P3).
+- **#62 decisions comment**: GA4 README mention kept; deploy-targets status
+  quo; pipeline hardening (a) → #88, (b) declined.
+- **The Attic now 8 open**: #89 #84 #64 #61 #59 #58 #47 #6.
+- **Release v1.17.1**: pre-flight green (ruff check clean, pytest 953 passed,
+  tsc exit 0, README pass nothing stale, APP_VERSION → 1.17.1 proposed) —
+  changelog draft shown to user; AWAITING changelog approval before tag.
+
 ## 2026-12-17 (evening) — #85 fixed (bcrypt 72-byte 500) after gate; subagent models → DeepSeek; board via T3 tracker
 
 - **Done.** #85 (P1, filed from the #44 audit) fixed and merged to main as

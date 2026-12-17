@@ -33,7 +33,7 @@ Work on `fix/`, `ux/`, `feat/` or `refactor/` branches — one logical change pe
 - [ ] #54 — Manual QA pass: enterprise / personal AI key modes (Todo)
 - [ ] #55 — Manual QA: upload flows + legacy checklist remainder (cookie header, logged-in upload, invalid file, anonymous cleanup) (Todo)
 - [ ] #56 — FE UX polish cluster: readability pass, packet-info formatting, sidebar/packet-detail appearance, drill-down UX, graph resize, tshark dump sections (Todo)
-- [ ] #57 — Graph export to PNG / SVG (Todo)
+- [x] #57 — Graph export to PNG / SVG (Closed as NOT PLANNED 2026-12-17 — dropped from The Attic by user)
 - [ ] #58 — Packet decryption, multi-method (parked branch `feat/packet-decryption`) (Todo)
 - [ ] #59 — FE test framework: vitest + testing-library (+ decide optional eslint) (Todo)
 - [x] #60 — Cleanup: stray gitignored `docs/viz/diagrams.html` + stale bb worktrees `thr_ajmmnr2qb9-1` / `thr_dp3hwb58ua-1` (Done — cleaned & closed 2026-12-15)
