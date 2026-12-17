@@ -10,8 +10,7 @@
  * changes — delta bursts coalesce into one re-layout, count-only deltas
  * are no-ops for the layout.
  */
-import { useEffect, useRef } from "react";
-import { NetworkGraph } from "@/components/graph/NetworkGraph";
+import { lazy, Suspense, useEffect, useRef } from "react";
 import { StateChip, formatBytes } from "@/components/capture/capture-status";
 import { useMissionLive } from "@/hooks/use-mission-live";
 import { isTerminalMissionState } from "@/lib/mission-topology";
@@ -25,6 +24,14 @@ import {
   Loader2,
   RefreshCw,
 } from "lucide-react";
+
+// Lazy boundary for the graph component: keeps cytoscape and its layout
+// extensions out of the initial entry bundle.
+const NetworkGraph = lazy(() =>
+  import("@/components/graph/NetworkGraph").then((m) => ({
+    default: m.NetworkGraph,
+  })),
+);
 
 interface MissionLiveViewProps {
   mission: MissionOut;
@@ -187,15 +194,24 @@ export function MissionLiveView({
 
       {/* The merged, growing graph */}
       <div className="relative h-[420px] rounded-lg overflow-hidden border border-zinc-800 bg-zinc-950/40">
-        <NetworkGraph
-          topology={topology}
-          elements={
-            topology.elements as unknown as {
-              nodes: Array<{ data: Record<string, unknown> }>;
-              edges: Array<{ data: Record<string, unknown> }>;
-            }
+        <Suspense
+          fallback={
+            <div className="flex h-full w-full items-center justify-center gap-3 text-zinc-500">
+              <Loader2 className="h-5 w-5 animate-spin" />
+              <span className="text-sm">{t("loadingGraph")}</span>
+            </div>
           }
-        />
+        >
+          <NetworkGraph
+            topology={topology}
+            elements={
+              topology.elements as unknown as {
+                nodes: Array<{ data: Record<string, unknown> }>;
+                edges: Array<{ data: Record<string, unknown> }>;
+              }
+            }
+          />
+        </Suspense>
       </div>
 
       {/* Live capture stats + NV-side mission counters */}

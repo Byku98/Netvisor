@@ -3,7 +3,6 @@ import { usePcapUpload } from "@/hooks/use-pcap-upload";
 import { useGraphState } from "@/hooks/use-graph-state";
 import { useUiStore, SIDEBAR_DEFAULT } from "@/stores/ui.store";
 import { useAuthStore } from "@/stores/auth.store";
-import { NetworkGraph } from "@/components/graph/NetworkGraph";
 import { GraphControls } from "@/components/graph/GraphControls";
 import { GraphLegend } from "@/components/graph/GraphLegend";
 import { TopologyFilters } from "@/components/graph/TopologyFilters";
@@ -21,8 +20,8 @@ import { AISettingsPage } from "@/components/ai/AISettingsPage";
 import { DebugLogPanel } from "@/components/DebugLogPanel";
 import { useAiStore } from "@/stores/ai.store";
 import type { TopologyResponse } from "@/types/network.types";
-import { Upload, History, Clock, Trash2, Share2, ArrowDownUp, BarChart3, Pencil } from "lucide-react";
-import { useCallback, useState, useEffect, useRef, useMemo, type ReactNode } from "react";
+import { Upload, History, Clock, Trash2, Share2, ArrowDownUp, BarChart3, Pencil, Loader2 } from "lucide-react";
+import { lazy, Suspense, useCallback, useState, useEffect, useRef, useMemo, type ReactNode } from "react";
 import { Starfield } from "@/components/atmosphere/Starfield";
 import { useDropzone, type FileRejection } from "react-dropzone";
 import { useI18n } from "@/i18n";
@@ -30,6 +29,14 @@ import { useConfigStore, formatMb } from "@/stores/config.store";
 import { fetchSessions, deleteSession, fetchSessionTopology, fetchPacketEndpoints, renameSession } from "@/api/sessions.api";
 import type { SessionListItem } from "@/api/sessions.api";
 import { UploadPanel } from "@/components/upload/UploadPanel";
+
+// Lazy boundary for the graph view: keeps cytoscape and its layout
+// extensions out of the initial entry bundle.
+const NetworkGraph = lazy(() =>
+  import("@/components/graph/NetworkGraph").then((m) => ({
+    default: m.NetworkGraph,
+  })),
+);
 
 /** Format bytes to human-readable string. */
 function formatBytes(bytes: number): string {
@@ -396,10 +403,19 @@ function GraphView({ topology, onHome, onMySessions, onNewSession, onAISettings,
                 )}
               </div>
               <div className="relative flex-1 min-h-0">
-                <NetworkGraph
-                  topology={topology}
-                  elements={graphElements as unknown as { nodes: Array<{ data: Record<string, unknown> }>; edges: Array<{ data: Record<string, unknown> }> }}
-                />
+                <Suspense
+                  fallback={
+                    <div className="flex h-full w-full items-center justify-center gap-3 text-zinc-500">
+                      <Loader2 className="h-5 w-5 animate-spin" />
+                      <span className="text-sm">{t("loadingGraph")}</span>
+                    </div>
+                  }
+                >
+                  <NetworkGraph
+                    topology={topology}
+                    elements={graphElements as unknown as { nodes: Array<{ data: Record<string, unknown> }>; edges: Array<{ data: Record<string, unknown> }> }}
+                  />
+                </Suspense>
 
               {/* Floating legend panel */}
               {showLegend && (
