@@ -152,6 +152,45 @@ endpoint disabled entirely, always 403, when the token is unset):
   registry row. 200 `{cert_pem}`; 403 invalid/missing deploy token (the
   token is never logged); 400 unparseable/self-inconsistent CSR; 422 no
   commonName (or >255 chars). Audit row `agent_issued`.
+- EXTERNAL-CA MODE (NETVISOR_CAPTURE_CA_MODE=external, issue #36) reroutes
+  the CSR endpoint; the AUTO-CA default is byte-identical legacy behavior:
+  - `POST /api/agents/csr` with a new/changed CSR → **202**
+    `{"pending": true, "cn": ...}` — the CSR is stored in the PENDING
+    queue (new `capture_csr_requests` table, one row per CN, public
+    material only), audit `agent_csr_pending`, NO registry row yet.
+  - `GET /api/capture/agents/pending-csrs[?status=pending|delivered]`
+    (JWT cookie, same audience as the agents list) — the queue for the
+    operator, pending-first then by CN: list of
+    `{cn, csr_pem, listen_addr, listen_port, requested_at, status,
+    cert_pem, delivered_at}` (`status` = "pending"|"delivered";
+    `cert_pem` null until delivered). 401 without a valid JWT.
+  - `PUT /api/capture/agents/{cn}/certificate` (JWT cookie) — body
+    `{cert_pem}`: the operator-signed host certificate. Validates
+    parseable PEM + subject CN == path CN + certificate public key ==
+    the queued CSR's public key (chain NOT verified — the operator PKI
+    owns issuance). 200 with the updated queue row (status="delivered");
+    400 on validation failure; 404 unknown CN; 401 unauthenticated.
+    Audit `agent_cert_delivered` (actor_user_id + detail.delivered_by).
+    Re-delivery REPLACES the stored certificate (upsert like manifest).
+  - The agent RETRIES the identical CSR (the Ansible play re-runs): when
+    the queue row is delivered AND the presented CSR's public key
+    matches the delivered certificate's, the endpoint answers
+    `200 {cert_pem}` with the operator-signed certificate — registry row
+    upserted + audit `agent_issued` (detail.mode="external"); when the
+    presented public key DIFFERS while a certificate is delivered →
+    **409** (operator re-delivers explicitly). Re-requesting while
+    still PENDING replaces the request (same key = idempotent retry;
+    different key = fresh re-enrollment).
+  - INVARIANT: external mode never touches the CA private key —
+    NETVISOR_CAPTURE_CA_KEY configured is a config error; NETVISOR_
+    CAPTURE_CA_CERT (public) is the REQUIRED trust anchor; the
+    auto-generated CA is never created/read; sign_csr refuses cert-only
+    material (defense in depth).
+  - DIALER CERT (both modes): NETVISOR_CAPTURE_DIALER_CERT +
+    NETVISOR_CAPTURE_DIALER_KEY (matched file paths) are NV's provided
+    outbound-mTLS client certificate — honored when set, REQUIRED in
+    external mode (auto-issuance is impossible without the CA key).
+    Unset in auto mode = legacy auto-issued pair under capture_ca_dir.
 
 Browser-facing agent list (JWT cookie, same auth as the mission API;
 consumed by the FE capture page):
@@ -348,7 +387,8 @@ per-host tasks, never flipped directly):
   mission_finalize_failed (retryable failures),
   capture_artifacts_pruned (retention), manifest_approved (agent
   allowlist approval via PUT /api/capture/agents/{cn}/manifest),
-  plus chunk-level rows
+  agent_csr_pending + agent_cert_delivered (external-CA queue flow,
+  issue #36), plus chunk-level rows
   (chunk_duplicate, chunk_malformed, chunk_unknown_mission,
   chunk_apply_failed). Counter mismatches (agent chunks_sent vs chunks
   NV stored) log a warning and NEVER block finalization.

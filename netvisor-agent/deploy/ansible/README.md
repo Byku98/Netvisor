@@ -74,6 +74,21 @@ external CA (`NETVISOR_CAPTURE_CA_CERT` / `NETVISOR_CAPTURE_CA_KEY`),
 use that cert instead of the auto-generated one; `nv_signing.pub` is
 still written under `data/capture-ca/`.
 
+### External-CA mode pauses enrollment mid-play (issue #36)
+
+When NV runs with `NETVISOR_CAPTURE_CA_MODE=external`, the CSR endpoint
+NEVER issues: the "Submit CSR to NetVisor and fetch signed host cert"
+task answers **202** (`{"pending": true, ...}`), which is NOT in
+`status_code: [200, 201]`, so the play fails loudly at exactly that
+step — the operator intervention point. The operator signs the queued
+CSR with their own PKI (retrieved via
+`GET /api/capture/agents/pending-csrs`) and submits it back via
+`PUT /api/capture/agents/{cn}/certificate`; **re-run the play
+afterwards** — the CSR file (`/etc/netvisor-agent/agent.csr`) is only
+generated when absent, so the re-run submits the identical CSR and this
+time receives the operator-signed certificate (200). Full operator
+flow + rotation/revocation: `docs/CAPTURE_PKI.md` in the NetVisor repo.
+
 ⚠️ **Enrollment auth + URL (fix 2026-12-09):** the CSR endpoint is
 `POST /api/agents/csr` on the NV service port (k8s NodePort in the
 reference deployment, e.g. `http://<node>:30081/api/agents/csr`) and

@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Single source of truth for the app version (release tag without the "v"
@@ -153,6 +154,40 @@ class Settings(BaseSettings):
     capture_ca_key: Path | None = None
     capture_signing_key: Path | None = None
     capture_ca_dir: Path = data_dir / "capture-ca"
+    # CSR issuance mode (external-CA mode, issue #36): "auto" (default) =
+    # NV signs agent CSRs immediately (decision #10 semantics: external CA
+    # files when capture_ca_cert/KEY are configured, auto-generated
+    # self-signed CA otherwise). "external" = the operator's OWN PKI/HSM
+    # issues every agent certificate: CSRs land in a PENDING queue
+    # (operator retrieves them, signs them outside NV and submits the
+    # signed cert back through PUT /api/capture/agents/{cn}/certificate)
+    # and NV NEVER touches the CA private key (NETVISOR_CAPTURE_CA_KEY is
+    # then rejected; the CA CERT path is required as the trust anchor).
+    # Auto-generated material is never touched in external mode. Unset or
+    # empty resolves to "auto" — the byte-identical legacy behavior.
+    capture_ca_mode: str = "auto"
+
+    @field_validator("capture_ca_mode")
+    @classmethod
+    def _validate_ca_mode(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if normalized in ("", "auto"):
+            return "auto"
+        if normalized == "external":
+            return "external"
+        raise ValueError(
+            "NETVISOR_CAPTURE_CA_MODE must be 'auto' or 'external'"
+        )
+
+    # NV dialer client certificate (outbound-mTLS towards agents): file
+    # paths for the cert/key pair. Unset = auto-issued by the capture CA
+    # under capture_ca_dir (legacy behavior, auto mode only). EXTERNAL
+    # CA MODE REQUIRES this pair: NV's own client certificate must come
+    # from the operator's PKI (the auto-issuance path would need the CA
+    # key, which external mode forbids). The CN must match the agent's
+    # nv_client_cn config (default netvisor-mission-service).
+    capture_dialer_cert: Path | None = None
+    capture_dialer_key: Path | None = None
     # Mission chunk store (slice 3 milestone A): raw gzipped classic-pcap
     # chunk files as delivered by agents, scoped per (mission, agent).
     # Milestone B merges them into the bundled pcap. Created lazily on

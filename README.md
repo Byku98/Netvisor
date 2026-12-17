@@ -372,6 +372,20 @@ online agents are probed every 30 s, a freshly installed agent comes
 UI shows them **read-only** by design (approval is a manual operator step,
 never editable from a browser session).
 
+**PKI modes** — by default NetVisor **signs agent certificates itself**
+(AUTO-CA): agent CSRs issued through `/api/agents/csr` are signed
+immediately by the capture CA, and NV's own dialer client certificate is
+auto-issued. Deployments that must keep the CA private key out of the app
+(HSM / corporate PKI) can set `NETVISOR_CAPTURE_CA_MODE=external`
+(**EXTERNAL-CA**): agent CSRs are then **queued as pending**, an operator
+signs them with their own PKI and delivers the signed certificate back
+through the JWT-protected `PUT /api/capture/agents/{cn}/certificate`, and
+the agent's next CSR retry receives it — NetVisor never touches the CA
+key, and NV's dialer client certificate is **provided via config**
+(`NETVISOR_CAPTURE_DIALER_CERT` / `NETVISOR_CAPTURE_DIALER_KEY`). The full
+operator flow plus the rotation/revocation story:
+[docs/CAPTURE_PKI.md](docs/CAPTURE_PKI.md).
+
 - ✅ **Per-host mission composer** — each agent renders as a slim row with an
   include checkbox: **no hosts are selected by default**, and only **online**
   agents are selectable. **Select all / Clear all** and an "n of m" counter
@@ -499,6 +513,9 @@ practice):
 | `NETVISOR_PCAP_DIR` | `data/pcaps` | Where uploaded PCAP files are stored (legacy per-session layout; pre-v1.9.0 sessions) |
 | `NETVISOR_PCAPSTORE_DIR` | `{data_dir}/pcapstore` | Content-addressed capture store (blobs keyed by SHA-256 of the capture combination; shared across accounts transparently; blobs are garbage-collected at zero references) |
 | `NETVISOR_TOPOLOGY_DIR` | `data/topology` | Where per-session topology JSON snapshots are stored |
+| `NETVISOR_CAPTURE_CA_MODE` | `auto` | Capture-agent certificate issuance: `auto` (NV signs agent CSRs immediately from the capture CA and auto-issues its own dialer client certificate) or `external` (agent CSRs are queued **pending** for the operator's own PKI/HSM — the signed cert is delivered back via the API; NV **never touches the CA private key** and requires the dialer certificate via config). See [docs/CAPTURE_PKI.md](docs/CAPTURE_PKI.md) |
+| `NETVISOR_CAPTURE_CA_CERT` / `NETVISOR_CAPTURE_CA_KEY` | *(unset)* | External capture CA files (a matched pair, configured together). `auto` mode: optional — auto-generated self-signed CA otherwise. `external` mode: the CA **CERT is required** as the trust anchor and the CA **KEY must stay unset** (NV never touches it) |
+| `NETVISOR_CAPTURE_DIALER_CERT` / `NETVISOR_CAPTURE_DIALER_KEY` | *(unset)* | NV's outbound-mTLS client certificate/key pair (file paths, matched pair). Honored in both modes when set; **required in `external` mode**. Unset in `auto` mode = auto-issued from the capture CA under `capture_ca_dir` |
 
 | `NETVISOR_BASE_DIR` | backend app root | Parent used to *derive* the defaults above. Note: overriding `BASE_DIR` does not recompute the other paths — set them individually if you relocate storage |
 | `NETVISOR_STATIC_DIR` | *(disabled)* | Directory of a built frontend (`dist/`) served by the API itself at `/` — enables single-URL deployments (the Docker image sets `/app/dist`). Unset = API-only, frontend served separately |

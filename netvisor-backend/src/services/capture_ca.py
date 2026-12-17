@@ -7,7 +7,13 @@ if absent; agent private keys never leave the host — CSR flow"):
 - TLS CA: loaded from NETVISOR_CAPTURE_CA_CERT/NETVISOR_CAPTURE_CA_KEY when
   both are configured, otherwise a self-signed ECDSA P-256 CA is generated
   on first use under data/capture-ca/ and persisted (idempotent across
-  boots — the same material is reloaded, never regenerated).
+  boots — the same material is reloaded, never regenerated). EXTERNAL-CA
+  MODE (NETVISOR_CAPTURE_CA_MODE=external, issue #36) changes the CSR
+  contract instead of the material: agent CSRs are queued PENDING for the
+  operator's own PKI/HSM and NV NEVER touches (or even accepts) the CA
+  private key — the CA CERT path alone becomes the required trust anchor
+  and NETVISOR_CAPTURE_CA_KEY is rejected loudly. Auto-generated
+  material is never touched in external mode.
 - NV mission-signing keypair: ed25519, loaded from
   NETVISOR_CAPTURE_SIGNING_KEY when configured, otherwise generated and
   persisted under capture_ca_dir. The raw public key is exported as
@@ -112,10 +118,15 @@ class CaptureCAError(Exception):
 
 @dataclass
 class CaptureCAMaterial:
-    """The loaded-or-generated TLS CA used to sign agent/host certificates."""
+    """The loaded-or-generated TLS CA used to sign agent/host certificates.
+
+    key is None when the material was loaded CERT-ONLY (external-CA
+    mode): the operator's PKI owns the private key, so nothing on the NV
+    side can ever sign — see sign_csr().
+    """
 
     cert: x509.Certificate
-    key: object  # EC/RSA/Ed25519 private key matching cert.public_key()
+    key: object | None  # EC/RSA/Ed25519 private key matching cert.public_key()
     source: str  # "external" | "generated"
 
 
@@ -431,6 +442,75 @@ def _load_ca_from_paths(
     return CaptureCAMaterial(cert=cert, key=key, source=source)
 
 
+def cert_common_name(cert: x509.Certificate, *, issuer: bool = False) -> str:
+    """The certificate's subject (or issuer with issuer=True) commonName
+    as str ("" when absent) — the ONE shared name-extraction helper for
+    the capture PKI (CSR-queue binding checks, audit details): attrs
+    lookup + the bytes/str decode dance live here and nowhere else.
+    """
+    name = cert.issuer if issuer else cert.subject
+    attrs = name.get_attributes_for_oid(NameOID.COMMON_NAME)
+    if not attrs:
+        return ""
+    value = attrs[0].value
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    return str(value)
+
+
+def validate_external_ca_config() -> list[str]:
+    """Startup-time validation of the EXTERNAL-CA config (issue #36).
+
+    Returns every config problem found (empty list = OK); never raises,
+    never reads or generates key material — the material-side checks stay
+    in get_capture_ca()/ensure_nv_client_cert(), which remain the hard
+    lazy gate on the first CSR/dial. Called from startup_init() so a
+    misconfigured external-CA deployment signals AT BOOT, not only on
+    the first agent interaction.
+    """
+    problems: list[str] = []
+    if settings.capture_ca_mode != "external":
+        return problems
+    if settings.capture_ca_key is not None:
+        problems.append(
+            "NETVISOR_CAPTURE_CA_KEY is set — external CA mode forbids it"
+            " (NV never touches the CA private key)"
+        )
+    if settings.capture_ca_cert is None:
+        problems.append(
+            "NETVISOR_CAPTURE_CA_CERT is required — the operator PKI"
+            " certificate is the trust anchor for agent certificates"
+        )
+    if (settings.capture_dialer_cert is None) != (settings.capture_dialer_key is None):
+        problems.append(
+            "NETVISOR_CAPTURE_DIALER_CERT and NETVISOR_CAPTURE_DIALER_KEY"
+            " must be configured together (got only one)"
+        )
+    elif settings.capture_dialer_cert is None:
+        problems.append(
+            "NETVISOR_CAPTURE_DIALER_CERT/NETVISOR_CAPTURE_DIALER_KEY are"
+            " required — the dialer client certificate must be PROVIDED"
+            " (issued by the operator PKI), not auto-issued"
+        )
+    return problems
+
+
+def _load_ca_cert_only(cert_path: Path) -> CaptureCAMaterial:
+    """Load an external CA as a CERT-ONLY trust anchor (external-CA mode).
+
+    The operator's PKI/HSM owns the private key; NV only needs the
+    public certificate to verify agent certificates (dialer handshake)
+    and as the issuer chain for the agent-presented peer certificates.
+    A key configured alongside it is REJECTED by get_capture_ca(): the
+    whole point of external-CA mode is that NV never touches the CA key.
+    """
+    try:
+        cert = x509.load_pem_x509_certificate(cert_path.read_bytes())
+    except (OSError, ValueError) as exc:
+        raise CaptureCAError(f"cannot read CA certificate {cert_path}: {exc}") from exc
+    return CaptureCAMaterial(cert=cert, key=None, source="external")
+
+
 def _load_or_generate_ca(directory: Path) -> CaptureCAMaterial:
     """Load persisted CA when present, else generate one (first boot).
 
@@ -503,13 +583,38 @@ _CA_CACHE: CaptureCAMaterial | None = None
 def get_capture_ca() -> CaptureCAMaterial:
     """Load-or-generate the TLS CA (cached per process).
 
-    External CA when both NETVISOR_CAPTURE_CA_CERT/KEY are configured;
-    otherwise auto-generated under capture_ca_dir on first use and reused
-    on every later boot (decision #10: auto-generated if absent).
+    EXTERNAL-CA mode (NETVISOR_CAPTURE_CA_MODE=external): the operator's
+    PKI issues every agent certificate, so the CA CERT path
+    (NETVISOR_CAPTURE_CA_CERT) is REQUIRED as the trust anchor and is
+    loaded CERT-ONLY (key=None) — and NETVISOR_CAPTURE_CA_KEY is
+    REJECTED: NV never touches the CA private key in this mode (issue
+    #36).
+
+    AUTO mode (default, unchanged): external CA when both
+    NETVISOR_CAPTURE_CA_CERT/KEY are configured; otherwise auto-generated
+    under capture_ca_dir on first use and reused on every later boot
+    (decision #10: auto-generated if absent).
     """
     global _CA_CACHE
     if _CA_CACHE is not None:
         return _CA_CACHE
+    if settings.capture_ca_mode == "external":
+        if settings.capture_ca_key is not None:
+            raise CaptureCAError(
+                "external CA mode forbids NETVISOR_CAPTURE_CA_KEY: NV never"
+                " touches the CA private key — sign agent CSRs with the"
+                " operator PKI and submit them back (issue #36)"
+            )
+        if settings.capture_ca_cert is None:
+            raise CaptureCAError(
+                "external CA mode requires NETVISOR_CAPTURE_CA_CERT (the"
+                " operator PKI certificate is the trust anchor for agent"
+                " certificates)"
+            )
+        material = _load_ca_cert_only(Path(settings.capture_ca_cert))
+        _CA_CACHE = material
+        log.info("Loaded external CA certificate (cert-only) from %s", settings.capture_ca_cert)
+        return material
     cert_path, key_path = settings.capture_ca_cert, settings.capture_ca_key
     if (cert_path is None) != (key_path is None):
         raise CaptureCAError(
@@ -538,8 +643,17 @@ def sign_csr(csr: x509.CertificateSigningRequest) -> x509.Certificate:
     purpose") — the dialer would never complete a handshake. clientAuth
     stays because Go's RequireAndVerifyClientCert verifies NV's client
     cert for the client purpose (extra EKUs are accepted).
+    EXTERNAL-CA mode never reaches the signing path (the route queues the
+    CSR PENDING first), so this function additionally refuses cert-only
+    CA material loudly — defense in depth for the "NV never touches the
+    CA key" invariant (issue #36).
     """
     ca = get_capture_ca()
+    if ca.key is None:
+        raise CaptureCAError(
+            "certificate signing is unavailable: the CA was loaded without"
+            " a private key (external CA mode — issue #36)"
+        )
     now = datetime.now(UTC)
     builder = (
         x509.CertificateBuilder()
@@ -587,10 +701,33 @@ def sign_csr(csr: x509.CertificateSigningRequest) -> x509.Certificate:
 def ensure_nv_client_cert() -> tuple[str, str]:
     """NV's outbound-mTLS client certificate as (cert_pem, key_pem).
 
-    Persisted under capture_ca_dir as nv-mission-client.crt/.key and
-    cached per process (same pattern as the CA and the signing key).
+    Resolution order (issue #36):
+    1. PROVIDED VIA CONFIG — NETVISOR_CAPTURE_DIALER_CERT +
+       NETVISOR_CAPTURE_DIALER_KEY (a matching pair, validated like the
+       persisted one). Honored in BOTH modes; never auto-issued over.
+    2. Legacy auto-issuance from the capture CA under capture_ca_dir
+       (nv-mission-client.crt/.key) — AUTO mode only.
+    EXTERNAL-CA mode REQUIRES the provided pair: auto-issuance would
+    need the CA private key, which external mode forbids NV from
+    touching.
     """
     return _NV_CLIENT_CERT.get()
+
+
+def nv_client_cert_paths() -> tuple[Path, Path]:
+    """The file paths the dialer hands to ssl.SSLContext.load_cert_chain.
+
+    Mirrors ensure_nv_client_cert()'s resolution: config paths when the
+    pair is provided, otherwise the persisted nv-mission-client files
+    under capture_ca_dir (which ensure_nv_client_cert() either loaded or
+    wrote — call it first).
+    """
+    if settings.capture_dialer_cert is not None:
+        return Path(settings.capture_dialer_cert), Path(settings.capture_dialer_key)
+    return (
+        settings.capture_ca_dir / NV_CLIENT_CERT_FILENAME,
+        settings.capture_ca_dir / NV_CLIENT_KEY_FILENAME,
+    )
 
 
 # ── NV outbound-mTLS client certificate (decision #10 / PROTOCOL.md §1) ─
@@ -604,8 +741,34 @@ class _NVClientCertHolder:
 
     def get(self) -> tuple[str, str]:
         if self._material is None:
-            self._material = self._load_or_issue()
+            self._material = self._resolve()
         return self._material
+
+    def _resolve(self) -> tuple[str, str]:
+        """Config-provided pair first, then the mode-dependent fallback.
+
+        External-CA mode has NO fallback: without a provided pair it
+        fails loudly instead of auto-issuing (the CA key must never be
+        touched — issue #36)."""
+        provided_cert, provided_key = (
+            settings.capture_dialer_cert,
+            settings.capture_dialer_key,
+        )
+        if (provided_cert is None) != (provided_key is None):
+            raise CaptureCAError(
+                "NETVISOR_CAPTURE_DIALER_CERT and NETVISOR_CAPTURE_DIALER_KEY"
+                " must be configured together (got only one)"
+            )
+        if provided_cert is not None:
+            return _load_nv_client_pair(Path(provided_cert), Path(provided_key))
+        if settings.capture_ca_mode == "external":
+            raise CaptureCAError(
+                "external CA mode requires NETVISOR_CAPTURE_DIALER_CERT and"
+                " NETVISOR_CAPTURE_DIALER_KEY: NV's dialer client"
+                " certificate must be PROVIDED (issued by the operator"
+                " PKI), not auto-issued (issue #36)"
+            )
+        return self._load_or_issue()
 
     def _load_or_issue(self) -> tuple[str, str]:
         """Load the persisted pair, or issue one from our own CA.
@@ -670,7 +833,7 @@ def _load_nv_client_pair(cert_path: Path, key_path: Path) -> tuple[str, str]:
         key = serialization.load_pem_private_key(key_path.read_bytes(), password=None)
     except (OSError, ValueError, TypeError) as exc:
         raise CaptureCAError(
-            f"cannot load NV client cert material from {cert_path.parent}: {exc}"
+            f"cannot load NV client cert material from {cert_path}: {exc}"
         ) from exc
     cert_pub = cert.public_key().public_bytes(
         serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo

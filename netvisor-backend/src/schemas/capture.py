@@ -32,6 +32,54 @@ class AgentCsrResponse(BaseModel):
     cert_pem: str
 
 
+class AgentCsrPendingResponse(BaseModel):
+    """Body of the 202 answer when the CSR is queued PENDING.
+
+    External-CA mode (issue #36) never issues: the operator signs the
+    CSR with their own PKI and submits the certificate back; the agent
+    retries the identical CSR and receives the certificate on the next
+    POST /api/agents/csr.
+    """
+
+    pending: bool = True
+    cn: str
+
+
+class AgentPendingCsrOut(BaseModel):
+    """One external-CA CSR request (GET /api/capture/agents/pending-csrs,
+    PUT /api/capture/agents/{cn}/certificate response).
+
+    ``status`` is the request lifecycle: "pending" (waiting for the
+    operator) or "delivered" (cert submitted; the agent receives it on
+    its next CSR retry). ``cert_pem`` is the operator-signed certificate
+    once delivered. csr_pem/cert_pem are PUBLIC material only — no
+    private keys are ever stored or served here.
+    """
+
+    cn: str
+    csr_pem: str
+    listen_addr: str | None = None
+    listen_port: int | None = None
+    requested_at: datetime
+    status: str
+    cert_pem: str | None = None
+    delivered_at: datetime | None = None
+
+
+class AgentCertDeliverRequest(BaseModel):
+    """Body of PUT /api/capture/agents/{cn}/certificate.
+
+    cert_pem: the operator-signed host certificate for the PENDING CSR
+    of that CN (signed with the operator's own PKI/HSM — never by NV).
+    extra="forbid" so a typo'd key fails loudly instead of silently
+    storing nothing.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    cert_pem: str
+
+
 # ── Mission API (browser-facing, owner-scoped via JWT — decision #21) ──
 
 
