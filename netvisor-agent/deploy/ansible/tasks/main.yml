@@ -2,7 +2,10 @@
 # NetVisor capture agent — reference Ansible tasks.
 # Reference-quality starting point; adapt before production use.
 #
-# Requires: community.crypto (openssl_privatekey, openssl_csr, x509).
+# Requires: community.crypto >= 2.0.0 (install via
+# `ansible-galaxy collection install -r requirements.yml`; tasks use
+# openssl_privatekey and openssl_csr with discrete options only — the
+# openssl_csr `config:` parameter does not exist in current collections).
 
 - name: Create netvisor-agent system group
   ansible.builtin.group:

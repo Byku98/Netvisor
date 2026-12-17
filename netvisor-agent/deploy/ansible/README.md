@@ -17,6 +17,9 @@ role ultimately lives).
 
 ## Structure
 
+- `requirements.yml` — pinned Ansible collection requirements
+  (`community.crypto >= 2.0.0`; install with
+  `ansible-galaxy collection install -r requirements.yml`)
 - `tasks/main.yml` — the role body
 - `files/netvisor-agent.service` — hardened systemd unit (copied to
   `/etc/systemd/system/netvisor-agent.service`)
