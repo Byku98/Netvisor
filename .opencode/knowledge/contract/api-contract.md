@@ -419,8 +419,12 @@ Packet filter query params (BOTH /packets and /packets/endpoints):
   http/https/ssh labels, all UDP frames incl. dns); arp / icmp / other by
   layer presence (other = IP/IPv6 without TCP/UDP/ICMPv4, ICMPv6
   included). Both engines build from the same table, so protocol=... row
-  sets are identical; a label the parser never assigns (e.g. tls) matches
-  NOTHING — never a tshark filter error.
+  sets are identical; the only valid labels are tcp/udp/arp/icmp/other/
+  dns/https/http/ssh — any other label (e.g. tls, ftp, smtp, telnet, dhcp,
+  quic) matches NOTHING, never a tshark filter error. Note the packet
+  table's protocol column on a tshark deployment still shows wire
+  dissection (TLS, DHCP, ...) — the protocol= filter is label-based, so
+  filtering by a dissected column value returns nothing.
 - port, src_port, dst_port (OR syntax: "443, 8443", "443||8443"; STRICT equality —
   443 never matches 8443; bogus input matches NOTHING, never "no filter")
 - ip (either side), src_ip, dst_ip — octet-prefix semantics via parse_ip_filter():

@@ -244,6 +244,11 @@ CASES: list[tuple[str, dict, frozenset[int]]] = [
     ("bogus_port_text", {"port": "abc"}, frozenset()),
     ("bogus_src_ip", {"src_ip": "bogus"}, frozenset()),
     ("bogus_ip_octets", {"ip": "300.12.1.1"}, frozenset()),
+    # Issue #82 review notes: a label the parser never assigns (tls) and a
+    # label with no member frames in this fixture (other) must both match
+    # NOTHING on both engines (no tshark filter error either).
+    ("protocol_unknown_label", {"protocol": "tls"}, frozenset()),
+    ("protocol_other_empty", {"protocol": "other"}, frozenset()),
 ]
 
 _CASE_IDS = [case[0] for case in CASES]
