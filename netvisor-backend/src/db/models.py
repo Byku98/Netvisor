@@ -361,7 +361,10 @@ class CaptureMissionTask(Base):
     # OUTSIDE a user stop, e.g. SIGTERM/panic). The task's own state stays
     # the protocol-faithful "stopped" either way.
     stopped_by_user: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, default=False, server_default=text("0")
+        # 'false', NOT '0': a Boolean server_default of '0' is invalid DDL on
+        # PostgreSQL (DatatypeMismatch) — reachable via a create_all-before-
+        # alembic path (issue #86). SQLite accepts both literals.
+        Boolean, nullable=False, default=False, server_default=text("false")
     )
 
     mission: Mapped["CaptureMission"] = relationship(back_populates="tasks")

@@ -10,8 +10,11 @@ remains the aggregate for abnormal ends only (an agent reporting
 stopped outside a user stop, e.g. SIGTERM/panic). The task's own state
 stays the protocol-faithful "stopped" either way.
 
-server_default '0' backfills every existing task as "not user-stopped",
-so historical stopped missions keep their "stopped" aggregate.
+server_default 'false' backfills every existing task as "not user-stopped",
+so historical stopped missions keep their "stopped" aggregate. (A boolean
+literal, NOT '0': PostgreSQL rejects DEFAULT 0 on a BOOLEAN column —
+issue #86. SQLite accepts both; existing installs are already stamped
+past this revision, so only fresh upgrades see the new literal.)
 
 Revision ID: e6f7a8b9c0d1
 Revises: d4e5f6a7b8c9
@@ -39,7 +42,7 @@ def upgrade() -> None:
             'stopped_by_user',
             sa.Boolean(),
             nullable=False,
-            server_default=sa.text('0'),
+            server_default=sa.text('false'),
         ),
     )
 
