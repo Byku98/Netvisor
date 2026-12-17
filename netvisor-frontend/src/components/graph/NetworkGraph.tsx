@@ -6,7 +6,7 @@ import type { NetworkNode, TopologyResponse } from "@/types/network.types";
 import { useUiStore } from "@/stores/ui.store";
 import { useI18n } from "@/i18n";
 import {
-  formatConf,
+  confTail,
   formatVendor,
   hostnameSourceFamily,
 } from "@/lib/host-evidence";
@@ -396,10 +396,6 @@ export function NetworkGraph({ topology, elements }: NetworkGraphProps) {
     },
     [],
   );
-
-  /** Compact "(conf X)" helper shared by both tooltip lines (null = omitted). */
-  const confPart = (value: number | null | undefined): string | null =>
-    value == null ? null : `${t("nodeConfWord")} ${formatConf(value)}`;
 
   // Busiest edge in the current set — drives the heat color scale
   const maxWeight = useMemo(
@@ -797,8 +793,7 @@ export function NetworkGraph({ topology, elements }: NetworkGraphProps) {
                 "{vendor}",
                 formatVendor(hoverTip.vendor),
               )}
-              {confPart(hoverTip.confidence) &&
-                ` (${confPart(hoverTip.confidence)})`}
+              {confTail(null, hoverTip.confidence, t)}
             </p>
           )}
           {hoverTip.hostname != null && (
@@ -806,11 +801,11 @@ export function NetworkGraph({ topology, elements }: NetworkGraphProps) {
               {t("nodeTipKnownAs")}{" "}
               <span className="font-mono">{hoverTip.hostname}</span>
               {hoverTip.hostnameSource &&
-                ` (${hostnameSourceFamily(hoverTip.hostnameSource, t)}${
-                  confPart(hoverTip.hostnameConfidence)
-                    ? `, ${confPart(hoverTip.hostnameConfidence)}`
-                    : ""
-                })`}
+                confTail(
+                  hostnameSourceFamily(hoverTip.hostnameSource, t),
+                  hoverTip.hostnameConfidence,
+                  t,
+                )}
             </p>
           )}
         </div>
