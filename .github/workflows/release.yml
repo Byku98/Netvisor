@@ -347,16 +347,17 @@ jobs:
   # polls with 60s gaps.
   #
   # 429 handling: a 429 never consumes a probe attempt. Instead we honor the
-  # server-provided Retry-After literally (default 120s when absent/non-numeric,
+  # server-provided Retry-After (default 120s when absent/non-numeric/zero,
   # capped at 300s — LiteSpeed's documented ceiling) and retry the SAME
-  # attempt. All 429 waits share one 600s budget for the whole step, so a rate
-  # limiter can never stall the job; when the remaining budget cannot cover
-  # the next wait, that probe finalizes as RATE_LIMITED. RATE_LIMITED is not a
-  # real failure: the job exits 0 with a loud ::warning:: and a summary note
-  # asking for manual verification (in v1.8.0 a persistent 429 turned the
-  # smoke job red even though the deploy itself was green). Real failures
-  # (non-429 errors, or an old/unexpected version still served after the
-  # attempts) stay FAIL and exit 1.
+  # attempt. All 429 waits share one 600s budget for the whole step and each
+  # probe is capped at 5 429 waits, so a rate limiter can never stall the job
+  # (a zero delay would otherwise never drain the budget); when the budget
+  # cannot cover the next wait or the cap is reached, that probe finalizes as
+  # RATE_LIMITED. RATE_LIMITED is not a real failure: the job exits 0 with a
+  # loud ::warning:: and a summary note asking for manual verification (in
+  # v1.8.0 a persistent 429 turned the smoke job red even though the deploy
+  # itself was green). Real failures (non-429 errors, or an old/unexpected
+  # version still served after the attempts) stay FAIL and exit 1.
   #
   # The config check POLLS (60s interval, max 10 tries ≈ 10 min) instead of a
   # single call: Passenger only re-reads code on the MANUAL panel restart, so
@@ -384,10 +385,12 @@ jobs:
           # that the old googleClientId/maxUploadBytes greps could not see).
           expected_version="${GITHUB_REF_NAME#v}"
 
-          # Shared 429 wait budget (seconds) for the whole step. Rate-limit
-          # waits draw from this pool and never consume a probe attempt; when
-          # the next wait no longer fits, the probe finalizes as RATE_LIMITED.
+          # Shared 429 wait budget (seconds) for the whole step and a per-probe
+          # retry cap. Rate-limit waits draw from this pool and never consume a
+          # probe attempt; when the next wait no longer fits (or the cap is
+          # reached), the probe finalizes as RATE_LIMITED.
           RL_BUDGET=600
+          RL_MAX_WAITS=5
 
           # 90s settle-up + 0-30s random jitter: gives the operator time to do
           # the manual panel restart and keeps two back-to-back release runs
@@ -399,6 +402,7 @@ jobs:
           health_status="FAIL"
           health_code="000"
           health_saw_non_429=0
+          health_429_waits=0
           health_attempt=1
           while [ "$health_attempt" -le 3 ]; do
             # -w always prints the status code (000 on connection failure),
@@ -412,7 +416,9 @@ jobs:
             if [ "$health_code" = "429" ]; then
               # Respect the server's own backoff signal; default 120s when the
               # header is absent/non-numeric, cap at 300s so a bogus/huge value
-              # can never stall the job. A 429 never burns an attempt.
+              # can never stall the job. A 429 never burns an attempt. A zero
+              # delay is RFC-legal but would never drain the shared budget
+              # (hammering prod at full speed) — fall back to the default.
               retry_after=$(awk 'tolower($1)=="retry-after:" {print $2}' \
                 /tmp/health_headers | tr -d '\r')
               wait_s=${retry_after:-120}
@@ -420,8 +426,10 @@ jobs:
                 ''|*[!0-9]*) wait_s=120 ;;
               esac
               [ "$wait_s" -gt 300 ] && wait_s=300
-              if [ "$RL_BUDGET" -lt "$wait_s" ]; then
-                echo "health: 429 — wait ${wait_s}s exceeds remaining rate-limit budget ${RL_BUDGET}s; stopping probe"
+              if [ "$wait_s" -lt 1 ]; then wait_s=120; fi
+              health_429_waits=$((health_429_waits + 1))
+              if [ "$health_429_waits" -gt "$RL_MAX_WAITS" ] || [ "$RL_BUDGET" -lt "$wait_s" ]; then
+                echo "health: 429 — retry cap ${RL_MAX_WAITS} or remaining rate-limit budget ${RL_BUDGET}s reached; stopping probe"
                 if [ "$health_saw_non_429" -eq 0 ]; then
                   health_status="RATE_LIMITED"
                 fi
@@ -450,6 +458,7 @@ jobs:
           config_status="FAIL"
           config_code="000"
           config_saw_non_429=0
+          config_429_waits=0
           config_attempt=1
           while [ "$config_attempt" -le 10 ]; do
             config_code=$(curl -sS -D /tmp/config_headers -o /tmp/config_body \
@@ -463,6 +472,8 @@ jobs:
               break
             fi
             if [ "$config_code" = "429" ]; then
+              # Same 429 policy as the health probe: Retry-After honored
+              # (zero falls back to the default), shared budget + per-probe cap.
               retry_after=$(awk 'tolower($1)=="retry-after:" {print $2}' \
                 /tmp/config_headers | tr -d '\r')
               wait_s=${retry_after:-120}
@@ -470,8 +481,10 @@ jobs:
                 ''|*[!0-9]*) wait_s=120 ;;
               esac
               [ "$wait_s" -gt 300 ] && wait_s=300
-              if [ "$RL_BUDGET" -lt "$wait_s" ]; then
-                echo "config poll $config_attempt/10: 429 — wait ${wait_s}s exceeds remaining rate-limit budget ${RL_BUDGET}s; stopping probe"
+              if [ "$wait_s" -lt 1 ]; then wait_s=120; fi
+              config_429_waits=$((config_429_waits + 1))
+              if [ "$config_429_waits" -gt "$RL_MAX_WAITS" ] || [ "$RL_BUDGET" -lt "$wait_s" ]; then
+                echo "config poll $config_attempt/10: 429 — retry cap ${RL_MAX_WAITS} or remaining rate-limit budget ${RL_BUDGET}s reached; stopping probe"
                 if [ "$config_saw_non_429" -eq 0 ]; then
                   config_status="RATE_LIMITED"
                 fi
