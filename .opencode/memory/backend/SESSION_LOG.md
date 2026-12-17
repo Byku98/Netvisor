@@ -3,6 +3,17 @@
 Running log of work sessions for the NetVisor backend.
 Read this file at the start of every session for context.
 
+## 2026-12-17 (night, addendum 3) — The Attic drained: 2027 milestone created, #47 closed
+
+- **New milestone #17** `🔮 2027 — Ask Again Next Year` created (humorous
+  "next year" parking lot) — #58 packet decryption + #87 turnkey PostgreSQL
+  image moved there. (Not attic one-offs; revisit 2027.)
+- **#47** deployment targets B/C closed NOT PLANNED (dropped from The Attic;
+  board Not planned — T3 tracker needed an explicit set_issue_state to flip).
+- **The Attic is now EMPTY (0 open).** Sweep tally this session: done
+  #89/#84/#64/#59/#6 (+ #85 earlier); dropped not planned #57/#51/#50/#34/#47;
+  moved #87/#58 to the 2027 milestone.
+
 ## 2026-12-17 (night, addendum 2) — #6 merged (smoke 429-tolerant)
 
 - **#6** merged `1dfad26` (squash of `fix/smoke-429-handling`: fd0516b +

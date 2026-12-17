@@ -34,7 +34,7 @@ Work on `fix/`, `ux/`, `feat/` or `refactor/` branches — one logical change pe
 - [ ] #55 — Manual QA: upload flows + legacy checklist remainder (cookie header, logged-in upload, invalid file, anonymous cleanup) (Todo)
 - [ ] #56 — FE UX polish cluster: readability pass, packet-info formatting, sidebar/packet-detail appearance, drill-down UX, graph resize, tshark dump sections (Todo)
 - [x] #57 — Graph export to PNG / SVG (Closed as NOT PLANNED 2026-12-17 — dropped from The Attic by user)
-- [ ] #58 — Packet decryption, multi-method (parked branch `feat/packet-decryption`) (Todo)
+- [ ] #58 — Packet decryption, multi-method (parked branch `feat/packet-decryption`) (🔮 2027 — Ask Again Next Year milestone — parked to the 2027 topic)
 - [x] #59 — FE test framework: vitest + testing-library (+ decide optional eslint) (Done 2026-12-17 — merged `770142f` after gate: vitest 4.0.18 jsdom + RTL + jest-dom, 17 starter tests in 5 files, Gates job now runs `npx vitest run`; ESLint skipped — optional; post-v1.17.1, unreleased)
 - [ ] #90 — Time filter: `resolveAnchorEpoch` adds seconds-of-day to Date.UTC() ms (bug, P2, Sanding the Edges — filed 2026-12-17 from the #59 test work; one-line fix + tests; pinning test annotated)
 - [x] #60 — Cleanup: stray gitignored `docs/viz/diagrams.html` + stale bb worktrees `thr_ajmmnr2qb9-1` / `thr_dp3hwb58ua-1` (Done — cleaned & closed 2026-12-15)
