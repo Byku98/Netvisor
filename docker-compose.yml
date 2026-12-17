@@ -78,6 +78,15 @@ services:
       # On a bare-metal (non-compose) run the defaults live under /app/data
       # and the data survives any volume/bind-mount of /app/data.
 
+      # ── Database (external engine, optional) ──
+      # Overrides the SQLite file entirely — any SQLAlchemy URL works (the
+      # example below matches the commented `db` service at the bottom of
+      # this file; use the SAME password as that service's
+      # POSTGRES_PASSWORD). NOTE: the published image does NOT ship the
+      # Postgres driver — see the `db` service comment for the one-line
+      # image extension:
+      # NETVISOR_DB_URL: postgresql+psycopg://netvisor:change-me@db:5432/netvisor
+
       # ── Uploads ──
       # Max PCAP upload size, bytes (badge in the UI shows the real value):
       # NETVISOR_MAX_UPLOAD_BYTES: ${NETVISOR_MAX_UPLOAD_BYTES:-15728640}
@@ -134,6 +143,52 @@ services:
     # env_file:
     #   - .env
 
+# ── Optional: external PostgreSQL ──────────────────────────────────────
+# Uncomment this service, the NETVISOR_DB_URL line in the netvisor
+# environment above, and the `netvisor-pgdata` volume entry at the
+# bottom of this file to run NetVisor against Postgres instead of the
+# SQLite volume. Before you do:
+#   1. Driver — the published image does NOT include psycopg (the
+#      `[postgres]` extra is optional upstream). Build a one-line
+#      extension image and point the netvisor service's `image:` at it:
+#        FROM tbyczek/netvisor:latest
+#        RUN pip install --no-cache-dir "psycopg[binary]>=3.1.0"
+#   2. Data — a fresh `netvisor-pgdata` volume starts EMPTY. Migrate a
+#      live SQLite install ONCE with the one-shot tool (backend README:
+#      "Move to an external database"). Run it from a checkout — the
+#      image does not ship scripts/:
+#        cd netvisor-backend && pip install .[postgres]
+#        docker compose up -d db          # START the db FIRST (the
+#                                         # tool needs the schema step)
+#        docker compose stop netvisor
+#        python scripts/migrate_db.py \
+#          --to postgresql+psycopg://netvisor:change-me@127.0.0.1:5432/netvisor
+#   3. Password — replace `change-me` here AND in NETVISOR_DB_URL above
+#      (the port is published for the migration/backup story below, so
+#      the default must never ship). NOTE: the loopback publish uses host
+#      port 5432 — change the LEFT side if a local Postgres already
+#      listens there (container-side stays 5432).
+# Backups: pg_dump against the published port (or `docker compose exec
+# db pg_dump ...`) — the SQLite-volume copy story does not apply here.
+  # db:
+  #   image: postgres:17-alpine
+  #   container_name: netvisor-db
+  #   environment:
+  #     POSTGRES_DB: netvisor
+  #     POSTGRES_USER: netvisor
+  #     POSTGRES_PASSWORD: change-me # change in BOTH places (see above)
+  #   ports:
+  #     # loopback only — host access for one-shot migrations + pg_dump
+  #     - "127.0.0.1:5432:5432"
+  #   volumes:
+  #     - netvisor-pgdata:/var/lib/postgresql/data
+  #   healthcheck:
+  #     test: ["CMD-SHELL", "pg_isready -U netvisor -d netvisor"]
+  #     interval: 10s
+  #     timeout: 3s
+  #     retries: 5
+  #   restart: unless-stopped
+
 # ── Upgrading from the pre-split single-volume layout (compose files older
 # than v1.11): your data lives in the old `netvisor-data` volume. Copy it
 # into the new volumes ONCE, then remove the old volume:
@@ -145,3 +200,4 @@ services:
 volumes:
   netvisor-db:
   netvisor-captures:
+  # netvisor-pgdata: # uncomment together with the optional `db` service above
