@@ -50,6 +50,16 @@ os.environ["NETVISOR_LLM_API_KEY"] = ""
 # exercise it monkeypatch settings.ga4_measurement_id explicitly).
 os.environ["NETVISOR_GA4_MEASUREMENT_ID"] = ""
 os.environ["NETVISOR_JWT_SECRET"] = "test-secret"
+# Issue #46 follow-up: pin the audit-era vars to empty so a dev-shell
+# export cannot alter the settings singleton (empty = unset).
+os.environ["NETVISOR_COOKIE_SECURE"] = ""
+os.environ["NETVISOR_COOKIE_SAMESITE"] = ""
+os.environ["NETVISOR_ANON_RETENTION_HOURS"] = ""
+os.environ["NETVISOR_LOG_DIR"] = ""
+os.environ["NETVISOR_TSHARK_PATH"] = ""
+os.environ["NETVISOR_MERGECAP_PATH"] = ""
+os.environ["NETVISOR_UVICORN_HOST"] = ""
+os.environ["NETVISOR_UVICORN_PORT"] = ""
 # Slice 4: the background orphan sweeper (owned by the dialer thread) is
 # DISABLED in tests — tests that exercise orphan handling call
 # capture_lifecycle.run_orphan_sweep() directly for determinism instead of

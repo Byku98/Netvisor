@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import field_validator, model_validator
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Single source of truth for the app version (release tag without the "v"
@@ -48,6 +48,20 @@ _DERIVED_PATHS: dict[str, str] = {
 }
 
 
+# Fields where an EMPTY value must behave as unset (hosting-panel env
+# UIs and compose templates deliver blank strings; before this hook an
+# empty NETVISOR_BASE_DIR silently became Path(".") — issue #46 review).
+_BLANK_AS_UNSET_FIELDS = (
+    "base_dir",
+    "log_dir",
+    "cookie_secure",
+    "cookie_samesite",
+    "anon_retention_hours",
+    "tshark_path",
+    "mergecap_path",
+)
+
+
 class Settings(BaseSettings):
     """Global app configuration."""
 
@@ -85,21 +99,43 @@ class Settings(BaseSettings):
     # The Docker image writes /app/logs by default (its own volume).
     log_dir: Path = Path(__file__).resolve().parent.parent / "logs"
 
+    # Fields where an EMPTY value must behave as unset: see
+    # _BLANK_AS_UNSET_FIELDS (module level, above the class).
+
     @model_validator(mode="before")
     @classmethod
-    def _derive_paths(cls, values: Any) -> Any:
-        """Recompute derived paths from an explicitly-set parent path.
+    def _prepare_values(cls, values: Any) -> Any:
+        """Pre-process the raw settings input, in two ordered stages.
 
-        Class-body defaults are evaluated ONCE from the default base_dir
-        (this file's location), so without this validator NETVISOR_BASE_DIR
-        or NETVISOR_DATA_DIR would move the parent while every child default
-        kept pointing at the original location. With it: base_dir ->
-        data_dir -> children, each child derived only when the child itself
-        was not explicitly provided (an explicit NETVISOR_DB_PATH etc.
-        beats the derivation).
+        Stage 1 - blank means unset: an empty/whitespace value for the
+        fields in _BLANK_AS_UNSET_FIELDS behaves as if the field was never
+        set (hosting-panel env UIs and compose templates deliver blank
+        strings; before this hook an empty NETVISOR_BASE_DIR silently
+        became Path(".") — issue #46 review). Same normalizer pattern as
+        the rest of the panel-quirk handling (crypto.py restores the
+        Fernet key's padding); here a blank value drops the key so the
+        class default applies.
+
+        Stage 2 - derive paths: class-body defaults are evaluated ONCE
+        from the default base_dir (this file's location), so without this
+        stage NETVISOR_BASE_DIR or NETVISOR_DATA_DIR would move the parent
+        while every child default kept pointing at the original location.
+        base_dir -> data_dir -> children, each child derived only when the
+        child itself was not explicitly provided (an explicit
+        NETVISOR_DB_PATH etc. beats the derivation).
+
+        Stage 1 MUST run before stage 2 so the derivation never sees a
+        blank parent.
         """
         if not isinstance(values, dict):
             return values
+
+        # Stage 1: blank -> unset
+        for field in _BLANK_AS_UNSET_FIELDS:
+            if field in values and isinstance(values[field], str) and not values[field].strip():
+                del values[field]
+
+        # Stage 2: derive paths from an explicitly-set parent
         if "base_dir" in values and "data_dir" not in values:
             values["data_dir"] = Path(values["base_dir"]) / "data"
         if "data_dir" in values:
@@ -159,22 +195,10 @@ class Settings(BaseSettings):
     #   (or plain-HTTP) deployments where the auto-detection is not enough.
     # - cookie_samesite: SameSite attribute for both cookies (lowercase;
     #   browsers compare case-insensitively). An invalid value fails the
-    #   settings load loudly instead of silently sending "SameSite=lax".
+    #   settings load loudly instead of silently sending "SameSite=lax"
+    #   (a blank value behaves as unset, see _prepare_values).
     cookie_secure: bool | None = None
     cookie_samesite: Literal["lax", "none", "strict"] = "lax"
-
-    @field_validator("cookie_secure", mode="before")
-    @classmethod
-    def _empty_secure_means_auto(cls, value: Any) -> Any:
-        """Empty string = auto-detect, same as unset.
-
-        Hosting-panel env UIs and compose templates sometimes deliver an
-        empty value for an unset override (panel quirks precedent:
-        crypto.py normalizes the Fernet key the same way).
-        """
-        if isinstance(value, str) and not value.strip():
-            return None
-        return value
 
     # Anonymous session retention, hours (upload-side cookie max-age and the
     # row's expires_at are derived from this single value). Default 24h —

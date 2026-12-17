@@ -43,7 +43,7 @@ def clean_path_env(monkeypatch):
 # ── Defaults (zero behavior change when env is unset) ───────────────────
 
 
-def test_new_settings_defaults():
+def test_new_settings_defaults(clean_path_env):
     """Every audit-era default equals the historical hardcoded value."""
     settings = Settings(_env_file=None)
     assert settings.cookie_secure is None  # auto: auth cookie HTTPS-detect, anon never
@@ -68,6 +68,41 @@ def test_unset_env_keeps_historical_derived_paths(clean_path_env):
     assert s.topology_dir == data / "topology"
     assert s.capture_ca_dir == data / "capture-ca"
     assert s.capture_chunks_dir == data / "capture-chunks"
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_blank_base_dir_means_unset(clean_path_env, monkeypatch, blank):
+    """Empty/whitespace NETVISOR_BASE_DIR behaves as unset — before the
+    blank normalizer it silently became Path(".") (issue #46 review)."""
+    monkeypatch.setenv("NETVISOR_BASE_DIR", blank)
+    s = Settings(_env_file=None)
+    default_base = Path(config_module.__file__).resolve().parent.parent
+    assert s.base_dir == default_base
+    assert s.data_dir == default_base / "data"
+    assert s.db_path == default_base / "data" / "netvisor.db"
+
+
+def test_blank_env_pins_load_as_defaults(clean_path_env, monkeypatch):
+    """The conftest dev-shell-leak pins (empty string for every new var)
+    must load as the defaults — a blank value behaves as unset, never a
+    config error (before the blank normalizer the Literal/int/Path pins
+    failed the settings load)."""
+    for var in [
+        "NETVISOR_COOKIE_SECURE",
+        "NETVISOR_COOKIE_SAMESITE",
+        "NETVISOR_ANON_RETENTION_HOURS",
+        "NETVISOR_LOG_DIR",
+        "NETVISOR_TSHARK_PATH",
+        "NETVISOR_MERGECAP_PATH",
+    ]:
+        monkeypatch.setenv(var, "")
+    s = Settings(_env_file=None)
+    assert s.cookie_secure is None
+    assert s.cookie_samesite == "lax"
+    assert s.anon_retention_hours == 24
+    assert s.tshark_path == ""
+    assert s.mergecap_path == ""
+    assert s.log_dir == Path(config_module.__file__).resolve().parent.parent / "logs"
 
 
 # ── Derived-path env overrides (issue #46: base_dir must relocate the
