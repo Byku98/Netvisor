@@ -139,6 +139,15 @@ def test_cookie_secure_unset_is_auto(clean_path_env):
     assert Settings(_env_file=None).cookie_secure is None
 
 
+def test_cookie_secure_empty_value_is_auto(monkeypatch):
+    """Empty string (hosting-panel quirk: stripped values) = auto-detect,
+    identical to unset — must not fail the settings load."""
+    monkeypatch.setenv("NETVISOR_COOKIE_SECURE", "")
+    assert Settings(_env_file=None).cookie_secure is None
+    monkeypatch.setenv("NETVISOR_COOKIE_SECURE", "  ")
+    assert Settings(_env_file=None).cookie_secure is None
+
+
 def test_cookie_samesite_env_override(monkeypatch):
     monkeypatch.setenv("NETVISOR_COOKIE_SAMESITE", "strict")
     assert Settings(_env_file=None).cookie_samesite == "strict"

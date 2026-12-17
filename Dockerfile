@@ -66,11 +66,18 @@ RUN useradd --system --create-home netvisor \
 USER netvisor
 
 # Built-in healthcheck — python urllib one-liner (no curl in the image).
+# Follows NETVISOR_UVICORN_PORT so it matches the bind port below (default
+# 8000 unchanged).
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-    CMD ["python", "-c", "import sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4).status == 200 else 1)"]
+    CMD ["python", "-c", "import os,sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:%s/health' % os.environ.get('NETVISOR_UVICORN_PORT', '8000'), timeout=4).status == 200 else 1)"]
 
 EXPOSE 8000
 
-# --proxy-headers: honor X-Forwarded-Proto behind user reverse proxies so the
-# existing Secure-cookie HTTPS auto-detect keeps working (see README).
-ENTRYPOINT ["uvicorn", "src.api.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]
+# uvicorn bind host/port honor NETVISOR_UVICORN_HOST / NETVISOR_UVICORN_PORT
+# (every deployment-varying value is settable via env) — defaults keep the
+# historical 0.0.0.0:8000, so plain `docker run` and the k8s manifests are
+# unchanged. --proxy-headers honors X-Forwarded-Proto behind user reverse
+# proxies so the Secure-cookie HTTPS auto-detect keeps working (see README).
+# Shell form so the env defaults expand; `exec` keeps uvicorn as PID 1
+# (SIGTERM handling unchanged).
+ENTRYPOINT ["sh", "-c", "exec uvicorn src.api.main:app --host \"${NETVISOR_UVICORN_HOST:-0.0.0.0}\" --port \"${NETVISOR_UVICORN_PORT:-8000}\" --proxy-headers"]

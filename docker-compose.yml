@@ -15,7 +15,12 @@ services:
     # build: .
     container_name: netvisor
     ports:
-      - "8000:8000" # host side remappable (e.g. "8080:8000"); container is fixed at 8000
+      # host:container — both sides env-remappable (defaults: 8000:8000).
+      # The container side MUST match NETVISOR_UVICORN_PORT below (the port
+      # uvicorn binds inside the container); the app-side is set by the
+      # same variable via the environment block. Note: the built-in
+      # healthcheck and the k8s manifests assume the default 8000.
+      - "${NETVISOR_HOST_PORT:-8000}:${NETVISOR_UVICORN_PORT:-8000}"
     volumes:
       # ── Stateful data, SPLIT so a redeployment can never lose it ──
       # Each store is its own named volume: replace/recreate the container
@@ -36,6 +41,12 @@ services:
       NETVISOR_PCAPSTORE_DIR: /app/data/captures/pcapstore
       NETVISOR_TOPOLOGY_DIR: /app/data/captures/topology
 
+      # ── uvicorn binding (must match the ports mapping above) ──
+      # Bind host/port inside the container. Defaults keep the historical
+      # 0.0.0.0:8000 — only touch them together with the ports mapping:
+      NETVISOR_UVICORN_HOST: ${NETVISOR_UVICORN_HOST:-0.0.0.0}
+      NETVISOR_UVICORN_PORT: ${NETVISOR_UVICORN_PORT:-8000}
+
       # ── All NETVISOR_* configuration ─────────────────────────────────
       # Everything below is OPTIONAL — commented out with the built-in
       # default shown. Uncomment (or put in .env) to override.
@@ -46,6 +57,15 @@ services:
       # NETVISOR_AUTH_TOKEN_EXPIRE_DAYS: ${NETVISOR_AUTH_TOKEN_EXPIRE_DAYS:-7}
       # JWT signing algorithm (leave unless you know why):
       # NETVISOR_JWT_ALGORITHM: ${NETVISOR_JWT_ALGORITHM:-HS256}
+      # Force the Secure flag on BOTH cookies (login + anonymous session).
+      # Unset = auto: login cookie Secure over HTTPS (X-Forwarded-Proto),
+      # anonymous cookie never Secure:
+      # NETVISOR_COOKIE_SECURE: ${NETVISOR_COOKIE_SECURE:-}
+      # SameSite attribute for both cookies (lax | none | strict):
+      # NETVISOR_COOKIE_SAMESITE: ${NETVISOR_COOKIE_SAMESITE:-lax}
+      # Anonymous session retention, hours (the upload cookie max-age
+      # follows; account sessions never expire):
+      # NETVISOR_ANON_RETENTION_HOURS: ${NETVISOR_ANON_RETENTION_HOURS:-24}
       # CORS origins — only needed when frontend and API run on DIFFERENT
       # origins (JSON list). Single-origin container deploys need nothing:
       # NETVISOR_CORS_ORIGINS: ${NETVISOR_CORS_ORIGINS:-["http://localhost:5173","http://localhost:3000"]}
@@ -68,11 +88,21 @@ services:
       # tshark = richer dissection (built into this image), scapy = pure
       # Python fallback. Unset = auto-detect. The UI badge shows the mode:
       # NETVISOR_PACKET_SOURCE: ${NETVISOR_PACKET_SOURCE:-}
+      # Explicit binary paths (empty = auto-detect: PATH, then common
+      # Windows install locations). Both tools ship with the image:
+      # NETVISOR_TSHARK_PATH: ${NETVISOR_TSHARK_PATH:-}
+      # NETVISOR_MERGECAP_PATH: ${NETVISOR_MERGECAP_PATH:-}
 
       # ── Frontend serving ──
       # Built frontend dir served by the API at "/" (the image sets
       # /app/dist — leave as is for the all-in-one deployment):
       # NETVISOR_STATIC_DIR: ${NETVISOR_STATIC_DIR:-/app/dist}
+
+      # ── Logging ──
+      # Server-side log file dir (netvisor.log). Default: /app/logs — the
+      # image's own non-root dir. Redirect only together with a matching
+      # writable mount:
+      # NETVISOR_LOG_DIR: ${NETVISOR_LOG_DIR:-/app/logs}
 
       # ── Google OAuth (optional) ──
       # OAuth 2.0 Client ID (token-verification flow — no client secret).

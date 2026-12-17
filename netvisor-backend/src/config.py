@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import model_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Single source of truth for the app version (release tag without the "v"
@@ -162,6 +162,19 @@ class Settings(BaseSettings):
     #   settings load loudly instead of silently sending "SameSite=lax".
     cookie_secure: bool | None = None
     cookie_samesite: Literal["lax", "none", "strict"] = "lax"
+
+    @field_validator("cookie_secure", mode="before")
+    @classmethod
+    def _empty_secure_means_auto(cls, value: Any) -> Any:
+        """Empty string = auto-detect, same as unset.
+
+        Hosting-panel env UIs and compose templates sometimes deliver an
+        empty value for an unset override (panel quirks precedent:
+        crypto.py normalizes the Fernet key the same way).
+        """
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
 
     # Anonymous session retention, hours (upload-side cookie max-age and the
     # row's expires_at are derived from this single value). Default 24h —
