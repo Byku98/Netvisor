@@ -167,6 +167,7 @@ const dict = {
     // Sessions
     sessions: "Sessions",
     loadingSessions: "Loading sessions...",
+    loadingGraph: "Loading graph...",
     noSessions: "No sessions yet",
     noSessionsHint: "Upload a PCAP file to create your first session",
     uploadPcap: "Upload PCAP",
@@ -586,6 +587,7 @@ const dict = {
 
     sessions: "Sesje",
     loadingSessions: "Wczytywanie sesji...",
+    loadingGraph: "Wczytywanie grafu...",
     noSessions: "Brak sesji",
     noSessionsHint: "Wgraj plik PCAP, aby utworzyć pierwszą sesję",
     uploadPcap: "Wgraj PCAP",

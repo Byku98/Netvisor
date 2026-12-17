@@ -10,6 +10,30 @@ export default defineConfig({
       "@": path.resolve(__dirname, "./src"),
     },
   },
+  build: {
+    rolldownOptions: {
+      output: {
+        // Split the two inherently large vendor families out of the app chunks
+        // so no single chunk trips the 500 kB size warning: the React runtime
+        // is shared by the initial entry chunk, and cytoscape core lives in the
+        // lazily loaded graph chunk alongside its layout extensions.
+        codeSplitting: {
+          groups: [
+            {
+              name: "vendor-react",
+              test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+              priority: 2,
+            },
+            {
+              name: "cytoscape-core",
+              test: /node_modules[\\/]cytoscape[\\/]/,
+              priority: 2,
+            },
+          ],
+        },
+      },
+    },
+  },
   server: {
     port: 5173,
     strictPort: true,
