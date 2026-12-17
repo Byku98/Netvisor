@@ -3,6 +3,43 @@
 Running log of work sessions for the NetVisor backend.
 Read this file at the start of every session for context.
 
+## 2026-12-17 (night) — v1.17.1 SHIPPED; Attic sweep: #89 + #84 + #64 merged; next #59/#6
+
+- **v1.17.1 SHIPPED** — tag v1.17.1 -> release run 50114107125 ALL GREEN
+  (Gates/Build/GitHub Release/Docker/Deploy FTP/Smoke; 9.8 min). Deploy done
+  18:31:28 local -> user restarted the panel in-window -> smoke success, prod
+  confirmed 1.17.1. GitHub Release: releases/tag/v1.17.1. Changelog + APP_VERSION
+  via docs/changelog-1.17.1 squash (`017f6de`). No migrations. Post-release
+  main also carries #89/#84/#64 (unreleased).
+- **#89** merged `755c5e8` (gate PASS/PASS-WITH-NOTES): google_login rejects
+  email-less Google tokens 401 before DB access; 2 new tests; contract auth
+  note synced. Closed, board Done.
+- **#84** merged `d4a0ac0` (gate Standards PASS, Spec PASS-WITH-NOTES;
+  review notes folded in `1c12dc7`): Go agent degrades on a dead capture
+  interface (read error -> bounded reopen 2x1s cancellation-interruptible ->
+  capture_read_recovered or mark dead; open failure degrades if >=1 opens;
+  all-dead fails; terminal detail base token + '; degraded: ...'; duplicate
+  interfaces refused; PROTOCOL.md §3 additive; NV unchanged — detail is free
+  text verified). 10 new Go tests; go vet clean; go test -count=1 ./... green.
+  -race UNAVAILABLE on this Windows box (no cgo/gcc) — review did a manual
+  lock audit. Closed, board Done.
+- **#64** merged `d490d77` (gate Standards PASS-WITH-NOTES, Spec PASS):
+  React.lazy + Suspense around NetworkGraph in both importers + EN/PL
+  loadingGraph fallback; Vite 8/rolldown codeSplitting groups vendor-react +
+  cytoscape-core; initial JS 1,260.54 kB -> ~644.5 kB; lazy NetworkGraph
+  182.02 kB + cytoscape-core 435.38 kB; >500 kB warning gone; tsc/build exit 0.
+  Closed, board Done.
+- **The Attic remaining (5 open)**: #59 (vitest + testing-library — in flight
+  next, eslint decision taken: skip for now), #6 (smoke 429 flake — proposed
+  warning-not-red approach), #61 (needs product call), #58 (parked branch, big),
+  #47 (needs a VPS target).
+- **Gotchas.** `gh issue close` has no `--comment-file` (post comment separately);
+  PowerShell mangles embedded double quotes in native argv (issue titles with
+  embedded quotes); board status via T3 tracker `set_issue_state` (Backlog ->
+  In progress -> Done / Not planned) — gh project/PAT is still blocked;
+  `git checkout main` while a subagent edits in the shared checkout is unsafe —
+  commit memory docs only after the branch merges.
+
 ## 2026-12-17 (evening, addendum) — issue cleanup round + release pending approval
 
 - **Closed as NOT PLANNED (dropped from The Attic)**: #57 graph export,

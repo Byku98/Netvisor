@@ -76,7 +76,7 @@
   `v1.16.3-3-g62beb1d` (config buffer raised to 8 MiB; backups kept as
   `.v1.16.0.bak`). The vendor PoC still runs 1.16.0 agents — joint
   NV+agent redeploy required there before further capture testing.
-- **Post-v1.17.0 main**: `2a131c4` (subagent models → opencode-go/deepseek-v4.1-flash), `bdc8a2e` (#85 bcrypt 72-byte fix) — unreleased; next release round picks them up.
+- **v1.17.1 SHIPPED 2026-12-17** — release run 50114107125 all green (Gates/Build/Release/FTP/Docker/Smoke ✓, 9.8 min); prod confirmed 1.17.1 via smoke after the manual panel restart. Content: #85 bcrypt 72-byte auth fix + subagent-model chore (`2a131c4`, `bdc8a2e`). No migrations. Post-release main also carries the Attic fixes #89 (`755c5e8`), #84 (`d4a0ac0`), #64 (`d490d77`) — unreleased.
 - main @ `79c2b7d` + release `e8475a0`/tag re-point `b39b81a` — **v1.17.0 SHIPPED 2026-12-17**, run 50036696675 all green (Gates/Build/Release/FTP/Docker/Smoke ✓). 🚰 Plumbing & Wires complete: #2/#3/#4 external-DB chain, #45 BE+FE, #49 BE+FE, #46, #36, #44 audit, #86 Postgres fix. Prod verified serving 1.17.0 via direct /backend/api/config probe (restart in-window this time). Migration flag: a3b4c5d6e7f8 (capture_csr_requests). **Lab-cluster (k3s) rollout DONE 2026-12-17**: push-dev-image.sh import verified by digest change (98f47159… -> 104e9111…), rollout restart, pod probe = 1.17.0. Vendor PoC: **user decision 2026-12-17 — deferred until the new year** (still 1.16.0 agents; joint NV+agent redeploy required before any capture testing there).
 
 ## Open items (indexed by issue)
@@ -98,7 +98,7 @@
 - [ ] #43 — Quick-filter backlog: retransmissions/errors + new-hosts (Todo)
 - [x] #44 — Auth hardening: refresh-token rotation + auth test review (Done 2026-12-17 — refresh endpoint DROPPED per user decision on the issue, single 7-day httpOnly cookie stands; audit-only slice merged 607938a: 36 fixture-free tests + coverage matrix; two bugs found and filed: #85 P1 bcrypt >72-byte 500 [FIXED — see #85] + email-less-Google-token 500)
 - [x] #85 — Auth: bcrypt >72-byte password 500 on register AND login (Fixed 2026-12-17 — merged `bdc8a2e` after gate: register >72 UTF-8 bytes → 422, oversize login → 401 never 500, no silent truncation, shared MAX_PASSWORD_BYTES constant, 6 new tests; contract auth note synced; post-v1.17.0, not yet in a release; board Done)
-- [ ] #89 — Auth: Google login with an email-less ID token 500 → reject email-less tokens (The Attic, P3 — filed 2026-12-17; user decision: reject email-less tokens)
+- [x] #89 — Auth: Google login with an email-less ID token 500 → reject email-less tokens (Done 2026-12-17 — merged `755c5e8` after gate: google_login rejects missing/empty/blank email 401 before DB access; 2 new tests; contract auth note synced; post-v1.17.1, unreleased; board Done)
 - [ ] #88 — Release pipeline: move the tag-vs-APP_VERSION check into the Gates job (Sanding the Edges, P3 — filed 2026-12-17; proposal (b) release-prep script declined)
 - [ ] #87 — Docker image: turnkey PostgreSQL-flavored image (🤙 Waiting on You milestone, P3 — filed 2026-12-17; user: lowest priority, move to last milestone)
 - [x] #45 — AI analyze endpoints (session/stream/node) + explain-packet (Done 2026-12-17 — backend bacf63e + FE cbea7fe, both after gate; FE: AIAnalysisPanel + four triggers, panelShared extraction, i18n EN/PL, errors per contract; contract AI section in-commit)
@@ -130,7 +130,7 @@
 - [ ] #82 — protocol=https/http/ssh filter results diverge between engines (surfaced by #42 parity harness) (Todo — P2)
 - [x] #86 — Migration e6f7a8b9c0d1: server_default 0 on Boolean breaks fresh-Postgres alembic upgrade (Fixed 2026-12-17 — merged 4ff98a8 same-day incl. the ORM twin in models.py; verified fresh Postgres + fresh sqlite upgrade head live)
 - [ ] #83 — Flaky: test_concurrent_stop_confirmations_finalize_once (discovered by #38 audit) (Todo — P3)
-- [ ] #84 — Agent: one dead capture interface fails the whole multi-interface mission (evidence 2026-12-16 incident) (Todo — P3, The Attic)
+- [x] #84 — Agent: one dead capture interface fails the whole multi-interface mission (Done 2026-12-17 — merged `d4a0ac0` after gate: Go agent degrades on dead iface — read error → capture_read_error → bounded reopen 2x1s → capture_read_recovered or mark dead; open failure degrades if ≥1 opens; all-dead fails; terminal detail base token + '; degraded: ...'; duplicate ifaces refused; PROTOCOL.md §3; NV unchanged; 10 new Go tests; `go test -race` unavailable on Windows (no cgo); post-v1.17.1, unreleased; board Done)
 
 - [x] #2 — External DB: env-driven DB selection (NETVISOR_DB_URL, SQLite fallback) (Done — squash-merged 3bbf284 2026-12-17 after the two-axis gate; alembic %-interpolation fix + tech-stack sync in-commit; verified 695 passed/91 skipped + ruff clean)
 - [x] #3 — External DB: one-shot migration tool (SQLite → external) (Done — merged 7b28d6d 2026-12-17 after gate: 705 passed/91 skipped; metadata-derived 11-table copy, upfront head-stamp guard, byte-for-byte Fernet copy, PG sequence reset (untested vs live Postgres — verification owed in the #4 round))

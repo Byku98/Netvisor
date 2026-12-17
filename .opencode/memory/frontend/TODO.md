@@ -39,7 +39,7 @@ Work on `fix/`, `ux/`, `feat/` or `refactor/` branches — one logical change pe
 - [x] #60 — Cleanup: stray gitignored `docs/viz/diagrams.html` + stale bb worktrees `thr_ajmmnr2qb9-1` / `thr_dp3hwb58ua-1` (Done — cleaned & closed 2026-12-15)
 - [ ] #61 — FE deferred: responsive layout + routing (needs-triage)
 - [ ] #63 — `ux/capture-host-selection` implemented but unmerged — review gate + squash-merge + cluster image state (needs-triage)
-- [ ] #64 — Cytoscape bundle size warning (772 KB) — code splitting (Todo)
+- [x] #64 — Cytoscape bundle size warning (772 KB) — code splitting (Done 2026-12-17 — merged `d490d77` after gate: React.lazy + Suspense around NetworkGraph in both importers + EN/PL loadingGraph fallback; Vite 8/rolldown codeSplitting groups vendor-react + cytoscape-core; initial JS 1.26 MB → ~645 kB; lazy 617 kB; warning gone; post-v1.17.1, unreleased)
 - [ ] #62 — User actions pending on prod/demo (umbrella: GA4 verification, prod verifications) (needs-triage)
 
 Cross-references tracked in the backend index: #40 (agent idle/last-seen badge),
