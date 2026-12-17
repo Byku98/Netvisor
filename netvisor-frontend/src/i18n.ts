@@ -438,7 +438,7 @@ const dict = {
     counterBytesCompressedHint:
       "Gzip size of the stored chunk files on disk",
     counterBytesUncompressedHint:
-      "Uncompressed pcap bytes of the received chunks",
+      "Uncompressed pcap bytes of the applied chunks",
     counterRefuseCode: "Refused",
     missionStatePending: "Pending",
     missionStateStarting: "Armed / awaiting start",
@@ -870,7 +870,7 @@ const dict = {
     counterBytesCompressedHint:
       "Rozmiar po kompresji gzip zapisanych plików fragmentów",
     counterBytesUncompressedHint:
-      "Nieskompresowane bajty pcap odebranych fragmentów",
+      "Nieskompresowane bajty pcap zastosowanych fragmentów",
     counterRefuseCode: "Odrzucone",
     missionStatePending: "Oczekuje",
     missionStateStarting: "Uzbrojony / oczekuje na start",
