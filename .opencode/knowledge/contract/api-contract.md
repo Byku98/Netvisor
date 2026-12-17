@@ -100,6 +100,9 @@ belong to their session alone. Topology JSON stays per-session
   `Content-Disposition: attachment` named after the session filename
   (blob extension appended when the stored filename lacks one).
 - `POST /api/auth/register|login|google|logout`, `GET /api/auth/me`
+  — bcrypt 72-byte limit (issue #85): `register` passwords over 72 UTF-8
+  bytes are rejected with 422 (never 500); an oversize password on `login`
+  never authenticates → 401 `Invalid credentials` (no silent truncation).
 - `GET  /api/users/me/sessions` — auth-required session list
 
 ## AI assistant — one-click analyze + explain (issue #45)
