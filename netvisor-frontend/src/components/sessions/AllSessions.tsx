@@ -4,13 +4,7 @@ import type { SessionListItem } from "@/api/sessions.api";
 import { fetchSessions, deleteSession, fetchSessionTopology } from "@/api/sessions.api";
 import { useQueryClient } from "@tanstack/react-query";
 import { cn } from "@/lib/utils";
-
-/** Format bytes to human-readable string. */
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
+import { formatBytes } from "@/lib/format";
 
 /** Format timestamp to readable string. */
 function formatTime(timestamp: string): string {

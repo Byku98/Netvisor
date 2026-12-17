@@ -8,8 +8,8 @@
 
 import type { MissionOut } from "@/types/capture.types";
 import { useI18n } from "@/i18n";
+import { formatBytes } from "@/lib/format";
 import {
-  formatBytes,
   formatDateTime,
   StateChip,
   TaskRow,

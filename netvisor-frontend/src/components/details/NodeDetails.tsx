@@ -9,6 +9,7 @@ import { useUiStore } from "@/stores/ui.store";
 import { useAiAnalysisStore } from "@/stores/aiAnalysis.store";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
+import { formatBytes } from "@/lib/format";
 import {
   formatConf,
   hostnameSourceFamily,
@@ -20,13 +21,6 @@ interface NodeDetailsProps {
   node: NetworkNode;
   /** Current session ID. */
   sessionId: string;
-}
-
-/** Format bytes to human-readable string. */
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 /** Color class for each node type. */
