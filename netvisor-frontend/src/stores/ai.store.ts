@@ -23,6 +23,7 @@ import {
   type KeyPayload,
 } from "@/api/ai.api";
 import { useUiStore } from "@/stores/ui.store";
+import { useAiAnalysisStore } from "@/stores/aiAnalysis.store";
 import { logger } from "@/utils/logger";
 
 /** One chat message. AI answers carry the context manifest + token usage. */
@@ -103,16 +104,12 @@ export function normalizeEdgePair(pair: [string, string]): [string, string] {
 
 /**
  * Hide the one-click analysis panel when the chat panel takes the same
- * slide-in slot. Dynamic import keeps the two stores' module evaluation
- * acyclic (the analysis store imports this store statically).
+ * slide-in slot. The two stores import each other statically — safe because
+ * each module references the other only inside action bodies (never during
+ * module evaluation), so ESM resolves both bindings before any action runs.
  */
-async function hideAnalysisPanel(): Promise<void> {
-  try {
-    const { useAiAnalysisStore } = await import("@/stores/aiAnalysis.store");
-    useAiAnalysisStore.getState().closePanel();
-  } catch {
-    // Analysis panel module unavailable — nothing to hide.
-  }
+function hideAnalysisPanel(): void {
+  useAiAnalysisStore.getState().closePanel();
 }
 
 export const useAiStore = create<AiState>()(
@@ -137,7 +134,7 @@ export const useAiStore = create<AiState>()(
       set({ panelOpen: open });
       // Opening the chat hides the one-click analysis panel (same slide-in
       // slot); closing the chat never reopens the other panel.
-      if (open) void hideAnalysisPanel();
+      if (open) hideAnalysisPanel();
       // Load the config on first open (and refresh on re-open).
       if (open && get().configStatus !== "loading") {
         void get().loadConfig();
@@ -146,7 +143,7 @@ export const useAiStore = create<AiState>()(
 
     setPanelOpen: (open) => {
       set({ panelOpen: open });
-      if (open) void hideAnalysisPanel();
+      if (open) hideAnalysisPanel();
       if (open && get().configStatus !== "loading") {
         void get().loadConfig();
       }
