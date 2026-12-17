@@ -1,7 +1,9 @@
 """Application settings loaded from environment variables."""
 
 from pathlib import Path
+from typing import Any, Literal
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Single source of truth for the app version (release tag without the "v"
@@ -31,6 +33,21 @@ SEARCH_FIELDS = [
 ]
 
 
+# Fields derived from a parent path (base_dir -> data_dir -> per-store
+# paths). Used by the model validator below: when a parent path is set via
+# env/init and a child path is NOT, the child is recomputed from the parent
+# so one NETVISOR_BASE_DIR / NETVISOR_DATA_DIR override relocates the whole
+# tree. An explicitly-set child var always wins over the derivation.
+_DERIVED_PATHS: dict[str, str] = {
+    "db_path": "netvisor.db",
+    "pcap_dir": "pcaps",
+    "pcapstore_dir": "pcapstore",
+    "topology_dir": "topology",
+    "capture_ca_dir": "capture-ca",
+    "capture_chunks_dir": "capture-chunks",
+}
+
+
 class Settings(BaseSettings):
     """Global app configuration."""
 
@@ -47,7 +64,13 @@ class Settings(BaseSettings):
         extra="ignore"
     )
 
-    # Paths
+    # ── Paths ───────────────────────────────────────────────────────────
+    # Derivation chain (validated below): base_dir -> data_dir -> every
+    # per-store path. Each level is only derived when the child itself was
+    # not set explicitly (env or init) — an explicit NETVISOR_DB_PATH etc.
+    # always wins. The class-body defaults below are the derived values for
+    # the DEFAULT base_dir (this file's parent.parent) and apply unchanged
+    # when no env var is set.
     base_dir: Path = Path(__file__).resolve().parent.parent
     data_dir: Path = base_dir / "data"
     db_path: Path = data_dir / "netvisor.db"
@@ -57,6 +80,35 @@ class Settings(BaseSettings):
     # write — unlike pcap_dir/topology_dir it stays absent until used.
     pcapstore_dir: Path = data_dir / "pcapstore"
     topology_dir: Path = data_dir / "topology"
+    # Server-side log file dir (netvisor.log) — independent of the data
+    # root (own env var: NETVISOR_LOG_DIR). Created at import by logging.py.
+    # The Docker image writes /app/logs by default (its own volume).
+    log_dir: Path = Path(__file__).resolve().parent.parent / "logs"
+
+    @model_validator(mode="before")
+    @classmethod
+    def _derive_paths(cls, values: Any) -> Any:
+        """Recompute derived paths from an explicitly-set parent path.
+
+        Class-body defaults are evaluated ONCE from the default base_dir
+        (this file's location), so without this validator NETVISOR_BASE_DIR
+        or NETVISOR_DATA_DIR would move the parent while every child default
+        kept pointing at the original location. With it: base_dir ->
+        data_dir -> children, each child derived only when the child itself
+        was not explicitly provided (an explicit NETVISOR_DB_PATH etc.
+        beats the derivation).
+        """
+        if not isinstance(values, dict):
+            return values
+        if "base_dir" in values and "data_dir" not in values:
+            values["data_dir"] = Path(values["base_dir"]) / "data"
+        if "data_dir" in values:
+            data = Path(values["data_dir"])
+            for field, sub in _DERIVED_PATHS.items():
+                if field not in values:
+                    values[field] = data / sub
+        return values
+
     # Built frontend (production: NETVISOR_STATIC_DIR env var points to dist/)
     static_dir: Path | None = None
 
@@ -99,12 +151,35 @@ class Settings(BaseSettings):
     # on shared hosting — one long-lived cookie avoids both problems.
     auth_token_expire_days: int = 7
 
+    # Cookie flags shared by the login (access_token) and anonymous-session
+    # (netvisor_session) cookies:
+    # - cookie_secure: unset = auto (login cookie Secure over HTTPS via
+    #   X-Forwarded-Proto, anonymous cookie never Secure — the historical
+    #   behavior). true/false forces the flag on BOTH cookies for HTTPS-only
+    #   (or plain-HTTP) deployments where the auto-detection is not enough.
+    # - cookie_samesite: SameSite attribute for both cookies (lowercase;
+    #   browsers compare case-insensitively). An invalid value fails the
+    #   settings load loudly instead of silently sending "SameSite=lax".
+    cookie_secure: bool | None = None
+    cookie_samesite: Literal["lax", "none", "strict"] = "lax"
+
+    # Anonymous session retention, hours (upload-side cookie max-age and the
+    # row's expires_at are derived from this single value). Default 24h —
+    # the historical hardcoded value. Logged-in users' sessions never expire.
+    anon_retention_hours: int = 24
+
     # Auth — Google OAuth
     google_client_id: str = ""  # Set via NETVISOR_GOOGLE_CLIENT_ID environment variable
 
     # Packet source override: "tshark" | "scapy" (empty = auto-detect).
     # Local dev: set "scapy" in .env to match prod; tshark stays opt-in.
     packet_source: str = ""
+
+    # Explicit binary paths for the drill-down/filtering toolchain (empty =
+    # auto-detect: PATH, then the common Windows install locations). For
+    # hosts where tshark/mergecap live outside PATH and the standard dirs.
+    tshark_path: str = ""
+    mergecap_path: str = ""
 
     # AI assistant (slice 1) — all optional. Enterprise mode is active iff
     # llm_api_key is set; personal BYO-key mode additionally needs

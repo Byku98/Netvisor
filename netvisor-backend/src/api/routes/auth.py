@@ -49,7 +49,9 @@ def _set_auth_cookies(response: Response, user_id: str, request: Request) -> Non
 
     Single cookie (7 days): lswsgi on shared hosting collapses duplicate
     Set-Cookie headers, so the old access+refresh pair lost one cookie.
-    Secure flag is set automatically when serving over HTTPS.
+    Secure flag: NETVISOR_COOKIE_SECURE forces it on/off for both cookies;
+    unset keeps the historical auto-detect (Secure when serving over HTTPS,
+    direct or via X-Forwarded-Proto).
     """
     access_token = create_access_token(user_id)
 
@@ -57,8 +59,12 @@ def _set_auth_cookies(response: Response, user_id: str, request: Request) -> Non
         key="access_token",
         value=access_token,
         httponly=True,
-        secure=_is_https(request),
-        samesite="lax",
+        secure=(
+            settings.cookie_secure
+            if settings.cookie_secure is not None
+            else _is_https(request)
+        ),
+        samesite=settings.cookie_samesite,
         max_age=settings.auth_token_expire_days * 86400,
         path="/",
     )

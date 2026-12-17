@@ -32,9 +32,10 @@ def require_fixture_pcap() -> Path:
     return FIXTURE_PCAP
 
 
-# NOTE: override the individual path fields (not BASE_DIR) — db_path etc.
-# are computed from the default base_dir at class-definition time, so a
-# BASE_DIR env override would NOT redirect them.
+# NOTE: override the individual path fields (not just BASE_DIR). Since the
+# path-derivation fix, NETVISOR_BASE_DIR alone WOULD relocate the whole tree;
+# the explicit per-store overrides below keep every store in its own temp
+# subdir regardless of what else moves, so no test depends on that behavior.
 os.environ["NETVISOR_DB_PATH"] = os.path.join(_TMP, "netvisor.db")
 os.environ["NETVISOR_PCAP_DIR"] = os.path.join(_TMP, "pcaps")
 os.environ["NETVISOR_PCAPSTORE_DIR"] = os.path.join(_TMP, "pcapstore")

@@ -10,6 +10,7 @@ import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 
+from src.config import settings
 from src.logging import get_logger
 from src.services.search_terms import parse_hex_term, sanitize_search_term
 
@@ -31,9 +32,14 @@ def _find_tshark() -> str:
     """Find the tshark executable. Returns the path/command to use.
 
     Search order:
-      1. PATH (via shutil.which)
-      2. Common Windows install locations
+      1. NETVISOR_TSHARK_PATH (explicit deployment override)
+      2. PATH (via shutil.which)
+      3. Common Windows install locations
     """
+    explicit = settings.tshark_path.strip()
+    if explicit:
+        return explicit
+
     # Try PATH first
     found = shutil.which("tshark")
     if found:
