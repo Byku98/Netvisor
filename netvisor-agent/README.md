@@ -168,8 +168,9 @@ watchdog timing and refusal codes. Summary:
    panic file, window/caps, concurrency slot, allowlist, then accepts or
    refuses (refusal = explicit error + audit).
 3. During a mission the agent captures on the requested interfaces (AF_PACKET,
-   optional compiled BPF attached + userspace matcher always applied), cuts
-   gzipped pcap chunks (5 s / 5 MiB, whichever first) and streams them to NV;
+   optional compiled BPF attached + userspace matcher always applied; the
+   agent's own mTLS listen port is always excluded), cuts gzipped pcap chunks
+   (5 s / 5 MiB, whichever first) and streams them to NV;
    chunks are freed **only after NV acks** (ack-then-delete, 4 retries,
    5 MiB rolling buffer, overflow drops oldest + audit).
 4. NV must ping at least every 5 s; 3 missed pings → the agent stops the
@@ -186,7 +187,12 @@ watchdog timing and refusal codes. Summary:
    filter object (proto/ports/hosts) that the agent compiles to classic BPF
    and (always) applies in userspace. This makes allowlist enforcement
    sound by construction — parsing arbitrary BPF text for port constraints
-   is unsound (negations, or-trees). Details: `docs/PROTOCOL.md` §8.
+   is unsound (negations, or-trees). Every capture additionally carries the
+   agent's own self-traffic exclusion (`not (src port <listen_port> or dst
+   port <listen_port>)`, keyed on the `listen_addr` port — default `:7600`),
+   under explicit filters and `capture_all` alike, so the applied packet
+   filter is never exactly what was typed: the agent never captures its own
+   NetVisor transport (issues #18, #78). Details: `docs/PROTOCOL.md` §8.
 3. **AF_PACKET direct instead of "libpcap"**: the spec says
    "AF_PACKET/libpcap"; linking libpcap would violate the stdlib-only
    decision, so the agent speaks AF_PACKET directly via `syscall`

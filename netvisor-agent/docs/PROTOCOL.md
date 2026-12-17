@@ -471,24 +471,34 @@ match(packet) =
 - `capture_all=true` matches everything and is gated by the allowlist
   manifest (`allow_unfiltered_capture`, default false).
 
-**Self-traffic exclusion (agent-local, issue #18):** the agent NEVER
-captures its own transport. The NV↔agent mTLS connection — including the
-gzip chunk bulk flowing agent→NV — runs over the agent's `listen_port`, so
-traffic in BOTH directions on that port is excluded from every capture:
-under explicit filters and under `capture_all` alike (the exclusion is
-evaluated before the capture-all short-circuit in the userspace matcher and
-is part of the attached BPF program — for `capture_all` the kernel program
-is exactly `not (src port <listen_port> or dst port <listen_port>)`). The
-exclusion keys on the PORT, not on NetVisor's IP: the agent's side of the
-connection is the stable endpoint (NV's source address renumbers on k8s
-pod restarts). The listen port comes from the agent's own config, never
-from the mission — the signed payload (`Filter` in the offer) is
-unchanged, and the allowlist's approved-port list does not need to contain
-the listen port for the exclusion to apply. Matching libpcap `port`
-semantics, non-first IPv4 fragments (no port fields) and IPv6 packets with
-extension headers cannot be port-matched and are therefore NOT excluded;
-the userspace matcher applies the same rule, so both layers stay in
-agreement.
+**Self-traffic exclusion (agent-local, issue #18, issue #78):** the agent
+NEVER captures its own transport. The NV↔agent mTLS connection — including
+the gzip chunk bulk flowing agent→NV — runs over the agent's `listen_addr`
+port (default `:7600`), so traffic in BOTH directions on that port is
+excluded from every capture: under explicit filters and under `capture_all`
+alike (the exclusion is evaluated before the capture-all short-circuit in
+the userspace matcher and is part of the attached BPF program — for
+`capture_all` the kernel program is exactly
+`not (src port <listen_port> or dst port <listen_port>)`). In other words,
+the EFFECTIVE capture predicate is always the mission's structured filter
+AND the self-traffic exclusion above — the filter actually applied on the
+packet socket is never textually identical to the filter the operator
+typed, even though the mission payload is. The exclusion keys on the PORT,
+not on NetVisor's IP: the agent's side of the connection is the stable
+endpoint (NV's source address renumbers on k8s pod restarts). The listen
+port comes from the agent's own config, never from the mission — the
+signed payload (`Filter` in the offer) is unchanged, and the allowlist's
+approved-port list does not need to contain the listen port for the
+exclusion to apply. When the listen port cannot be derived from
+`listen_addr`, the exclusion is disabled rather than guessed (such
+addresses either fail config validation for port 0/empty/named ports or
+fail at listener startup). Matching libpcap `port` semantics, non-first
+IPv4 fragments (no port fields) and IPv6 packets with extension headers
+cannot be port-matched and are therefore NOT excluded; the userspace
+matcher applies the same rule, so both layers stay in agreement. Because the
+exclusion always wins over the mission filter, an explicit mission that
+selects the listen port itself (e.g. `ports: [7600]`) captures nothing from
+that port — the offer is not refused and no audit warning is emitted.
 
 NV composes filters from clicked interfaces + approved ports (+ optional
 src/dst IP). Multiple approved ports can be expressed as `ports: [a, b]`
