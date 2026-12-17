@@ -102,7 +102,7 @@
 - [ ] #46 — Full NETVISOR_* env parametrization audit (Todo)
 - [ ] #47 — Deployment targets B (VPS) + C (demo tunnel) (Todo)
 - [ ] #48 — Agent-readiness deferred: MCP/WebMCP + OAuth discovery files (needs-triage)
-- [ ] #49 — Host classification M1 hostname evidence + M2 trust tooltips (Todo)
+- [ ] #49 — Host classification M1 hostname evidence + M2 trust tooltips (Todo — backend M1/M2 slice on `feat/host-classification-m1-m2`; FE tooltip slice open)
 - [ ] #50 — MCP cleanup backlog: rotate bearer token + bridge startup task (Todo)
 - [ ] #51 — Supergateway bridge resilience + minipc network stability (Todo)
 - [ ] #62 — User actions pending on prod/demo (umbrella: encryption key, Docker pull-run, prod verifications, deploy-target deliberation) (needs-triage)
