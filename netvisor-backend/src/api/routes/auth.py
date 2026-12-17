@@ -209,6 +209,13 @@ def google_login(
         log.warning("Google login failed: invalid token", exc_info=True)
         raise HTTPException(status_code=401, detail="Invalid Google token") from None
 
+    # Reject email-less Google accounts before any DB access (issue #89):
+    # an empty email would create an account with email="" and make the next
+    # different google sub violate users.email UNIQUE -> 500.
+    if not email or not email.strip():
+        log.warning("Google login failed: token has no email claim")
+        raise HTTPException(status_code=401, detail="Google account has no email")
+
     # Check if user exists by google_id
     user = db.query(User).filter(User.google_id == google_id).first()
 

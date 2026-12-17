@@ -29,6 +29,8 @@ Coverage matrix (behavior -> covered by):
   google login: email links to an existing local account
     (google_id set, local password still works)                   TestGoogleLogin
   google login: invalid ID token -> 401, no row created           TestGoogleLogin
+  google login: email-less ID token (missing / "" / blank email
+    claim) -> 401, no row, no cookie, never 500 (issue #89)       TestGoogleLogin
   logout: clears access_token AND the legacy refresh_token        TestLogout
   full cookie flow: register -> me 200 -> logout -> me 401        TestLogout
   me: 200 with valid cookie / 401 without                         TestMe
@@ -70,12 +72,13 @@ Coverage matrix (behavior -> covered by):
      500ed for ANY 73+ byte password attempt. Now RegisterRequest rejects
      >72 UTF-8 byte passwords with 422 and _verify_password returns False
      (-> 401) for oversize login input (no silent truncation).
-  2. STILL OPEN (unfiled follow-up — deliberately NOT fixed here and NOT
-     pinned by tests so its future fix does not break this suite): Google login
-     with an email-less ID token: the first such account is created with
-     email="", the SECOND different google sub then violates users.email
-     UNIQUE("") -> unhandled IntegrityError -> 500. Edge case (Google tokens
-     normally carry email) but an unauthenticated 500 path.
+  2. FIXED by issue #89 (pinned by TestGoogleLogin below): Google login
+     with an email-less ID token used to create the first account with
+     email="", and the SECOND different google sub then violated
+     users.email UNIQUE("") -> unhandled IntegrityError -> 500. Now a token
+     whose email claim is missing, empty or blank is rejected with 401
+     ("Google account has no email") before any DB access — no email-less
+     Google accounts exist.
   3. Hardening notes (not bugs, not fixed): RegisterRequest/LoginRequest
      accept empty username/email/password (no min-length validation);
      register is not rate-limited; logout also clearing the legacy
@@ -399,6 +402,46 @@ class TestGoogleLogin:
         assert resp.status_code == 401
         assert resp.json()["detail"] == "Invalid Google token"
         assert resp.headers.get("set-cookie") is None
+
+    def test_google_emailless_token_401_no_user_no_cookie(
+        self, client, db, monkeypatch
+    ):
+        """Issue #89: an ID token with no email claim is rejected before any
+        DB access — 401, no user row, no auth cookie."""
+        monkeypatch.setattr(settings, "google_client_id", "test-client-id")
+        before = db.query(User).count()
+        _mock_google_verify(monkeypatch, {"sub": "gid-noemail-1"})
+        resp = client.post("/api/auth/google", json={"idToken": "token-1"})
+        assert resp.status_code == 401
+        assert resp.json()["detail"] == "Google account has no email"
+        assert resp.headers.get("set-cookie") is None
+        assert db.query(User).count() == before
+        assert (
+            db.query(User).filter(User.google_id == "gid-noemail-1").first() is None
+        )
+
+    def test_google_emailless_tokens_two_subs_both_401_no_500(
+        self, client, db, monkeypatch
+    ):
+        """Pins the former UNIQUE("") IntegrityError: two different google subs
+        with a missing / empty / blank email claim must both get 401, never
+        500, and create no user row."""
+        monkeypatch.setattr(settings, "google_client_id", "test-client-id")
+        before = db.query(User).count()
+        cases = (
+            ("gid-noemail-a", {"sub": "gid-noemail-a"}),
+            ("gid-noemail-b", {"sub": "gid-noemail-b", "email": ""}),
+            ("gid-noemail-c", {"sub": "gid-noemail-c", "email": "   "}),
+        )
+        for sub, claims in cases:
+            _mock_google_verify(monkeypatch, claims)
+            resp = client.post("/api/auth/google", json={"idToken": "token-1"})
+            assert resp.status_code == 401
+            assert resp.json()["detail"] == "Google account has no email"
+            assert resp.headers.get("set-cookie") is None
+            assert db.query(User).filter(User.google_id == sub).first() is None
+        assert db.query(User).count() == before
+        assert db.query(User).filter(User.email == "").first() is None
 
 
 class TestLogout:
