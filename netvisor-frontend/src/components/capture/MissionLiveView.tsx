@@ -225,7 +225,7 @@ export function MissionLiveView({
           {t("captureHostsWord")}:{" "}
           <span className="text-zinc-300">{stats.uniqueHosts.toLocaleString()}</span>
         </span>
-        <span>
+        <span title={t("counterBytesMergedHint")}>
           {t("counterBytes")}:{" "}
           <span className="text-zinc-300">{formatBytes(stats.totalBytes)}</span>
         </span>
@@ -239,11 +239,11 @@ export function MissionLiveView({
               {t("counterChunksApplied")}:{" "}
               <span className="text-zinc-300">{counters.chunks_applied}</span>
             </span>
-            <span>
+            <span title={t("counterBytesCompressedHint")}>
               {t("counterBytesCompressed")}:{" "}
               <span className="text-zinc-300">{formatBytes(counters.chunk_bytes)}</span>
             </span>
-            <span>
+            <span title={t("counterBytesUncompressedHint")}>
               {t("counterBytesUncompressed")}:{" "}
               <span className="text-zinc-300">
                 {formatBytes(counters.bundled_bytes)}

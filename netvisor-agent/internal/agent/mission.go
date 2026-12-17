@@ -175,6 +175,35 @@ func (ms *Mission) degradedNote() string {
 	return "degraded: " + summary
 }
 
+// droppedNote returns the additive terminal-detail suffix for a mission
+// that dropped at least one chunk (buffer overflow or oversize):
+// "dropped: N chunks" ("dropped: 1 chunk" when singular), or "" when no
+// chunk was dropped (issue #77).
+func (ms *Mission) droppedNote() string {
+	ms.mu.Lock()
+	dropped := ms.chunksDropped
+	ms.mu.Unlock()
+	if dropped == 0 {
+		return ""
+	}
+	if dropped == 1 {
+		return "dropped: 1 chunk"
+	}
+	return fmt.Sprintf("dropped: %d chunks", dropped)
+}
+
+// appendDetailNote appends an additive terminal-detail suffix, keeping the
+// base token FIRST so existing base-token parsing stays intact.
+func appendDetailNote(detail, note string) string {
+	if note == "" {
+		return detail
+	}
+	if detail == "" {
+		return note
+	}
+	return detail + "; " + note
+}
+
 // offer validates and (if accepted) starts a mission. Refusals are always
 // explicit: error frame back to NV + audit event (decision #13.5).
 func (a *Agent) offer(m protocol.Mission, nvCN string) {
@@ -983,18 +1012,18 @@ func (a *Agent) flushBufferOnce(ms *Mission) {
 // finishMission records the terminal state, audits it and notifies NV
 // (mission_status followed by the final mission_complete frame).
 func (a *Agent) finishMission(ms *Mission, state MissionState, detail string) {
-	// Interface degradation note (issue #84): a mission that lost one or
-	// more capture interfaces but still reached a normal terminal state
-	// keeps the base detail token FIRST and appends "; degraded: ..." so
-	// existing base-token parsing stays intact. A failed mission keeps its
+	// Additive terminal-detail notes (issues #77, #84): a mission that
+	// dropped chunks and/or lost capture interfaces but still reached a
+	// normal terminal state keeps the base detail token FIRST and appends
+	// the notes in a stable order: "; dropped: N chunks" then
+	// "; degraded: <iface>: <err>" — e.g.
+	// "size_cap; dropped: 34 chunks; degraded: eth0: network is down".
+	// Existing base-token parsing stays intact. A failed mission keeps its
 	// failure detail (the all-dead path already puts the dead interfaces in
 	// the failed:<reason> detail).
-	if note := ms.degradedNote(); note != "" && state != StateFailed {
-		if detail == "" {
-			detail = note
-		} else {
-			detail += "; " + note
-		}
+	if state != StateFailed {
+		detail = appendDetailNote(detail, ms.droppedNote())
+		detail = appendDetailNote(detail, ms.degradedNote())
 	}
 	ms.mu.Lock()
 	changed := ms.state == StateRunning || ms.state == StateStarting

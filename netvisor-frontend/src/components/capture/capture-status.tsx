@@ -269,10 +269,15 @@ export function parseHostsInput(
   return { hosts: entries };
 }
 
-/** Localized labels for the known agent-reported counter keys. */
-const COUNTER_LABELS: Array<{ key: keyof MissionTaskDetail; labelKey: TKey }> = [
+/** Localized labels (and clarifying tooltips) for the known
+ *  agent-reported counter keys. */
+const COUNTER_LABELS: Array<{
+  key: keyof MissionTaskDetail;
+  labelKey: TKey;
+  hintKey?: TKey;
+}> = [
   { key: "packets", labelKey: "counterPackets" },
-  { key: "bytes", labelKey: "counterBytes" },
+  { key: "bytes", labelKey: "counterBytes", hintKey: "counterBytesAgentHint" },
   { key: "chunks_sent", labelKey: "counterChunksSent" },
   { key: "chunks_acked", labelKey: "counterChunksAcked" },
   { key: "chunks_buffered", labelKey: "counterChunksBuffered" },
@@ -362,6 +367,7 @@ export function TaskDetailRows({ detail }: { detail: MissionTaskDetail }) {
   const rows = COUNTER_LABELS.filter((c) => typeof detail[c.key] === "number").map(
     (c) => ({
       label: t(c.labelKey),
+      title: c.hintKey ? t(c.hintKey) : undefined,
       value:
         c.key === "bytes"
           ? formatBytes(detail[c.key] as number)
@@ -380,7 +386,7 @@ export function TaskDetailRows({ detail }: { detail: MissionTaskDetail }) {
   return (
     <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px]">
       {rows.map((r) => (
-        <span key={r.label} className="text-zinc-500">
+        <span key={r.label} className="text-zinc-500" title={r.title}>
           {r.label}: <span className="text-zinc-300">{r.value}</span>
         </span>
       ))}
