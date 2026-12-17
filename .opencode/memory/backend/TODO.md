@@ -76,7 +76,7 @@
   `v1.16.3-3-g62beb1d` (config buffer raised to 8 MiB; backups kept as
   `.v1.16.0.bak`). The vendor PoC still runs 1.16.0 agents — joint
   NV+agent redeploy required there before further capture testing.
-- main @ `cbea7fe` — **🚰 Plumbing & Wires COMPLETE 2026-12-17:** #2/#3/#4 external-DB chain (3bbf284/7b28d6d/dae7d41), #45 AI analyze BE+FE (bacf63e/cbea7fe), #49 host classification BE+FE (241f500/6b2b88c), #46 env audit (f13fa65), #36 external-CA (b5feb97), #86 Postgres boolean fix (4ff98a8) — every branch through the two-axis gate, every claim independently verified. Milestone integration: backend 947 passed/ruff clean, tsc 0, vite build clean. Release round (v1.17.0) NOT started — WARN+WAIT pending.
+- main @ `79c2b7d` + release `e8475a0`/tag re-point `b39b81a` — **v1.17.0 SHIPPED 2026-12-17**, run 50036696675 all green (Gates/Build/Release/FTP/Docker/Smoke ✓). 🚰 Plumbing & Wires complete: #2/#3/#4 external-DB chain, #45 BE+FE, #49 BE+FE, #46, #36, #44 audit, #86 Postgres fix. Prod verified serving 1.17.0 via direct /backend/api/config probe (restart in-window this time). Migration flag: a3b4c5d6e7f8 (capture_csr_requests). Lab-cluster (k3s) rollout of the new image NOT done yet (local-import flow); vendor PoC still 1.16.0 agents.
 
 ## Open items (indexed by issue)
 
