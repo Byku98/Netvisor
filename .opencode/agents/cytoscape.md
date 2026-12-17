@@ -1,7 +1,7 @@
 ---
 description: Cytoscape.js specialist — graph rendering, layouts (fcose/dagre), styling, interaction. Delegated implementation only.
 mode: subagent
-model: openrouter/z-ai/glm-5.3-flash
+model: opencode-go/deepseek-v4.1-flash
 permission:
   edit: allow
   bash: allow

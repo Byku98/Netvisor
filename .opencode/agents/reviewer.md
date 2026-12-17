@@ -1,7 +1,7 @@
 ---
 description: Quality reviewer — verifies claims (build/tests/contract), reviews diffs, finds regressions. Read-only.
 mode: subagent
-model: openrouter/z-ai/glm-5.3-flash
+model: opencode-go/deepseek-v4.1-flash
 permission:
   edit: deny
   bash: allow

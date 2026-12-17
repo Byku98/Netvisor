@@ -1,7 +1,7 @@
 ---
 description: Frontend implementer — React 19, TypeScript, Tailwind v4, zustand, Cytoscape UI surfaces. Delegated implementation only.
 mode: subagent
-model: openrouter/z-ai/glm-5.3-flash
+model: opencode-go/deepseek-v4.1-flash
 temperature: 0.2
 permission:
   edit: allow
