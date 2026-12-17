@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -26,6 +27,16 @@ const (
 	StateStopped   MissionState = "stopped"
 	StateOrphaned  MissionState = "orphaned"
 	StateFailed    MissionState = "failed"
+)
+
+// Interface-degradation recovery (issue #84): after a non-timeout read
+// error on one capture interface the agent closes that source and tries
+// to reopen the same interface up to readRecoveryAttempts times,
+// readRecoveryBackoff apart. If every attempt fails the interface is
+// marked dead and the mission keeps capturing on the remaining interfaces.
+const (
+	readRecoveryAttempts = 2
+	readRecoveryBackoff  = time.Second
 )
 
 // Terminal reports whether the state ends the mission (and its watchdog).
@@ -80,6 +91,14 @@ type Mission struct {
 	chunksDropped uint64
 	packets       uint64
 	bytes         int64
+
+	// Interface degradation tracking (issue #84): dead capture interfaces
+	// (open failures or read errors whose reopen attempts were exhausted)
+	// recorded for the terminal detail, plus how many opened sources are
+	// still live so the mission fails only when NONE remain.
+	deadIfaces  map[string]string
+	deadOrder   []string
+	liveSources int
 }
 
 // release signals the prepared mission to open its capture (idempotent:
@@ -103,6 +122,57 @@ func (ms *Mission) cancelReason() string {
 	ms.mu.Lock()
 	defer ms.mu.Unlock()
 	return ms.endState
+}
+
+// markInterfaceDead records that one capture interface can no longer be
+// read (issue #84) and returns how many live capture sources remain.
+func (ms *Mission) markInterfaceDead(name, errText string) int {
+	ms.mu.Lock()
+	defer ms.mu.Unlock()
+	if ms.deadIfaces == nil {
+		ms.deadIfaces = map[string]string{}
+	}
+	if _, exists := ms.deadIfaces[name]; !exists {
+		ms.deadIfaces[name] = errText
+		ms.deadOrder = append(ms.deadOrder, name)
+		if ms.liveSources > 0 {
+			ms.liveSources--
+		}
+	}
+	return ms.liveSources
+}
+
+// setLiveSources records how many opened capture sources start live.
+func (ms *Mission) setLiveSources(n int) {
+	ms.mu.Lock()
+	ms.liveSources = n
+	ms.mu.Unlock()
+}
+
+// deadSummary renders the dead interfaces for terminal details (e.g.
+// "wlp1s0: network is down, eth0: no such device").
+func (ms *Mission) deadSummary() string {
+	ms.mu.Lock()
+	defer ms.mu.Unlock()
+	if len(ms.deadOrder) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(ms.deadOrder))
+	for _, name := range ms.deadOrder {
+		parts = append(parts, name+": "+ms.deadIfaces[name])
+	}
+	return strings.Join(parts, ", ")
+}
+
+// degradedNote returns the additive terminal-detail suffix for a mission
+// that lost at least one capture interface ("degraded: <iface>: <err>,
+// ..."), or "" when nothing degraded (issue #84).
+func (ms *Mission) degradedNote() string {
+	summary := ms.deadSummary()
+	if summary == "" {
+		return ""
+	}
+	return "degraded: " + summary
 }
 
 // offer validates and (if accepted) starts a mission. Refusals are always
@@ -208,6 +278,17 @@ func (a *Agent) offer(m protocol.Mission, nvCN string) {
 		// signature was verified above over the original payload, and the
 		// runner opens one source per entry below.
 		m.Payload.Interfaces = p.Interfaces
+	}
+	// Duplicate interface names would create two capture slots with the
+	// same name while dead-interface tracking keys by name (issue #84) —
+	// refuse them explicitly so the live-source count cannot get stuck.
+	seenInterfaces := make(map[string]bool, len(p.Interfaces))
+	for _, name := range p.Interfaces {
+		if seenInterfaces[name] {
+			refuse("bad_request", fmt.Sprintf("duplicate interface %q in mission request", name))
+			return
+		}
+		seenInterfaces[name] = true
 	}
 	if err := a.d.Allow.CheckInterfaces(p.Interfaces); err != nil {
 		refuse("unknown_interface", err.Error())
@@ -354,6 +435,101 @@ func finalStateFor(reason string) MissionState {
 	return StateFailed
 }
 
+// captureSlot owns the CURRENT packet source of one mission interface so
+// its reader can swap it after a recoverable read error (issue #84) and
+// mission teardown can always close the source that is actually live.
+type captureSlot struct {
+	mu     sync.Mutex
+	name   string
+	src    PacketSource
+	closed bool
+}
+
+func (s *captureSlot) current() PacketSource {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.src
+}
+
+// detach removes and returns the current source (nil if already detached).
+// The caller owns closing it.
+func (s *captureSlot) detach() PacketSource {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old := s.src
+	s.src = nil
+	return old
+}
+
+// install stores newSrc as the current source; returns false when the slot
+// was already closed by mission teardown (the caller must close newSrc).
+func (s *captureSlot) install(newSrc PacketSource) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return false
+	}
+	s.src = newSrc
+	return true
+}
+
+// close closes the slot and its current source (idempotent).
+func (s *captureSlot) close() {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.closed = true
+	old := s.src
+	s.src = nil
+	s.mu.Unlock()
+	if old != nil {
+		_ = old.Close()
+	}
+}
+
+// openCapture opens one capture interface through the agent's opener. A
+// non-nil source with a non-nil error is a degraded open (BPF attach
+// failed): audited, never fatal. The caller owns closing the source.
+func (a *Agent) openCapture(ms *Mission, name string, prog []capture.Insn) (PacketSource, error) {
+	src, err := a.d.Open(name, capture.OpenOptions{
+		Snaplen: a.d.Cfg.Snaplen,
+		Promisc: false, // v1: promiscuous stays opt-in for a later iteration
+		Filter:  prog,
+	})
+	if src != nil && err != nil {
+		a.d.Audit.Log("bpf_attach_degraded", ms.id, "iface="+name+": "+err.Error())
+	}
+	return src, err
+}
+
+// reopenWithRetry attempts to recover one capture interface after a
+// non-timeout read error (issue #84): at most readRecoveryAttempts reopens,
+// readRecoveryBackoff apart, interruptible by mission cancellation. Returns
+// nil when every attempt failed or the mission is terminating.
+func (a *Agent) reopenWithRetry(ms *Mission, name string, prog []capture.Insn) PacketSource {
+	for attempt := 1; attempt <= readRecoveryAttempts; attempt++ {
+		if attempt > 1 {
+			timer := time.NewTimer(readRecoveryBackoff)
+			select {
+			case <-ms.ctx.Done():
+				timer.Stop()
+				return nil
+			case <-timer.C:
+			}
+		}
+		if ms.ctx.Err() != nil {
+			return nil
+		}
+		src, _ := a.openCapture(ms, name, prog)
+		if src != nil {
+			return src
+		}
+	}
+	return nil
+}
+
 // abortBeforeCapture converges an armed mission to its terminal path when
 // its context is ALREADY cancelled at the moment the capture would open —
 // the stop+release select race (issue #16 review): if mission_stop (or an
@@ -481,6 +657,12 @@ func (a *Agent) runMission(ms *Mission) {
 			_ = s.Close()
 		}
 	}
+	var prog []capture.Insn
+	type openFailure struct {
+		name string
+		err  string
+	}
+	var openFails []openFailure
 	for _, name := range p.Interfaces {
 		// Race guard (issue #16 review): a stop/shutdown that landed
 		// between the release select and this open — or mid-open — must
@@ -489,7 +671,6 @@ func (a *Agent) runMission(ms *Mission) {
 		if a.abortBeforeCapture(ms, sources) {
 			return
 		}
-		var prog []capture.Insn
 		if !ms.filter.CaptureAll || ms.filter.SelfPort > 0 {
 			prog, err = capture.Compile(ms.filter, a.d.Cfg.Snaplen)
 			if err != nil {
@@ -498,18 +679,18 @@ func (a *Agent) runMission(ms *Mission) {
 				return
 			}
 		}
-		src, err := a.d.Open(name, capture.OpenOptions{
-			Snaplen: a.d.Cfg.Snaplen,
-			Promisc: false, // v1: promiscuous stays opt-in for a later iteration
-			Filter:  prog,
-		})
+		src, openErr := a.openCapture(ms, name, prog)
 		if src == nil {
-			closeAll()
-			a.finishMission(ms, StateFailed, "open "+name+": "+err.Error())
-			return
-		}
-		if err != nil { // src != nil: degraded open (BPF attach failed)
-			a.d.Audit.Log("bpf_attach_degraded", ms.id, "iface="+name+": "+err.Error())
+			// Open failure (issue #84): keep trying the remaining
+			// interfaces instead of killing the mission here. If at
+			// least one interface opens, this one is marked dead after
+			// the loop; only a mission with ZERO opened sources fails.
+			errText := "open failed"
+			if openErr != nil {
+				errText = openErr.Error()
+			}
+			openFails = append(openFails, openFailure{name: name, err: errText})
+			continue
 		}
 		sources = append(sources, src)
 	}
@@ -518,6 +699,35 @@ func (a *Agent) runMission(ms *Mission) {
 	// cancelled context.
 	if a.abortBeforeCapture(ms, sources) {
 		return
+	}
+	if len(sources) == 0 {
+		// ZERO interfaces opened: fail the mission as before (the
+		// historical single-open detail, first failing interface).
+		if len(openFails) == 0 {
+			a.finishMission(ms, StateFailed, "open: no capture interfaces")
+			return
+		}
+		first := openFails[0]
+		a.finishMission(ms, StateFailed, "open "+first.name+": "+first.err)
+		return
+	}
+	// At least one interface opened: any open failures degrade the
+	// mission to the healthy interfaces (issue #84). Mark them before
+	// recording the live source count so only read-time deaths decrement it.
+	for _, f := range openFails {
+		ms.markInterfaceDead(f.name, f.err)
+		a.d.Audit.Log("capture_interface_dead", ms.id,
+			fmt.Sprintf("iface=%s: %s", f.name, f.err))
+	}
+	ms.setLiveSources(len(sources))
+	slots := make([]*captureSlot, 0, len(sources))
+	for _, src := range sources {
+		slots = append(slots, &captureSlot{name: src.Name(), src: src})
+	}
+	closeSlots := func() {
+		for _, slot := range slots {
+			slot.close()
+		}
 	}
 	ms.setState(StateRunning)
 	a.sendStatus(ms, "capture started")
@@ -554,13 +764,13 @@ func (a *Agent) runMission(ms *Mission) {
 	})
 
 	var readerWG sync.WaitGroup
-	var readFailOnce sync.Once
-	for _, src := range sources {
+	for _, slot := range slots {
 		readerWG.Add(1)
-		go func(src PacketSource) {
+		go func(slot *captureSlot) {
 			defer readerWG.Done()
+			cur := slot.current()
 			for {
-				pkt, ts, err := src.ReadPacket()
+				pkt, ts, err := cur.ReadPacket()
 				if err != nil {
 					if errors.Is(err, capture.ErrReadTimeout) {
 						// Read-tick (SO_RCVTIMEO): not a failure — check
@@ -578,12 +788,38 @@ func (a *Agent) runMission(ms *Mission) {
 						return // expected during shutdown
 					default:
 					}
-					readFailOnce.Do(func() {
-						a.d.Audit.Log("capture_read_error", ms.id,
-							fmt.Sprintf("iface=%s: %v", src.Name(), err))
-						ms.cancel("failed")
-					})
-					return
+					// Non-timeout read error (issue #84): audit it, close
+					// THIS source only, then try a bounded reopen before
+					// marking the interface dead.
+					a.d.Audit.Log("capture_read_error", ms.id,
+						fmt.Sprintf("iface=%s: %v", slot.name, err))
+					if old := slot.detach(); old != nil {
+						_ = old.Close()
+					}
+					newSrc := a.reopenWithRetry(ms, slot.name, prog)
+					if newSrc == nil {
+						if ms.ctx.Err() != nil {
+							return // mission terminating; not a degrade
+						}
+						deadText := err.Error()
+						live := ms.markInterfaceDead(slot.name, deadText)
+						a.d.Audit.Log("capture_interface_dead", ms.id,
+							fmt.Sprintf("iface=%s: %s", slot.name, deadText))
+						if live == 0 {
+							// Every interface is dead: fail the mission
+							// with the dead interfaces in the detail.
+							ms.cancel("failed: " + ms.deadSummary())
+						}
+						return
+					}
+					if !slot.install(newSrc) {
+						// Mission teardown raced the reopen.
+						_ = newSrc.Close()
+						return
+					}
+					a.d.Audit.Log("capture_read_recovered", ms.id, "iface="+slot.name)
+					cur = newSrc
+					continue
 				}
 				if !ms.filter.Matches(pkt) {
 					continue
@@ -594,7 +830,7 @@ func (a *Agent) runMission(ms *Mission) {
 				}
 				ms.statsAdd(1, int64(len(pkt)), 0, 0)
 			}
-		}(src)
+		}(slot)
 	}
 
 	// Deliverer: live chunks and buffered retries; ack-then-delete.
@@ -628,7 +864,7 @@ func (a *Agent) runMission(ms *Mission) {
 	}()
 
 	<-ms.ctx.Done()
-	closeAll()
+	closeSlots()
 	readerWG.Wait()
 	_ = ck.Close() // flush a partial final chunk
 	close(out)
@@ -747,6 +983,19 @@ func (a *Agent) flushBufferOnce(ms *Mission) {
 // finishMission records the terminal state, audits it and notifies NV
 // (mission_status followed by the final mission_complete frame).
 func (a *Agent) finishMission(ms *Mission, state MissionState, detail string) {
+	// Interface degradation note (issue #84): a mission that lost one or
+	// more capture interfaces but still reached a normal terminal state
+	// keeps the base detail token FIRST and appends "; degraded: ..." so
+	// existing base-token parsing stays intact. A failed mission keeps its
+	// failure detail (the all-dead path already puts the dead interfaces in
+	// the failed:<reason> detail).
+	if note := ms.degradedNote(); note != "" && state != StateFailed {
+		if detail == "" {
+			detail = note
+		} else {
+			detail += "; " + note
+		}
+	}
 	ms.mu.Lock()
 	changed := ms.state == StateRunning || ms.state == StateStarting
 	if changed {

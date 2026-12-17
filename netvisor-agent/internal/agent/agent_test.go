@@ -33,6 +33,20 @@ func (b *syncBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// count returns how many recorded audit lines contain substr (issue #84
+// review note: tests need to wait for the SECOND capture_interface_dead).
+func (b *syncBuffer) count(substr string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := 0
+	for _, l := range b.buf {
+		if strings.Contains(l, substr) {
+			n++
+		}
+	}
+	return n
+}
+
 func (b *syncBuffer) contains(substr string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -81,15 +95,26 @@ type fakeSource struct {
 	closed    chan struct{}
 	closeOnce sync.Once
 	wasClosed atomic.Bool
+	// readErr, when non-nil, makes ReadPacket fail immediately with this
+	// error (issue #84 read-error tests); nil blocks until Close.
+	readErr error
 }
 
 func newFakeSource(name string) *fakeSource {
 	return &fakeSource{name: name, closed: make(chan struct{})}
 }
 
+// newFailingSource returns a fake source whose reads fail with err.
+func newFailingSource(name string, err error) *fakeSource {
+	return &fakeSource{name: name, closed: make(chan struct{}), readErr: err}
+}
+
 func (s *fakeSource) Name() string { return s.name }
 
 func (s *fakeSource) ReadPacket() ([]byte, time.Time, error) {
+	if s.readErr != nil {
+		return nil, time.Time{}, s.readErr
+	}
 	<-s.closed
 	return nil, time.Time{}, errors.New("source closed")
 }
@@ -150,6 +175,25 @@ func newHarness(t *testing.T) *harness {
 func (h *harness) fastWatchdog() {
 	h.ag.d.Cfg.HeartbeatIntervalSeconds = 1
 	h.ag.d.Cfg.MissedPings = 1
+}
+
+// allowInterfaces configures the manifest and capability sheet for a
+// multi-interface mission (issue #84 interface-degradation tests).
+func (h *harness) allowInterfaces(names ...string) {
+	h.ag.d.Allow = &allowlist.Manifest{
+		ApprovedPorts:      []int{443},
+		ApprovedInterfaces: append([]string(nil), names...),
+	}
+	ifaces := make([]capability.Interface, 0, len(names))
+	for _, name := range names {
+		ifaces = append(ifaces, capability.Interface{Name: name, MTU: 1500, OperState: "up"})
+	}
+	h.ag.d.Caps = func() capability.Sheet {
+		return capability.Sheet{
+			Protocol: capability.ProtocolVersion, AgentID: "host-a",
+			Interfaces: ifaces,
+		}
+	}
 }
 
 func (h *harness) signedMission(mutate func(*protocol.MissionPayload)) protocol.Mission {
