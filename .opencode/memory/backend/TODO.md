@@ -33,14 +33,23 @@
 
 ## Release status
 
-- **v1.16.4 SHIPPED 2026-12-16** — v1.16.4 content: #32 per-host stop,
-  #52 read-only manifest UI, capture page UX rounds. **Release gotcha:
-  the first tag (run 49893252742) was cut from an incomplete tree
-  (missing APP_VERSION bump — workdir pathspec failure) and FAILED at
-  Smoke as designed; the tag was re-pointed (`ac3bad5`) and the
-  corrected run is 49893359514 (outcome verified below after
-  completion). Demo briefly served the mislabeled build between the
-  two deploys — content was correct, version string stale.**
+- **v1.16.4 SHIPPED 2026-12-16/17** — content: #32 per-host stop,
+  #52 read-only manifest UI, capture page UX rounds. Release had TWO
+  hiccups, both resolved: (1) first tag cut from an incomplete tree
+  (missing APP_VERSION bump — workdir pathspec failure) → FAILED at
+  Smoke as designed; tag re-pointed (`ac3bad5`); (2) the corrected
+  run's deploy landed but the panel restart (manual by design,
+  2026-11-11 decision) wasn't done in the smoke window → Smoke config
+  FAIL; demo served the mislabeled build overnight; restart happened,
+  demo verified `/api/config` = 1.16.4 (2026-12-17, frontend 200).
+  Docker push of `latest` was blocked twice by DockerHub (auth blip →
+  buildkit-image 429) — failed-job rerun completed 2026-12-17: run
+  49893359514 ALL GREEN (all six jobs ✓ incl. Docker push + Smoke).
+  Release artifacts final: tag + GitHub Release on `ac3bad5`, demo
+  serving 1.16.4, DockerHub latest pushed, lab cluster on the same
+  content. Pipeline-hardening proposals (version check at Gates;
+  release-prep script) logged on the #62 umbrella awaiting user
+  decision.
 - **v1.16.3 SHIPPED 2026-12-16** — release run 49872922870 all green
   (Gates/Build/Release/FTP/Docker/Smoke ✓); demo verified
   `/backend/api/config` = 1.16.3. Test/CI-only patch: #42 parity gate
