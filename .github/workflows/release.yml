@@ -340,23 +340,38 @@ jobs:
   # 5. Smoke test against production.
   #
   # LiteSpeed rate-limits rapid API calls (429 + Retry-After after 2-3 rapid
-  # requests), so this probe is deliberately slow: one 90s settle-up front
-  # (also gives the operator time to do the manual panel restart), at most 3
-  # health attempts with 120s gaps, and on 429 we wait out the server-provided
-  # Retry-After (capped at 300s — LiteSpeed's documented ceiling) instead of
-  # hammering.
+  # requests), so this probe is deliberately slow: a 90s settle-up plus a
+  # random 0-30s jitter (gives the operator time to do the manual panel
+  # restart, and keeps two back-to-back release runs from probing at the same
+  # instant), at most 3 health attempts with 120s gaps, and at most 10 config
+  # polls with 60s gaps.
+  #
+  # 429 handling: a 429 never consumes a probe attempt. Instead we honor the
+  # server-provided Retry-After literally (default 120s when absent/non-numeric,
+  # capped at 300s — LiteSpeed's documented ceiling) and retry the SAME
+  # attempt. All 429 waits share one 600s budget for the whole step, so a rate
+  # limiter can never stall the job; when the remaining budget cannot cover
+  # the next wait, that probe finalizes as RATE_LIMITED. RATE_LIMITED is not a
+  # real failure: the job exits 0 with a loud ::warning:: and a summary note
+  # asking for manual verification (in v1.8.0 a persistent 429 turned the
+  # smoke job red even though the deploy itself was green). Real failures
+  # (non-429 errors, or an old/unexpected version still served after the
+  # attempts) stay FAIL and exit 1.
   #
   # The config check POLLS (60s interval, max 10 tries ≈ 10 min) instead of a
   # single call: Passenger only re-reads code on the MANUAL panel restart, so
   # the new backend (maxUploadBytes marker in /api/config) goes live whenever
   # the operator gets to it — the job waits for that moment instead of racing
   # it (the v1.0.0 first run failed exactly this way, 2026-11-11).
+  #
+  # Worst-case sleep budget: 120s settle (90 + jitter) + 240s health gaps +
+  # 540s config gaps + 600s shared 429 budget = 1500s, hence 30 min timeout.
   # ---------------------------------------------------------------------------
   smoke:
     name: Smoke test (health + config)
     needs: deploy
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - name: Probe production
         run: |
@@ -369,11 +384,23 @@ jobs:
           # that the old googleClientId/maxUploadBytes greps could not see).
           expected_version="${GITHUB_REF_NAME#v}"
 
-          sleep 90
+          # Shared 429 wait budget (seconds) for the whole step. Rate-limit
+          # waits draw from this pool and never consume a probe attempt; when
+          # the next wait no longer fits, the probe finalizes as RATE_LIMITED.
+          RL_BUDGET=600
+
+          # 90s settle-up + 0-30s random jitter: gives the operator time to do
+          # the manual panel restart and keeps two back-to-back release runs
+          # from hitting prod at the same instant.
+          jitter=$((RANDOM % 31))
+          echo "settle wait: $((90 + jitter))s (90s + ${jitter}s jitter)"
+          sleep $((90 + jitter))
 
           health_status="FAIL"
           health_code="000"
-          for attempt in 1 2 3; do
+          health_saw_non_429=0
+          health_attempt=1
+          while [ "$health_attempt" -le 3 ]; do
             # -w always prints the status code (000 on connection failure),
             # so no fallback echo is needed.
             health_code=$(curl -sS -D /tmp/health_headers -o /tmp/health_body \
@@ -382,24 +409,35 @@ jobs:
               health_status="PASS"
               break
             fi
-            if [ "$attempt" -lt 3 ]; then
-              if [ "$health_code" = "429" ]; then
-                # Respect the server's own backoff signal; cap at 300s so a
-                # bogus/huge header can never stall the job.
-                retry_after=$(awk 'tolower($1)=="retry-after:" {print $2}' \
-                  /tmp/health_headers | tr -d '\r')
-                wait_s=${retry_after:-120}
-                case "$wait_s" in
-                  ''|*[!0-9]*) wait_s=120 ;;
-                esac
-                [ "$wait_s" -gt 300 ] && wait_s=300
-                echo "429 — respecting Retry-After, waiting ${wait_s}s"
-              else
-                wait_s=120
-                echo "health returned $health_code — retrying in 120s"
+            if [ "$health_code" = "429" ]; then
+              # Respect the server's own backoff signal; default 120s when the
+              # header is absent/non-numeric, cap at 300s so a bogus/huge value
+              # can never stall the job. A 429 never burns an attempt.
+              retry_after=$(awk 'tolower($1)=="retry-after:" {print $2}' \
+                /tmp/health_headers | tr -d '\r')
+              wait_s=${retry_after:-120}
+              case "$wait_s" in
+                ''|*[!0-9]*) wait_s=120 ;;
+              esac
+              [ "$wait_s" -gt 300 ] && wait_s=300
+              if [ "$RL_BUDGET" -lt "$wait_s" ]; then
+                echo "health: 429 — wait ${wait_s}s exceeds remaining rate-limit budget ${RL_BUDGET}s; stopping probe"
+                if [ "$health_saw_non_429" -eq 0 ]; then
+                  health_status="RATE_LIMITED"
+                fi
+                break
               fi
+              echo "health: 429 — respecting Retry-After, waiting ${wait_s}s (rate-limit budget left: $((RL_BUDGET - wait_s))s)"
               sleep "$wait_s"
+              RL_BUDGET=$((RL_BUDGET - wait_s))
+              continue
             fi
+            health_saw_non_429=1
+            if [ "$health_attempt" -lt 3 ]; then
+              echo "health returned $health_code — retrying in 120s"
+              sleep 120
+            fi
+            health_attempt=$((health_attempt + 1))
           done
 
           # Config: poll until the RESTARTED backend serves the new code.
@@ -411,7 +449,9 @@ jobs:
           config_url="$base/backend/api/config"
           config_status="FAIL"
           config_code="000"
-          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+          config_saw_non_429=0
+          config_attempt=1
+          while [ "$config_attempt" -le 10 ]; do
             config_code=$(curl -sS -D /tmp/config_headers -o /tmp/config_body \
               -w '%{http_code}' "$config_url")
             if [ "$config_code" = "200" ] \
@@ -419,25 +459,35 @@ jobs:
                && grep -q 'maxUploadBytes' /tmp/config_body 2>/dev/null \
                && grep -q "\"version\":\"$expected_version\"" /tmp/config_body 2>/dev/null; then
               config_status="PASS"
-              echo "config poll $attempt/10: version $expected_version confirmed live"
+              echo "config poll $config_attempt/10: version $expected_version confirmed live"
               break
             fi
-            if [ "$attempt" -lt 10 ]; then
-              if [ "$config_code" = "429" ]; then
-                retry_after=$(awk 'tolower($1)=="retry-after:" {print $2}' \
-                  /tmp/config_headers | tr -d '\r')
-                wait_s=${retry_after:-120}
-                case "$wait_s" in
-                  ''|*[!0-9]*) wait_s=120 ;;
-                esac
-                [ "$wait_s" -gt 300 ] && wait_s=300
-                echo "config poll $attempt/10: 429 — respecting Retry-After, waiting ${wait_s}s"
-              else
-                wait_s=60
-                echo "config poll $attempt/10: $config_code — version $expected_version not live yet (panel restart pending?); waiting 60s"
+            if [ "$config_code" = "429" ]; then
+              retry_after=$(awk 'tolower($1)=="retry-after:" {print $2}' \
+                /tmp/config_headers | tr -d '\r')
+              wait_s=${retry_after:-120}
+              case "$wait_s" in
+                ''|*[!0-9]*) wait_s=120 ;;
+              esac
+              [ "$wait_s" -gt 300 ] && wait_s=300
+              if [ "$RL_BUDGET" -lt "$wait_s" ]; then
+                echo "config poll $config_attempt/10: 429 — wait ${wait_s}s exceeds remaining rate-limit budget ${RL_BUDGET}s; stopping probe"
+                if [ "$config_saw_non_429" -eq 0 ]; then
+                  config_status="RATE_LIMITED"
+                fi
+                break
               fi
+              echo "config poll $config_attempt/10: 429 — respecting Retry-After, waiting ${wait_s}s (rate-limit budget left: $((RL_BUDGET - wait_s))s)"
               sleep "$wait_s"
+              RL_BUDGET=$((RL_BUDGET - wait_s))
+              continue
             fi
+            config_saw_non_429=1
+            if [ "$config_attempt" -lt 10 ]; then
+              echo "config poll $config_attempt/10: $config_code — version $expected_version not live yet (panel restart pending?); waiting 60s"
+              sleep 60
+            fi
+            config_attempt=$((config_attempt + 1))
           done
 
           # GA4 tracking status (informational only — never affects pass/fail).
@@ -454,6 +504,14 @@ jobs:
             fi
           fi
 
+          if [ "$health_status" = "FAIL" ] || [ "$config_status" = "FAIL" ]; then
+            verdict="FAIL"
+          elif [ "$health_status" = "RATE_LIMITED" ] || [ "$config_status" = "RATE_LIMITED" ]; then
+            verdict="INCONCLUSIVE (rate-limited) — MANUAL VERIFICATION REQUIRED"
+          else
+            verdict="PASS"
+          fi
+
           {
             echo "## Smoke test results"
             echo ""
@@ -462,11 +520,21 @@ jobs:
             echo "| Health | \`$health_url\` | $health_code | $health_status |"
             echo "| Config | \`$config_url\` | $config_code | $config_status |"
             echo "| GA4 tracking (demo) | — | — | $ga4_tracking |"
+            echo "| Overall verdict | — | — | $verdict |"
+            if [ "$verdict" != "PASS" ] && [ "$verdict" != "FAIL" ]; then
+              echo ""
+              echo "**MANUAL VERIFICATION REQUIRED:** production rate-limited the smoke probe (HTTP 429) until the shared retry budget ran out. This is not a known deploy failure. Check \`$health_url\` and \`$config_url\` manually and confirm the served version is \`$expected_version\` (restart the app in the DirectAdmin panel if that has not been done yet)."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-          if [ "$health_status" != "PASS" ] || [ "$config_status" != "PASS" ]; then
+          if [ "$health_status" = "FAIL" ] || [ "$config_status" = "FAIL" ]; then
             echo "Smoke test FAILED (health=$health_status, config=$config_status)"
             exit 1
+          fi
+          if [ "$health_status" = "RATE_LIMITED" ] || [ "$config_status" = "RATE_LIMITED" ]; then
+            echo "::warning::Smoke test INCONCLUSIVE — production rate-limited the probe (HTTP 429) until the retry budget ran out. MANUAL VERIFICATION REQUIRED: check $health_url and $config_url and confirm version $expected_version is served."
+            echo "Smoke test INCONCLUSIVE (rate-limited) — MANUAL VERIFICATION REQUIRED"
+            exit 0
           fi
           echo "Smoke test PASSED"
 
