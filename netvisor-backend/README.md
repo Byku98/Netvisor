@@ -95,6 +95,39 @@ alembic upgrade head
 alembic downgrade -1
 ```
 
+### Move to an external database (one-shot migration tool)
+
+The backend defaults to a local SQLite file (`NETVISOR_DB_PATH` /
+`data/netvisor.db`). To move a live install to an external database
+(`NETVISOR_DB_URL`), a one-shot script migrates the existing rows:
+
+```bash
+# from netvisor-backend/, the app venv active
+python scripts/migrate_db.py --to postgresql+psycopg://user:pass@host:5432/netvisor
+
+# counts and plan only, nothing written:
+python scripts/migrate_db.py --to <url> --dry-run
+```
+
+- **Source**: the local SQLite file by default; pass `--from <sqlalchemy-url>`
+  to migrate from any other SQLAlchemy URL. **Target**: `--to`, or
+  `NETVISOR_DB_URL` from the environment / `.env` when omitted.
+- The schema is created on the target with `alembic upgrade head` (the same
+  migration funnel the app uses at startup), rows are copied parents-first
+  one transaction per table, and the run verifies per-table row counts and
+  spot-checks a known row before reporting success.
+- A target that already holds rows is refused; pass `--force` to clear and
+  overwrite it.
+- **Only the database moves**: uploaded PCAPs, the pcapstore, topology JSON
+  and capture files stay on disk -- point the new deployment's
+  `NETVISOR_*` path settings at them separately.
+- Personal AI keys (`user_llm_keys.api_key_encrypted`, Fernet) are copied
+  byte-for-byte and are **not** re-encrypted -- the new deployment must use
+  the SAME `NETVISOR_ENCRYPTION_KEY` (or `data/encryption.key`) or those
+  keys become undecryptable.
+- Stop the backend while running the tool: the copy is
+  transaction-per-table, not one global snapshot.
+
 ---
 
 ## Testing
