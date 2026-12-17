@@ -5,15 +5,9 @@ import type { FilteredPacket } from "@/api/sessions.api";
 import { useUiStore } from "@/stores/ui.store";
 import { getPacketColor } from "@/lib/protocol-colors";
 import { cn } from "@/lib/utils";
+import { formatBytes } from "@/lib/format";
 
 const PAGE_SIZE = 30;
-
-/** Format bytes to human-readable string. */
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
 
 interface PacketListProps {
   /** Session ID for API calls. */

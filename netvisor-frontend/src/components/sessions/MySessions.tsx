@@ -5,6 +5,7 @@ import { AppHeader } from "@/components/auth/AppHeader";
 import { SessionRenameInput } from "@/components/sessions/SessionRenameInput";
 import { useAuthStore } from "@/stores/auth.store";
 import { useI18n } from "@/i18n";
+import { formatBytes } from "@/lib/format";
 import { Download, FolderOpen, FileText, Pencil, Trash2, Upload } from "lucide-react";
 
 const API_BASE = import.meta.env.VITE_API_URL ?? "/api";
@@ -17,12 +18,6 @@ interface SessionItem {
   uniqueHosts: number;
   durationSec: number;
   createdAt: string;
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 interface MySessionsProps {

@@ -5,19 +5,13 @@ import { useI18n, type TKey } from "@/i18n";
 import { useAuthStore } from "@/stores/auth.store";
 import { useConfigStore, formatMb } from "@/stores/config.store";
 import { cn } from "@/lib/utils";
+import { formatBytes } from "@/lib/format";
 import { hasPcapExtension, hasPcapMagic, sha256Hex } from "@/lib/pcap-files";
 import {
   lookupOwnedChecksums,
   type PcapUploadError,
   type UploadFile,
 } from "@/api/pcap.api";
-
-/** Format bytes to human-readable string. */
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
 
 /** Why a staged row is invalid — a local add-time check or the server's
  *  upload-error detail (row marked red after a failed upload). */

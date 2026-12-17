@@ -26,6 +26,7 @@ import { Starfield } from "@/components/atmosphere/Starfield";
 import { useDropzone, type FileRejection } from "react-dropzone";
 import { useI18n } from "@/i18n";
 import { useConfigStore, formatMb } from "@/stores/config.store";
+import { formatBytes } from "@/lib/format";
 import { fetchSessions, deleteSession, fetchSessionTopology, fetchPacketEndpoints, renameSession } from "@/api/sessions.api";
 import type { SessionListItem } from "@/api/sessions.api";
 import { UploadPanel } from "@/components/upload/UploadPanel";
@@ -39,12 +40,6 @@ const NetworkGraph = lazy(() =>
 );
 
 /** Format bytes to human-readable string. */
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
 interface GraphViewProps {
   /** The topology data to visualize. */
   topology: TopologyResponse;

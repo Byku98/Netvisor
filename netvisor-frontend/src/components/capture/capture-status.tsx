@@ -23,6 +23,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { formatBytes } from "@/lib/format";
 
 /**
  * Visual config per state. Colors follow the app's chip conventions
@@ -233,14 +234,6 @@ export function SessionCta({
       <ArrowRight className="h-4 w-4 shrink-0" />
     </button>
   );
-}
-
-/** Format bytes to a human-readable string (app-local convention). */
-export function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
 /** Localized datetime for mission timestamps (empty-safe). */

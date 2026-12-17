@@ -11,7 +11,8 @@
  * are no-ops for the layout.
  */
 import { lazy, Suspense, useEffect, useRef } from "react";
-import { StateChip, formatBytes } from "@/components/capture/capture-status";
+import { StateChip } from "@/components/capture/capture-status";
+import { formatBytes } from "@/lib/format";
 import { useMissionLive } from "@/hooks/use-mission-live";
 import { isTerminalMissionState } from "@/lib/mission-topology";
 import { useI18n } from "@/i18n";

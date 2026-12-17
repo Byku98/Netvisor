@@ -2,19 +2,13 @@ import { X, List } from "lucide-react";
 import type { NetworkEdge } from "@/types/network.types";
 import { useUiStore } from "@/stores/ui.store";
 import { PacketList } from "./PacketList";
+import { formatBytes } from "@/lib/format";
 
 interface EdgeDetailsProps {
   /** The selected edge data. */
   edge: NetworkEdge;
   /** Current session ID. */
   sessionId: string;
-}
-
-/** Format bytes to human-readable string. */
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 /** Detail panel for a selected network edge with packet drill-down. */
