@@ -248,7 +248,11 @@ ownership — foreign or missing ids answer 404, no existence leak):
   `{proto: tcp|udp|any, ports?: [int], hosts?: [ip], capture_all: bool}`
   (PROTOCOL.md §8 — an empty filter matches NOTHING, so missions must
   constrain ports or set capture_all; hosts = bare IPs, single address
-  family). 201 MissionOut. 400 mission-level validation (empty reason,
+  family; the agent always adds its agent-local self-traffic exclusion —
+  TCP/UDP to or from its own listen port is never captured, under explicit
+  filters and capture_all alike, so the effective packet filter is the
+  mission filter AND that exclusion; the signed filter payload is unchanged,
+  issues #18/#78). 201 MissionOut. 400 mission-level validation (empty reason,
   duration over capture_max_mission_duration_sec, duplicate agent CN,
   hosts cap capture_max_hosts_per_mission (default 10) exceeded) as a
   plain string detail; 400 with a PER-HOST REASON LIST
