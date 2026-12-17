@@ -289,12 +289,14 @@ def _tls_context() -> ssl.SSLContext:
     the identity check happens explicitly after the handshake by
     comparing the peer certificate CN with the expected agent CN
     (_verify_peer_identity). load_cert_chain needs file paths, so we
-    hand it the persisted files — exactly the content
-    ensure_nv_client_cert() returns (it either loaded those files or
-    wrote them).
+    hand it the resolved pair (nv_client_cert_paths): config-provided
+    NETVISOR_CAPTURE_DIALER_CERT/KEY when configured (REQUIRED in
+    external-CA mode — issue #36), otherwise the persisted
+    nv-mission-client files that ensure_nv_client_cert() loaded or wrote.
     """
     ca = capture_ca.get_capture_ca()
     capture_ca.ensure_nv_client_cert()
+    cert_path, key_path = capture_ca.nv_client_cert_paths()
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_REQUIRED
@@ -302,10 +304,7 @@ def _tls_context() -> ssl.SSLContext:
     ctx.load_verify_locations(
         cadata=ca.cert.public_bytes(serialization.Encoding.PEM).decode("ascii")
     )
-    ctx.load_cert_chain(
-        str(settings.capture_ca_dir / capture_ca.NV_CLIENT_CERT_FILENAME),
-        str(settings.capture_ca_dir / capture_ca.NV_CLIENT_KEY_FILENAME),
-    )
+    ctx.load_cert_chain(str(cert_path), str(key_path))
     return ctx
 
 

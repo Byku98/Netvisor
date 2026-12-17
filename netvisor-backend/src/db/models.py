@@ -209,6 +209,50 @@ class CaptureAgent(Base):
     listen_port: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
+class CaptureCsrRequest(Base):
+    """One external-CA CSR request (issue #36, external-CA mode).
+
+    In external-CA mode (NETVISOR_CAPTURE_CA_MODE=external) the
+    machine-facing CSR endpoint does NOT issue: each agent CSR lands
+    here as a PENDING request, the operator signs it with their own
+    PKI/HSM and submits the signed certificate back (PUT
+    /api/capture/agents/{cn}/certificate); the agent's next CSR retry
+    receives the operator-signed certificate. Auto-CA mode (default)
+    never touches this table.
+
+    One row per agent CN (upsert — mirrors the agent registry). When the
+    operator has delivered a certificate the row is bound to the
+    original CSR's public key (public_key_sha256): a retry presenting a
+    DIFFERENT key never receives that certificate (409 — the operator
+    re-delivers explicitly).
+
+    delivered_by is a plain string (no FK, like the audit columns): the
+    row's history must survive whatever it references; the authoritative
+    operator provenance is the `agent_cert_delivered` audit row.
+    """
+
+    __tablename__ = "capture_csr_requests"
+
+    cn: Mapped[str] = mapped_column(String(255), primary_key=True)
+    csr_pem: Mapped[str] = mapped_column(Text, nullable=False)
+    # sha256 (hex) over the CSR public key's DER SPKI — the CSR-to-cert
+    # binding checked on every retry/delivery (never re-parsing stored
+    # PEMs for it).
+    public_key_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    listen_addr: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    listen_port: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # pending = waiting for the operator; delivered = cert submitted.
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    cert_pem: Mapped[str | None] = mapped_column(Text, nullable=True)
+    requested_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_now
+    )
+    delivered_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    delivered_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+
+
 class CaptureMission(Base):
     """One live-capture mission spanning N agent hosts.
 

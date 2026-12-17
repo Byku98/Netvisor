@@ -53,26 +53,29 @@ growing graph per mission, design decisions #7/#19):
 """
 
 import secrets
+from typing import Literal
 
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.x509.oid import NameOID
 from fastapi import APIRouter, Depends, Header, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.orm import Session as DbSession
 
 from src.auth.dependencies import require_auth
 from src.config import settings
 from src.db.engine import get_db
-from src.db.models import CaptureAgent, CaptureMission, User
+from src.db.models import CaptureAgent, CaptureCsrRequest, CaptureMission, User
 from src.db.models import (
     Session as SessionModel,
 )
 from src.logging import get_logger
 from src.schemas.capture import (
+    AgentCertDeliverRequest,
     AgentCsrRequest,
     AgentCsrResponse,
     AgentManifestRequest,
+    AgentPendingCsrOut,
     CaptureAgentOut,
     MissionCreateRequest,
     MissionOut,
@@ -81,6 +84,7 @@ from src.services import (
     agent_registry,
     capture_audit,
     capture_lifecycle,
+    csr_queue,
     dialer,
     mission_live,
     mission_service,
@@ -128,15 +132,27 @@ def submit_agent_csr(
     body: AgentCsrRequest,
     authorization: str | None = Header(default=None),
     db: DbSession = Depends(get_db),
-) -> AgentCsrResponse:
+) -> AgentCsrResponse | JSONResponse:
     """Issue a host client certificate for a capture agent (machine-facing).
 
     - 403 when the deploy token is unset (endpoint disabled) or wrong —
       the token value itself is never logged.
     - 400 for an unparseable or self-inconsistent CSR.
     - 422 when the CSR subject carries no commonName (CN = host identity).
-    - 200 with the issued certificate PEM; the agent registry row is
-      upserted and an `agent_issued` audit row appended.
+    - AUTO-CA mode (default): 200 with the issued certificate PEM; the
+      agent registry row is upserted and an `agent_issued` audit row
+      appended.
+    - EXTERNAL-CA mode (NETVISOR_CAPTURE_CA_MODE=external, issue #36):
+      NV never issues and never touches the CA key. First submission →
+      202 {"pending": true, "cn": ...} with the CSR queued PENDING
+      (audit `agent_csr_pending`). The operator signs it with their own
+      PKI/HSM and submits the certificate back (PUT
+      /api/capture/agents/{cn}/certificate); a retry with the IDENTICAL
+      CSR then answers 200 {cert_pem} with the operator-signed
+      certificate (registry row upserted, audit `agent_issued` with
+      detail.mode="external"). A retry presenting a DIFFERENT public key
+      while a certificate is delivered answers 409 (the operator
+      re-delivers explicitly).
     """
     if not _deploy_token_ok(authorization):
         if settings.capture_deploy_token:
@@ -164,6 +180,9 @@ def submit_agent_csr(
         raise HTTPException(
             status_code=422, detail=f"CSR commonName exceeds {_MAX_AGENT_CN_LEN} chars"
         )
+
+    if settings.capture_ca_mode == "external":
+        return _handle_external_csr(db, body, csr, cn)
 
     try:
         cert = sign_csr(csr)  # get_capture_ca() inside; material cached
@@ -196,6 +215,90 @@ def submit_agent_csr(
     return AgentCsrResponse(
         cert_pem=cert.public_bytes(serialization.Encoding.PEM).decode("ascii")
     )
+
+
+def _handle_external_csr(
+    db: DbSession, body: AgentCsrRequest, csr: x509.CertificateSigningRequest, cn: str
+) -> AgentCsrResponse | JSONResponse:
+    """External-CA branch of POST /api/agents/csr (issue #36).
+
+    Queue the CSR as PENDING for the operator, or return the
+    operator-delivered certificate to the agent whose CSR public key
+    matches it. NV performs NO signing here (the CA key is never
+    configured in external mode) — the queue is the only state this
+    branch creates.
+    """
+    key_sha256 = csr_queue.public_key_sha256(csr.public_key())
+    try:
+        row = csr_queue.upsert_request(
+            db,
+            cn,
+            csr_pem=body.csr_pem,
+            key_sha256=key_sha256,
+            listen_addr=body.listen_addr,
+            listen_port=body.listen_port,
+        )
+    except csr_queue.CsrQueueConflict as exc:
+        raise HTTPException(status_code=409, detail=exc.detail) from None
+
+    if row.status != csr_queue.STATUS_DELIVERED:
+        capture_audit.record_audit(
+            db,
+            "agent_csr_pending",
+            agent_cn=cn,
+            detail={
+                "listen_addr": body.listen_addr,
+                "listen_port": body.listen_port,
+            },
+        )
+        db.commit()
+        log.info(
+            "CSR queued PENDING for CN=%s (external CA mode; operator signs)", cn
+        )
+        return JSONResponse(
+            status_code=202, content={"pending": True, "cn": cn}
+        )
+
+    # The operator already delivered a certificate bound to this CSR
+    # public key: hand it out (this IS the "issue" moment from the
+    # agent's point of view — same registry/audit side effects as the
+    # auto-CA issuance, with mode provenance in the detail).
+    agent_registry.upsert_agent(
+        db,
+        cn,
+        listen_addr=body.listen_addr,
+        listen_port=body.listen_port,
+    )
+    capture_audit.record_audit(
+        db,
+        "agent_issued",
+        agent_cn=cn,
+        detail={
+            "listen_addr": body.listen_addr,
+            "listen_port": body.listen_port,
+            "issuer": _delivered_cert_issuer_cn(row),
+            "mode": "external",
+        },
+    )
+    db.commit()
+    log.info("Delivered operator-signed certificate to agent CN=%s", cn)
+    return AgentCsrResponse(cert_pem=row.cert_pem)
+
+
+def _delivered_cert_issuer_cn(row: CaptureCsrRequest) -> str:
+    """The delivered certificate's ISSUER CN for audit detail (best
+    effort — the operator PKI's identity, not NV's)."""
+    try:
+        cert = x509.load_pem_x509_certificate(row.cert_pem.encode("ascii"))
+    except (ValueError, TypeError):
+        return ""
+    attrs = cert.issuer.get_attributes_for_oid(NameOID.COMMON_NAME)
+    if not attrs:
+        return ""
+    value = attrs[0].value
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    return str(value)
 
 
 # ── Agent list (owner-scoped, JWT cookie) ──────────────────────────────
@@ -297,6 +400,97 @@ def approve_agent_manifest(
     # Same response shape as the agents list endpoint (attributes refresh
     # from the committed row — proves what actually persisted).
     return agent_to_dict(agent)
+
+
+# ── External-CA CSR queue (operator-facing, JWT cookie, issue #36) ─────
+
+
+def csr_request_to_dict(row: CaptureCsrRequest) -> dict:
+    """AgentPendingCsrOut-shaped dict built explicitly (allowlist-style
+    like agent_to_dict — public material only, never a private key)."""
+    return {
+        "cn": row.cn,
+        "csr_pem": row.csr_pem,
+        "listen_addr": row.listen_addr,
+        "listen_port": row.listen_port,
+        "requested_at": row.requested_at,
+        "status": row.status,
+        "cert_pem": row.cert_pem,
+        "delivered_at": row.delivered_at,
+    }
+
+
+@router.get("/capture/agents/pending-csrs", response_model=list[AgentPendingCsrOut])
+def list_pending_csrs(
+    status: Literal["pending", "delivered"] | None = None,
+    db: DbSession = Depends(get_db),
+    current_user: User = Depends(require_auth),
+) -> list[dict]:
+    """List the external-CA CSR queue (issue #36).
+
+    Only meaningful when NETVISOR_CAPTURE_CA_MODE=external: the machine
+    facing CSR endpoint then queues agent CSRs PENDING here instead of
+    issuing — the operator retrieves them, signs each with their own
+    PKI/HSM, and submits the certificate back through
+    PUT /api/capture/agents/{cn}/certificate; the agent's next CSR retry
+    receives it.
+
+    Rows are sorted pending-first, then by CN (stable, like the agents
+    list); ``status`` filters the lifecycle ("pending" | "delivered").
+    401 without a valid JWT cookie — same audience as the manifest
+    approval (deliberate PoC semantics: any logged-in user of the
+    single-operator deployment may operate the queue).
+    """
+    return [csr_request_to_dict(row) for row in csr_queue.list_requests(db, status)]
+
+
+@router.put(
+    "/capture/agents/{cn}/certificate", response_model=AgentPendingCsrOut
+)
+def deliver_agent_certificate(
+    cn: str,
+    body: AgentCertDeliverRequest,
+    db: DbSession = Depends(get_db),
+    current_user: User = Depends(require_auth),
+) -> dict:
+    """Deliver the operator-signed host certificate for a PENDING CSR
+    (issue #36 — the ONLY write path binding an operator-issued
+    certificate to the agent CN).
+
+    Validations (400 on failure): parseable PEM certificate, subject CN
+    equal to the path CN (no cross-host grant), public key equal to the
+    queued CSR's public key (the operator signed THIS CSR). 404 when no
+    CSR request exists for the CN. The chain itself is not verified —
+    the operator's PKI owns issuance; the dialer enforces the trust
+    anchor at TLS time. Re-delivery REPLACES the stored certificate
+    (upsert, like manifest approval), so an agent that lost its key can
+    be re-bound by signing the fresh CSR.
+
+    A `agent_cert_delivered` audit row is appended with the operator's
+    identity. Response: the updated queue row (status="delivered").
+    """
+    try:
+        row = csr_queue.deliver_cert(
+            db, cn, cert_pem=body.cert_pem, actor_user_id=current_user.id
+        )
+    except csr_queue.CsrQueueNotFound as exc:
+        raise HTTPException(status_code=404, detail=exc.detail) from None
+    except csr_queue.CsrQueueInvalid as exc:
+        raise HTTPException(status_code=400, detail=exc.detail) from None
+    capture_audit.record_audit(
+        db,
+        "agent_cert_delivered",
+        actor_user_id=current_user.id,
+        agent_cn=cn,
+        detail={"delivered_by": current_user.username},
+    )
+    db.commit()
+    log.info(
+        "Operator certificate delivered for CN=%s by user %s",
+        cn,
+        current_user.username,
+    )
+    return csr_request_to_dict(row)
 
 
 # ── Mission API (owner-scoped, JWT cookie) ─────────────────────────────
