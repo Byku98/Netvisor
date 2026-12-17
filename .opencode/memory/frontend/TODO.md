@@ -38,7 +38,7 @@ Work on `fix/`, `ux/`, `feat/` or `refactor/` branches — one logical change pe
 - [x] #59 — FE test framework: vitest + testing-library (+ decide optional eslint) (Done 2026-12-17 — merged `770142f` after gate: vitest 4.0.18 jsdom + RTL + jest-dom, 17 starter tests in 5 files, Gates job now runs `npx vitest run`; ESLint skipped — optional; post-v1.17.1, unreleased)
 - [ ] #90 — Time filter: `resolveAnchorEpoch` adds seconds-of-day to Date.UTC() ms (bug, P2, Sanding the Edges — filed 2026-12-17 from the #59 test work; one-line fix + tests; pinning test annotated)
 - [x] #60 — Cleanup: stray gitignored `docs/viz/diagrams.html` + stale bb worktrees `thr_ajmmnr2qb9-1` / `thr_dp3hwb58ua-1` (Done — cleaned & closed 2026-12-15)
-- [ ] #61 — FE deferred: responsive layout + routing (needs-triage)
+- [x] #61 — FE deferred: responsive layout + routing (Closed as NOT PLANNED 2026-12-17 — desktop/enterprise tool, no mobile needed)
 - [ ] #63 — `ux/capture-host-selection` implemented but unmerged — review gate + squash-merge + cluster image state (needs-triage)
 - [x] #64 — Cytoscape bundle size warning (772 KB) — code splitting (Done 2026-12-17 — merged `d490d77` after gate: React.lazy + Suspense around NetworkGraph in both importers + EN/PL loadingGraph fallback; Vite 8/rolldown codeSplitting groups vendor-react + cytoscape-core; initial JS 1.26 MB → ~645 kB; lazy 617 kB; warning gone; post-v1.17.1, unreleased)
 - [ ] #62 — User actions pending on prod/demo (umbrella: GA4 verification, prod verifications) (needs-triage)

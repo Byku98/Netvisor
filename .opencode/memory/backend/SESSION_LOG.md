@@ -10,10 +10,10 @@ Read this file at the start of every session for context.
   image moved there. (Not attic one-offs; revisit 2027.)
 - **#47** deployment targets B/C closed NOT PLANNED (dropped from The Attic;
   board Not planned — T3 tracker needed an explicit set_issue_state to flip).
-- **The Attic has 1 open item left: #61** (responsive layout + routing —
-  needs a product call: drop or scope). Sweep tally this session: done
-  #89/#84/#64/#59/#6 (+ #85 earlier); dropped not planned #57/#51/#50/#34/#47;
-  moved #87/#58 to the 2027 milestone.
+- **The Attic is now EMPTY (0 open)** — #61 closed NOT PLANNED (user: desktop/
+  enterprise tool, no mobile needed). Sweep tally this session: done
+  #89/#84/#64/#59/#6 (+ #85 earlier); dropped not planned
+  #57/#51/#50/#34/#47/#61; moved #87/#58 to the 2027 milestone.
 
 ## 2026-12-17 (night, addendum 2) — #6 merged (smoke 429-tolerant)
 
