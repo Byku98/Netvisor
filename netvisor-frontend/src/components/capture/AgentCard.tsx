@@ -10,6 +10,8 @@ import { useEffect, useRef, useState } from "react";
 import type { CaptureAgentOut } from "@/types/capture.types";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
+import { relativeTimeParts } from "@/lib/format";
+import { formatDateTime } from "@/components/capture/capture-status";
 import { AgentManifestModal } from "@/components/capture/AgentManifestModal";
 import {
   Check,
@@ -237,13 +239,58 @@ interface AgentCardProps {
   onChange: (next: HostSelection) => void;
 }
 
-/** Status dot + localized label for the agent connection state. */
-function AgentStatus({ status }: { status: string }) {
+/**
+ * Status dot + localized label for the agent connection state. An offline
+ * agent with a known last-seen timestamp shows an "idle — last seen" hint
+ * instead of the flat "Offline" label (issue #40); the muted dot stays.
+ */
+function AgentStatus({
+  status,
+  lastSeenAt,
+}: {
+  status: string;
+  lastSeenAt?: string | null;
+}) {
   const { t } = useI18n();
   const online = status === "online";
   const offline = status === "offline";
+  const relative = offline ? relativeTimeParts(lastSeenAt) : null;
+  let lastSeenLabel: string | null = null;
+  if (relative) {
+    switch (relative.unit) {
+      case "just_now":
+        lastSeenLabel = t("agentStatusLastSeenJustNow");
+        break;
+      case "minutes":
+        lastSeenLabel = t("agentStatusLastSeenMinutes").replace(
+          "{n}",
+          String(relative.count),
+        );
+        break;
+      case "hours":
+        lastSeenLabel = t("agentStatusLastSeenHours").replace(
+          "{n}",
+          String(relative.count),
+        );
+        break;
+      case "days":
+        lastSeenLabel =
+          relative.count === 1
+            ? t("agentStatusLastSeenDay")
+            : t("agentStatusLastSeenDays").replace("{n}", String(relative.count));
+        break;
+    }
+  }
+  const label = online
+    ? t("agentStatusOnline")
+    : offline
+      ? (lastSeenLabel ?? t("agentStatusOffline"))
+      : t("agentStatusUnknown");
   return (
-    <span className="flex items-center gap-1.5 text-xs">
+    <span
+      className="flex items-center gap-1.5 text-xs"
+      title={lastSeenLabel ? formatDateTime(lastSeenAt) : undefined}
+    >
       <span
         className={cn(
           "h-2 w-2 rounded-full",
@@ -252,8 +299,8 @@ function AgentStatus({ status }: { status: string }) {
           !online && !offline && "border border-zinc-500",
         )}
       />
-      <span className={cn(online ? "text-emerald-300" : "text-zinc-400")}>
-        {online ? t("agentStatusOnline") : offline ? t("agentStatusOffline") : t("agentStatusUnknown")}
+      <span className={cn("whitespace-nowrap", online ? "text-emerald-300" : "text-zinc-400")}>
+        {label}
       </span>
     </span>
   );
@@ -488,7 +535,7 @@ export function AgentCard({
           )}
         </div>
         <span className="shrink-0">
-          <AgentStatus status={agent.status} />
+          <AgentStatus status={agent.status} lastSeenAt={agent.last_seen_at} />
         </span>
       </div>
 
