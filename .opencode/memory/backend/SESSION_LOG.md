@@ -3,6 +3,58 @@
 Running log of work sessions for the NetVisor backend.
 Read this file at the start of every session for context.
 
+## 2026-12-21 — Sanding the Edges batch: #37 #31 #40 #43a #92 shipped; #91 split; #43b/#56 remain
+
+- **Session constraint (user):** on another network — **NO local k3s cluster
+  deploys** this session; scope = local PC tests + demo updates only
+  (`417c466`, recorded in both TODO operational-rules sections).
+- **#37** merged `260caf5`: step-1 dedup matches cleaned reason against
+  every peeled variant of stored names (exact match included); ladder final
+  branch duplicates timestamped name; regression + 4th same-minute tests;
+  contract synced. Gate PASS.
+- **#31** merged `9396252`: `RotatingFileHandler` (`NETVISOR_LOG_MAX_BYTES`
+  default 10 MiB, `0` disables; `NETVISOR_LOG_BACKUP_COUNT` default 5 →
+  ~60 MiB cap on 1 Gi PVC) + `NETVISOR_LOG_LEVEL` default DEBUG
+  (case-insensitive, invalid fails load); docs/.env/README/compose/k8s PVC
+  comment/CHANGELOG synced; full backend 993 passed. Gate PASS.
+- **#40** merged `1dceb3a` (FE-only): offline agents with `last_seen_at`
+  show localized "Idle — last seen …" hint; neutral `relativeTimeParts`
+  buckets + EN/PL templates (singular day), localized datetime tooltip;
+  first gate FAIL (PL mixed-language "3m ago") → fixed, re-review PASS.
+- **#43** split 2026-12-21 → **#91** (new-hosts/first-seen, filed
+  enhancement P2, semantics/window TBD). Slice A merged `05b1227`:
+  `analysis=retransmissions` on /packets + /packets/endpoints via shared
+  computed frame-set detector `src/services/tcp_analysis.py` (tshark
+  frame.number clause + scapy precomputed set; tshark
+  `tcp.analysis.retransmission` only parity oracle; 400 unknown value;
+  AND-composes; endpoints parity). FE analysis threading + "Errors /
+  retransmissions" quick-filter recipe EN/PL; contract/README synced;
+  diagrams 01/05 refreshed (`41addbf`); full backend 1041 passed at gate.
+- **#92** filed P1 (user report: large capture node click shows "N of 1300
+  visible" but only ~5 rows, no show-more) → merged `7d674ea`: NodeDetails
+  `ip`+`ip_direction=any` (counts match bidirectional totalPackets);
+  PacketList owns flex scroll container + localized clickable Load more
+  with counts + explicit page state/guards; EdgeDetails wrapper fix;
+  contract documents `ip_direction`; first gate FAIL (locale-dependent
+  count assertions would fail en-US CI) → fixed, re-review PASS; FE 36
+  tests.
+- **Unreleased since v1.18.0:** #37 #31 #40 #43a #92 (+ docs/viz refresh) —
+  no migrations. No cluster/demo/prod push done (WARN+WAIT applies).
+- **Gotchas:** tests asserting `toLocaleString()` output must compute the
+  expected string via `toLocaleString()` (local Node pl-PL vs en-US CI);
+  board status flips via T3 tracker `set_issue_state` (gh PAT still lacks
+  project scope); create branch refs without checkout when prepping the
+  next branch while a shared-checkout agent runs.
+- **Review follow-up candidates (not filed):** invalid `ip_direction`
+  engine parity gap (tshark falls back to any, scapy skips IP filter);
+  tshark analysis filter encodes frame set in argv `-Y` (~1800 frames hits
+  Windows command-line limit) + scapy parse per tshark request; EdgeDetails
+  reverse-direction packets unreachable (edges are bidirectional);
+  `activeFilterCount` omits flags/time; `tcp_analysis.ANALYSIS_TYPES`
+  extensibility trap.
+- **Sanding the Edges still open:** #56 (FE UX polish cluster — needs
+  scoping), #91 (new-hosts filter — needs semantics decision).
+
 ## 2026-12-18 — v1.18.0 SHIPPED; #35 + finished epics closed; README + diagrams refreshed
 
 - **Closed finished issues**: #35 verified resolved (liveness probe includes

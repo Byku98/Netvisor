@@ -13,6 +13,42 @@ and never interpret a "disappeared feature" as lost work before checking
 `git branch --show-current`.
 ---
 
+## 2026-12-21 — Sanding the Edges FE: #40 + #43a filter UI + #92 P1 node packet list fixed
+
+> Backend-owned orchestration session; the full batch story (5 issues, gates,
+> gotchas) lives in the BE session log, same date. Session constraint: no
+> local k3s cluster deploys; local PC tests + demo updates only.
+
+- **Done.**
+  - **#40** `1dceb3a` (ux/agent-idle-last-seen): offline agents with
+    `last_seen_at` show localized "Idle — last seen …" hint instead of flat
+    Offline; `relativeTimeParts` neutral buckets in `lib/format.ts` mapped to
+    EN/PL templates (`agentStatusLastSeen*`, singular day), localized
+    datetime tooltip; AgentCard.test.tsx (6) + format tests. First gate FAIL
+    (PL mixed-language "3m ago") → fixed, re-review PASS.
+  - **#43a FE** `05b1227` (feat/errors-retransmissions-filter): `analysis`
+    threaded through api/store/graph pruning/PacketTable/PacketList/filter
+    count; "Errors / retransmissions" quick-filter recipe (RefreshCw icon,
+    disabled without TCP, applied expression); EN/PL `presetRetransmissions*`;
+    TopologyFilters.test.tsx (3) + store/hook tests.
+  - **#92** `7d674ea` (fix/node-packet-list-large-captures, P1 bug):
+    NodeDetails now passes `ip` + `ipDirection="any"`; PacketList owns its
+    scroll container, adds localized Load more button + explicit page state
+    + generation/duplicate-load guards; EdgeDetails wrapper fix; api exposes
+    `ipDirection`; contract documents `ip_direction`. First gate FAIL
+    (locale-dependent test assertions -> en-US CI) → fixed with computed
+    `toLocaleString()`, re-review PASS.
+  - **Docs:** README quick-filter preset list + PL copy (`49b1f45`);
+    docs/viz diagrams 01/05 refreshed for the analysis filter (`41addbf`).
+- **Verification on merged main:** FE `tsc --noEmit` 0, `vitest run` 36
+  passed (10 files), `vite build` clean; backend full suite 1041 passed
+  (reviewer at #43a gate).
+- **Branch state.** main synced; all work branches squash-merged and local
+  branches deleted (remote refs kept). Everything since v1.18.0 unreleased.
+- **Next.** Sanding the Edges left: #56 (FE UX polish cluster — needs
+  scoping), #91 (new-hosts quick filter — semantics TBD). Review candidates:
+  EdgeDetails reverse-direction packets; activeFilterCount omits flags/time.
+
 ## 2026-12-17 (late night) — Sanding the Edges FE slices: #90 + #41 merged
 
 > Backend-owned orchestration session; full batch story (11 issues, 6
