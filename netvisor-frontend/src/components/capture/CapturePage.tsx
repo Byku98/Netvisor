@@ -136,6 +136,7 @@ export function CapturePage({
     onHostsInputChange,
     reason,
     setReason,
+    resetComposer,
     reasonMissing,
     durationSec,
     setDurationSec,
@@ -192,13 +193,15 @@ export function CapturePage({
     [],
   );
 
-  /** "New mission": drop the detail view and return to the composer,
-   *  scrolled into view so the next capture starts right away. */
+  /** "Start new capture" (issue #53): drop the detail view, reset the
+   *  composer form to a fresh state, and scroll back to the top so the
+   *  next capture starts right away. */
   const newMission = useCallback(() => {
+    resetComposer();
     setDetailMission(null);
     setDetailError(null);
     window.scrollTo({ top: 0, behavior: "smooth" });
-  }, []);
+  }, [resetComposer]);
 
   /**
    * Per-task state progression without SSE noise (issues #28 and #32):

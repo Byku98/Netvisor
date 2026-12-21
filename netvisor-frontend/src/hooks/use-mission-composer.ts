@@ -128,6 +128,21 @@ export function useMissionComposer({
     setReasonMissing(false);
   };
 
+  /** Clear the composer back to its initial state — called when the user
+   *  starts a new capture from a finished mission (issue #53). */
+  const resetComposer = () => {
+    setSelections({});
+    setIncludedCns(new Set<string>());
+    setHostsInput("");
+    setHostsError(null);
+    setReasonValue("");
+    setDurationSec(durationOptions[durationOptions.length - 1] * 60);
+    setSubmitError(null);
+    setPreFlightIssues(null);
+    setReasonMissing(false);
+    setHostsMissing(false);
+  };
+
   const parsedHosts = parseHostsInput(hostsInput);
   const hostList = "hosts" in parsedHosts ? parsedHosts.hosts : [];
 
@@ -256,6 +271,7 @@ export function useMissionComposer({
     onHostsInputChange,
     reason,
     setReason,
+    resetComposer,
     reasonMissing,
     durationSec,
     setDurationSec,

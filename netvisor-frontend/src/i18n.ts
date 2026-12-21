@@ -449,6 +449,11 @@ const dict = {
     captureManifestReadOnlyHint:
       "Manifests are managed on the server and cannot be changed from the UI.",
     browseCapturedTraffic: "Browse captured traffic",
+    captureSummaryTitle: "Capture summary",
+    captureSummarySession: "Session",
+    captureDurationActual: "Duration",
+    captureExport: "Export",
+    captureStartNew: "Start new capture",
     counterPackets: "Packets",
     counterBytes: "Bytes",
     counterChunksSent: "Chunks sent",
@@ -911,6 +916,11 @@ const dict = {
     captureManifestReadOnlyHint:
       "Manifesty są zarządzane na serwerze i nie można ich zmieniać z poziomu interfejsu.",
     browseCapturedTraffic: "Przeglądaj przechwycony ruch",
+    captureSummaryTitle: "Podsumowanie przechwytywania",
+    captureSummarySession: "Sesja",
+    captureDurationActual: "Czas trwania",
+    captureExport: "Eksportuj",
+    captureStartNew: "Rozpocznij nowe przechwytywanie",
     counterPackets: "Pakiety",
     counterBytes: "Bajty",
     counterChunksSent: "Wysłane fragmenty",
