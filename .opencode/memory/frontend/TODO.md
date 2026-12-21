@@ -35,6 +35,7 @@ Work on `fix/`, `ux/`, `feat/` or `refactor/` branches — one logical change pe
 - [ ] #53 — Post-completion mission flow (needs-triage — NEEDS USER THINKING)
 - [ ] #54 — Manual QA pass: enterprise / personal AI key modes (🔮 2027 — Ask Again Next Year milestone — moved)
 - [ ] #55 — Manual QA: upload flows + legacy checklist remainder (cookie header, logged-in upload, invalid file, anonymous cleanup) (🔮 2027 — Ask Again Next Year milestone — moved)
+- [x] #40 — Agent status UX: show idle / last-seen hint instead of flat offline badge (Done 2026-12-21 — merged `1dceb3a` after gate PASS: FE-only; `relativeTimeParts` buckets + EN/PL i18n templates incl. singular day, localized datetime tooltip, AgentCard + format vitest; post-v1.18.0, unreleased; board Done)
 - [ ] #56 — FE UX polish cluster: readability pass, packet-info formatting, sidebar/packet-detail appearance, drill-down UX, graph resize, tshark dump sections (Todo)
 - [x] #57 — Graph export to PNG / SVG (Closed as NOT PLANNED 2026-12-17 — dropped from The Attic by user)
 - [ ] #58 — Packet decryption, multi-method (parked branch `feat/packet-decryption`) (🔮 2027 — Ask Again Next Year milestone — parked to the 2027 topic)
@@ -46,7 +47,7 @@ Work on `fix/`, `ux/`, `feat/` or `refactor/` branches — one logical change pe
 - [x] #64 — Cytoscape bundle size warning (772 KB) — code splitting (Done 2026-12-17 — merged `d490d77` after gate: React.lazy + Suspense around NetworkGraph in both importers + EN/PL loadingGraph fallback; Vite 8/rolldown codeSplitting groups vendor-react + cytoscape-core; initial JS 1.26 MB → ~645 kB; lazy 617 kB; warning gone; post-v1.17.1, unreleased)
 - [ ] #62 — User actions pending on prod/demo (umbrella: GA4 verification, prod verifications) (needs-triage)
 
-Cross-references tracked in the backend index: #40 (agent idle/last-seen badge),
+Cross-references tracked in the backend index:
 #41 (formatBytes consolidation + CapturePage split), #43 (retransmissions
 quick filter), #45 (analyze/explain-packet endpoints + FE counterparts).
 
