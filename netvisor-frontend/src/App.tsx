@@ -91,6 +91,7 @@ function GraphView({ topology, onHome, onMySessions, onNewSession, onAISettings,
   const rstOnly = useUiStore((s) => s.filters.rstOnly);
   const filterFlags = useUiStore((s) => s.filters.flags);
   const filterAnalysis = useUiStore((s) => s.filters.analysis);
+  const filterNewHostsWindowS = useUiStore((s) => s.filters.newHostsWindowS);
   const subnetScope = useUiStore((s) => s.filters.subnetScope);
   const filterTimeFrom = useUiStore((s) => s.filters.timeFrom);
   const filterTimeTo = useUiStore((s) => s.filters.timeTo);
@@ -150,6 +151,7 @@ function GraphView({ topology, onHome, onMySessions, onNewSession, onAISettings,
     rstOnly ||
     filterFlags.length > 0 ||
     filterAnalysis.length > 0 ||
+    filterNewHostsWindowS != null ||
     subnetScope !== "all" ||
     filterTimeFrom != null ||
     filterTimeTo != null
@@ -174,6 +176,7 @@ function GraphView({ topology, onHome, onMySessions, onNewSession, onAISettings,
       rstOnly,
       flags: filterFlags.length > 0 ? filterFlags : undefined,
       analysis: filterAnalysis.length > 0 ? filterAnalysis : undefined,
+      newHostsWindowS: filterNewHostsWindowS ?? undefined,
       subnet: subnetScope !== "all" ? localSubnet ?? undefined : undefined,
       subnetScope: subnetScope !== "all" ? subnetScope : undefined,
       timeFrom: filterTimeFrom ?? undefined,
@@ -188,7 +191,7 @@ function GraphView({ topology, onHome, onMySessions, onNewSession, onAISettings,
     return () => {
       cancelled = true;
     };
-  }, [packetFiltersActive, filterIp, filterSrcIp, filterDstIp, filterPort, filterSrcPort, filterDstPort, filterSearch, synOnly, rstOnly, filterFlags, filterAnalysis, subnetScope, localSubnet, filterTimeFrom, filterTimeTo, topology.sessionId]);
+  }, [packetFiltersActive, filterIp, filterSrcIp, filterDstIp, filterPort, filterSrcPort, filterDstPort, filterSearch, synOnly, rstOnly, filterFlags, filterAnalysis, filterNewHostsWindowS, subnetScope, localSubnet, filterTimeFrom, filterTimeTo, topology.sessionId]);
 
   // Graph elements: packet-level filters (ip/port/search/...) prune the graph
   // to the endpoints of matching packets. A followed stream does NOT prune —

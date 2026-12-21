@@ -19,6 +19,7 @@ import {
   Clock,
   Flag,
   RefreshCw,
+  UserPlus,
 } from "lucide-react";
 import { useUiStore } from "@/stores/ui.store";
 import { useConfigStore } from "@/stores/config.store";
@@ -50,6 +51,9 @@ function getProtocolStyle(proto: string) {
 
 /** TCP flag chips (include-only toggles) — lowercase values match the API. */
 const TCP_FLAGS = ["ack", "psh", "rst", "fin", "syn"] as const;
+
+/** Default new-hosts quick-filter window in seconds (issue #91). */
+const NEW_HOSTS_WINDOW_S = 30;
 
 /** Section heading. */
 function SectionHeading({
@@ -211,6 +215,7 @@ export function TopologyFilters({
     filters.rstOnly ||
     filters.flags.length > 0 ||
     filters.analysis.length > 0 ||
+    filters.newHostsWindowS != null ||
     filters.timeFrom != null ||
     filters.timeTo != null;
 
@@ -468,8 +473,9 @@ export function TopologyFilters({
   // Quick-filters section: active when any preset-applied filter kind is set.
   // Its trashcan clears exactly what the presets can apply (not IP/port/search).
   const analysisActive = filters.analysis.length > 0;
+  const newHostsActive = filters.newHostsWindowS != null;
   const qfActive =
-    protocolsActive || filters.synOnly || filters.rstOnly || flagsActive || analysisActive;
+    protocolsActive || filters.synOnly || filters.rstOnly || flagsActive || analysisActive || newHostsActive;
   const clearQuickFilters = () => {
     setFilters({
       protocols: [],
@@ -478,6 +484,7 @@ export function TopologyFilters({
       rstOnly: false,
       flags: [],
       analysis: [],
+      newHostsWindowS: null,
     });
     setProtoMode("all");
   };
@@ -637,6 +644,18 @@ export function TopologyFilters({
         });
       },
     },
+    {
+      label: t("presetNewHosts"),
+      description: t("presetNewHostsDesc"),
+      expression: `new_hosts_window_s == ${filters.newHostsWindowS ?? NEW_HOSTS_WINDOW_S}`,
+      icon: UserPlus,
+      disabled: false,
+      active: filters.newHostsWindowS != null,
+      apply: () => {
+        const isOn = filters.newHostsWindowS != null;
+        setFilters({ newHostsWindowS: isOn ? null : NEW_HOSTS_WINDOW_S });
+      },
+    },
   ];
 
   // Empty state: no protocols — presets can't match anything pre-PCAP,
@@ -676,6 +695,7 @@ export function TopologyFilters({
                 (filters.rstOnly ? 1 : 0) +
                 (filters.flags.length > 0 ? 1 : 0) +
                 (filters.analysis.length > 0 ? 1 : 0) +
+                (filters.newHostsWindowS != null ? 1 : 0) +
                 (filters.timeFrom != null || filters.timeTo != null ? 1 : 0)
               )}
             </span>
@@ -1128,6 +1148,7 @@ export function TopologyFilters({
                 rstOnly: false,
                 flags: [],
                 analysis: [],
+                newHostsWindowS: null,
                 timeFrom: null,
                 timeTo: null,
               });

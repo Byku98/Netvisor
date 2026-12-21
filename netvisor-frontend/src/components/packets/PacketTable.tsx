@@ -49,6 +49,7 @@ export function PacketTable({ sessionId, localSubnet }: PacketTableProps) {
   const rstOnly = useUiStore((s) => s.filters.rstOnly);
   const filterFlags = useUiStore((s) => s.filters.flags);
   const filterAnalysis = useUiStore((s) => s.filters.analysis);
+  const filterNewHostsWindowS = useUiStore((s) => s.filters.newHostsWindowS);
   const filterTimeFrom = useUiStore((s) => s.filters.timeFrom);
   const filterTimeTo = useUiStore((s) => s.filters.timeTo);
   const [sourceMode, setSourceMode] = useState<"tshark" | "scapy" | null>(null);
@@ -70,6 +71,7 @@ export function PacketTable({ sessionId, localSubnet }: PacketTableProps) {
     rstOnly ||
     filterFlags.length > 0 ||
     filterAnalysis.length > 0 ||
+    filterNewHostsWindowS != null ||
     followedStream != null ||
     filterTimeFrom != null ||
     filterTimeTo != null
@@ -86,7 +88,7 @@ export function PacketTable({ sessionId, localSubnet }: PacketTableProps) {
     sessionId, selectedProtocols.join(","), excludedProtocols.join(","),
     followedStream, filterIp, filterSrcIp, filterDstIp, subnetScope, localSubnet,
     filterPort, filterSrcPort, filterDstPort, filterSearch, synOnly, rstOnly,
-    filterFlags.join(","), filterAnalysis.join(","), filterTimeFrom, filterTimeTo,
+    filterFlags.join(","), filterAnalysis.join(","), filterNewHostsWindowS, filterTimeFrom, filterTimeTo,
   ].join("|");
 
   useEffect(() => {
@@ -112,6 +114,7 @@ export function PacketTable({ sessionId, localSubnet }: PacketTableProps) {
       rstOnly,
       flags: filterFlags.length > 0 ? filterFlags : undefined,
       analysis: filterAnalysis.length > 0 ? filterAnalysis : undefined,
+      newHostsWindowS: filterNewHostsWindowS ?? undefined,
       timeFrom: filterTimeFrom ?? undefined,
       timeTo: filterTimeTo ?? undefined,
       page: 1,
@@ -156,6 +159,7 @@ export function PacketTable({ sessionId, localSubnet }: PacketTableProps) {
       rstOnly,
       flags: filterFlags.length > 0 ? filterFlags : undefined,
       analysis: filterAnalysis.length > 0 ? filterAnalysis : undefined,
+      newHostsWindowS: filterNewHostsWindowS ?? undefined,
       timeFrom: filterTimeFrom ?? undefined,
       timeTo: filterTimeTo ?? undefined,
       page: nextPage,
@@ -176,7 +180,7 @@ export function PacketTable({ sessionId, localSubnet }: PacketTableProps) {
   }, [loading, loadingMore, packets.length, totalPackets, sessionId,
       selectedProtocols, excludedProtocols, followedStream, filterIp, filterSrcIp,
       filterDstIp, subnetScope, localSubnet, filterPort, filterSrcPort, filterDstPort,
-      filterSearch, synOnly, rstOnly, filterFlags, filterAnalysis, filterTimeFrom, filterTimeTo]);
+      filterSearch, synOnly, rstOnly, filterFlags, filterAnalysis, filterNewHostsWindowS, filterTimeFrom, filterTimeTo]);
 
   // Scroll sentinel: trigger loadMore ~150px before the bottom
   const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {

@@ -51,6 +51,7 @@ export function PacketList({
   const followedStream = useUiStore((s) => s.followedStream);
   const filterFlags = useUiStore((s) => s.filters.flags);
   const filterAnalysis = useUiStore((s) => s.filters.analysis);
+  const filterNewHostsWindowS = useUiStore((s) => s.filters.newHostsWindowS);
   const { t } = useI18n();
 
   const filterOptions = {
@@ -61,6 +62,7 @@ export function PacketList({
     stream: followedStream ?? undefined,
     flags: filterFlags.length > 0 ? filterFlags : undefined,
     analysis: filterAnalysis.length > 0 ? filterAnalysis : undefined,
+    newHostsWindowS: filterNewHostsWindowS ?? undefined,
   };
 
   // First page — resets whenever the data context (filters) changes
@@ -73,6 +75,7 @@ export function PacketList({
     followedStream ?? "",
     filterFlags.join(","),
     filterAnalysis.join(","),
+    filterNewHostsWindowS ?? "",
   ].join("|");
 
   useEffect(() => {
@@ -93,6 +96,7 @@ export function PacketList({
       stream: followedStream ?? undefined,
       flags: filterFlags.length > 0 ? filterFlags : undefined,
       analysis: filterAnalysis.length > 0 ? filterAnalysis : undefined,
+      newHostsWindowS: filterNewHostsWindowS ?? undefined,
       page: 1,
       pageSize: PAGE_SIZE,
     })
@@ -160,6 +164,7 @@ export function PacketList({
     followedStream,
     filterFlags,
     filterAnalysis,
+    filterNewHostsWindowS,
   ]);
 
   // Scroll sentinel: trigger loadMore ~120px before the bottom

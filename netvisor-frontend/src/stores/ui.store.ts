@@ -69,6 +69,8 @@ interface UiState {
     flags: string[];
     /** Computed TCP analysis filters (e.g. "retransmissions"); empty = off. */
     analysis: string[];
+    /** New-hosts window in seconds (matches packets with a host seen within W s of its first packet; null = off). */
+    newHostsWindowS: number | null;
     /** Time-window lower bound — epoch seconds UTC (null = off). */
     timeFrom: number | null;
     /** Time-window upper bound — epoch seconds UTC (null = off). */
@@ -185,7 +187,7 @@ export const useUiStore = create<UiState>()(
         return { debugEnabled: next };
       }),
     showLegend: false,
-    filters: { protocols: [], excludedProtocols: [], ip: "", srcIp: "", dstIp: "", subnetScope: "all", port: "", srcPort: "", dstPort: "", search: "", synOnly: false, rstOnly: false, flags: [], analysis: [], timeFrom: null, timeTo: null },
+    filters: { protocols: [], excludedProtocols: [], ip: "", srcIp: "", dstIp: "", subnetScope: "all", port: "", srcPort: "", dstPort: "", search: "", synOnly: false, rstOnly: false, flags: [], analysis: [], newHostsWindowS: null, timeFrom: null, timeTo: null },
     setSelectedNode: (id) =>
       set({ selectedNodeId: id, selectedEdgeId: null, selectedPacketIndex: null }),
     setSelectedEdge: (id) =>
@@ -269,7 +271,7 @@ export const useUiStore = create<UiState>()(
         aiHighlight: null,
         streamFocus: null,
         timeDraftProposal: null,
-        filters: { protocols: [], excludedProtocols: [], ip: "", srcIp: "", dstIp: "", subnetScope: "all", port: "", srcPort: "", dstPort: "", search: "", synOnly: false, rstOnly: false, flags: [], analysis: [], timeFrom: null, timeTo: null },
+        filters: { protocols: [], excludedProtocols: [], ip: "", srcIp: "", dstIp: "", subnetScope: "all", port: "", srcPort: "", dstPort: "", search: "", synOnly: false, rstOnly: false, flags: [], analysis: [], newHostsWindowS: null, timeFrom: null, timeTo: null },
       }),
   }))
 );

@@ -58,3 +58,46 @@ describe("TopologyFilters retransmissions quick filter", () => {
     expect(useUiStore.getState().filters.flags).toEqual([]);
   });
 });
+
+describe("TopologyFilters new-hosts quick filter", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    useI18n.setState({ lang: "en" });
+    useUiStore.setState(useUiStore.getInitialState(), true);
+  });
+
+  it("toggles the new-hosts window between 30 s and off", () => {
+    renderFilters();
+    const button = screen.getByRole("button", { name: "New hosts" });
+
+    fireEvent.click(button);
+    expect(useUiStore.getState().filters.newHostsWindowS).toBe(30);
+    expect(screen.getByText("new_hosts_window_s == 30")).toBeInTheDocument();
+
+    fireEvent.click(button);
+    expect(useUiStore.getState().filters.newHostsWindowS).toBeNull();
+    expect(
+      screen.queryByText("new_hosts_window_s == 30"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("counts the new-hosts window in the header badge", () => {
+    renderFilters();
+    fireEvent.click(screen.getByRole("button", { name: "New hosts" }));
+    expect(screen.getByText("1")).toBeInTheDocument();
+  });
+
+  it("clears the new-hosts window from the quick-filters trashcan and clear-all", () => {
+    useUiStore.getState().setFilters({ newHostsWindowS: 30 });
+    renderFilters();
+
+    fireEvent.click(screen.getByTitle("Clear this section"));
+    expect(useUiStore.getState().filters.newHostsWindowS).toBeNull();
+
+    act(() => {
+      useUiStore.getState().setFilters({ newHostsWindowS: 30 });
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Clear All Filters" }));
+    expect(useUiStore.getState().filters.newHostsWindowS).toBeNull();
+  });
+});

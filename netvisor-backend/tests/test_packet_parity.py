@@ -43,6 +43,10 @@ excluded from the comparison, never an accident:
   ACK-timing classifications (fast/spurious retransmission) plus its
   no-SYN wrap-around/reverse-direction quirks are not mirrored — our
   detector is purely sequence-range overlap per stream direction.
+- `new_hosts_window_s=` (issue #91) uses the same computed frame-set
+  machinery: one shared Python first-seen detector over the parsed packet
+  list, applied identically by both engines (tshark frame.number clause,
+  scapy precomputed set); computed filters AND together (intersection).
 - No TCP window-scaling factor.
 Anything NOT in this list must pass parity or fail loudly.
 
@@ -63,7 +67,7 @@ degrade to "no filter").
 from decimal import Decimal
 
 import pytest
-from scapy.all import ARP, IP, TCP, UDP, Ether, wrpcap
+from scapy.all import ARP, IP, TCP, UDP, Ether, IPv6, wrpcap
 from scapy.layers.dns import DNS, DNSQR
 
 from src.services.packet_source import filter_packets, get_filter_endpoints
@@ -451,6 +455,13 @@ ANALYSIS_CASES: list[tuple[str, dict, frozenset[int]]] = [
      frozenset((16, 18, 21))),
     ("analysis_and_flags_syn_ack",
      {"analysis": "retransmissions", "flags": "syn,ack"}, frozenset((18,))),
+    # Issue #91: computed filters AND together (intersection). W=1.0 keeps
+    # frames 1-11 (10.20.0.1/.2 first seen at t=0) and 15-21 (10.20.0.3/.4
+    # first seen at t=1.4), so retransmissions ∩ window = {5,7,16,18,21}
+    # (frame 14 at t=1.3 is outside the window).
+    ("analysis_and_new_hosts_window_1",
+     {"analysis": "retransmissions", "new_hosts_window_s": 1.0},
+     frozenset((5, 7, 16, 18, 21))),
 ]
 
 _ANALYSIS_CASE_IDS = [case[0] for case in ANALYSIS_CASES]
@@ -536,6 +547,160 @@ def test_engine_parity_analysis_endpoints(analysis_pcap, monkeypatch):
     ]
 
 
+# ── new-hosts window fixture (issue #91): late joiners + window cases ────
+
+
+def _build_new_hosts_packets() -> list:
+    """16-frame capture with designed new-hosts window cases.
+
+    Times are exact binary fractions (base + whole/half seconds), so window
+    boundaries compare exactly. Hosts and their first-seen timestamps:
+      10.30.0.1 / 10.30.0.2  t=0.0   (frames 1-4, 8-10)
+      10.30.0.3 / 10.30.0.4  t=3.0   (frames 5-7, late joiners)
+      10.30.0.5              t=5.5   (frame 8: destination-only first)
+      10.30.0.6 / 10.30.0.7  t=9.0   (frames 11-12: ARP protocol addrs)
+      2001:db8::1/::2        t=13.0  (frames 13-14: IPv6)
+      10.30.0.8 / 255.255.255.255 t=17.0 (frame 15: broadcast endpoint)
+      10.30.0.9 / 239.0.0.1  t=20.0  (frame 16: multicast endpoint)
+    W=2.0 matches frames {1,2,3,5,6,7,8,9,11,13,15,16}: frame 3 sits exactly
+    on the W=2 boundary (delta 2.0, inclusive), frame 4 is past it; frame 10
+    and 12 and 14 contain only hosts older than 2s.
+    W=0.5 matches frames {1,5,8,9,11,13,15,16}: frame 9 sits exactly on the
+    0.5s boundary; frame 2 (delta 1.0) is past it.
+    """
+    pkts = [
+        _tcp("10.30.0.1", "10.30.0.2", 40000, 80, "S", seq=1000, ack=0),
+        _tcp("10.30.0.2", "10.30.0.1", 80, 40000, "SA", seq=5000, ack=1001),
+        _tcp("10.30.0.1", "10.30.0.2", 40000, 80, "PA", payload=b"hello",
+             seq=1001, ack=5001),
+        _tcp("10.30.0.1", "10.30.0.2", 40000, 80, "A", seq=1006, ack=5001),
+        Ether() / IP(src="10.30.0.3", dst="10.30.0.4")
+        / UDP(sport=5353, dport=53) / b"dns-probe",
+        Ether() / IP(src="10.30.0.4", dst="10.30.0.3")
+        / UDP(sport=53, dport=5353) / b"dns-resp",
+        Ether() / IP(src="10.30.0.3", dst="10.30.0.4")
+        / UDP(sport=5353, dport=53) / b"dns-probe-2",
+        _tcp("10.30.0.1", "10.30.0.5", 40000, 80, "S", seq=10000, ack=0),
+        _tcp("10.30.0.5", "10.30.0.1", 80, 40000, "SA", seq=3000, ack=10001),
+        _tcp("10.30.0.5", "10.30.0.1", 80, 40000, "PA", payload=b"resp",
+             seq=3001, ack=10001),
+        Ether(src="aa:bb:cc:dd:ee:06", dst="ff:ff:ff:ff:ff:ff")
+        / ARP(op=1, psrc="10.30.0.6", pdst="10.30.0.7",
+              hwsrc="aa:bb:cc:dd:ee:06"),
+        Ether(src="aa:bb:cc:dd:ee:07", dst="aa:bb:cc:dd:ee:06")
+        / ARP(op=2, psrc="10.30.0.7", pdst="10.30.0.6",
+              hwsrc="aa:bb:cc:dd:ee:07", hwdst="aa:bb:cc:dd:ee:06"),
+        Ether() / IPv6(src="2001:db8::1", dst="2001:db8::2")
+        / TCP(sport=50000, dport=9000, flags="S", seq=100, ack=0),
+        Ether() / IPv6(src="2001:db8::2", dst="2001:db8::1")
+        / TCP(sport=9000, dport=50000, flags="SA", seq=200, ack=101),
+        Ether() / IP(src="10.30.0.8", dst="255.255.255.255")
+        / UDP(sport=67, dport=68) / b"dhcp-like",
+        Ether() / IP(src="10.30.0.9", dst="239.0.0.1")
+        / UDP(sport=5353, dport=5353) / b"mdns-like",
+    ]
+    offsets = [0.0, 1.0, 2.0, 2.5, 3.0, 4.0, 5.0, 5.5,
+               6.0, 8.0, 9.0, 12.5, 13.0, 16.0, 17.0, 20.0]
+    for pkt, offset in zip(pkts, offsets, strict=True):
+        pkt.time = float(Decimal("1700000000.0") + Decimal(str(offset)))
+    return pkts
+
+
+@pytest.fixture(scope="module")
+def new_hosts_pcap(tmp_path_factory):
+    """Synthetic capture with late joiners + window boundary cases (#91)."""
+    directory = tmp_path_factory.mktemp("new_hosts")
+    path = directory / "new_hosts_matrix.pcap"
+    wrpcap(str(path), _build_new_hosts_packets())
+    return path
+
+
+_ALL_NEW_HOSTS = frozenset(range(1, 17))
+_NEW_W2_FRAMES = frozenset((1, 2, 3, 5, 6, 7, 8, 9, 11, 13, 15, 16))
+_NEW_W05_FRAMES = frozenset((1, 5, 8, 9, 11, 13, 15, 16))
+NEW_HOSTS_CASES: list[tuple[str, dict, frozenset[int]]] = [
+    ("new_hosts_window_2", {"new_hosts_window_s": 2.0}, _NEW_W2_FRAMES),
+    ("new_hosts_window_half", {"new_hosts_window_s": 0.5}, _NEW_W05_FRAMES),
+    ("new_hosts_window_empty_no_filter", {"new_hosts_window_s": ""}, _ALL_NEW_HOSTS),
+    ("new_hosts_and_port_80", {"new_hosts_window_s": 2.0, "port": "80"},
+     frozenset((1, 2, 3, 8, 9))),
+    ("new_hosts_and_flags_syn_ack",
+     {"new_hosts_window_s": 2.0, "flags": "syn,ack"}, frozenset((2, 9))),
+    ("new_hosts_and_stream_0",
+     {"new_hosts_window_s": 2.0, "stream": 0}, frozenset((1, 2, 3))),
+    ("new_hosts_and_stream_1",
+     {"new_hosts_window_s": 2.0, "stream": 1}, frozenset((8, 9))),
+    ("new_hosts_and_arp_ip",
+     {"new_hosts_window_s": 2.0, "ip": "10.30.0.6"}, frozenset((11,))),
+]
+
+_NEW_HOSTS_CASE_IDS = [case[0] for case in NEW_HOSTS_CASES]
+
+
+@pytest.mark.parametrize("case", NEW_HOSTS_CASES, ids=_NEW_HOSTS_CASE_IDS)
+def test_scapy_contract_on_new_hosts_pcap(case, new_hosts_pcap, monkeypatch):
+    """Fixture contract for the new-hosts window cases, scapy engine only."""
+    case_id, params, expected = case
+    result = _run_engine(new_hosts_pcap, params, "scapy", monkeypatch)
+    indices = {row["packetIndex"] for row in result["packets"]}
+    assert result["total"] == len(indices), f"total/rows mismatch for {case_id}"
+    assert indices == expected, (
+        f"scapy new-hosts contract broken for {case_id}: "
+        f"got {sorted(indices)}, expected {sorted(expected)}"
+    )
+
+
+@pytest.mark.skipif(not _TSHARK_AVAILABLE, reason="tshark not installed")
+@pytest.mark.parametrize("case", NEW_HOSTS_CASES, ids=_NEW_HOSTS_CASE_IDS)
+def test_engine_parity_new_hosts_matrix(case, new_hosts_pcap, monkeypatch):
+    """Both engines must agree on total and row identity for every
+    new_hosts_window_s case (including IPv6/ARP/broadcast frames)."""
+    case_id, params, expected = case
+    tshark_result = _run_engine(new_hosts_pcap, params, "tshark", monkeypatch)
+    scapy_result = _run_engine(new_hosts_pcap, params, "scapy", monkeypatch)
+    assert tshark_result["total"] == scapy_result["total"] == len(expected), (
+        f"total parity broken for {case_id}: "
+        f"tshark={tshark_result['total']} scapy={scapy_result['total']} "
+        f"expected={len(expected)}"
+    )
+    assert _row_identity(tshark_result) == _row_identity(scapy_result), (
+        f"row identity diverges for {case_id}"
+    )
+
+
+@pytest.mark.skipif(not _TSHARK_AVAILABLE, reason="tshark not installed")
+def test_engine_parity_new_hosts_endpoints(new_hosts_pcap, monkeypatch):
+    """/packets/endpoints must reflect the window-filtered frame set
+    identically on both engines (count and endpoint IPs, IPv6 included)."""
+    tshark_result = _run_endpoints(
+        new_hosts_pcap, {"new_hosts_window_s": 2.0}, "tshark", monkeypatch
+    )
+    scapy_result = _run_endpoints(
+        new_hosts_pcap, {"new_hosts_window_s": 2.0}, "scapy", monkeypatch
+    )
+    expected_ips = sorted([
+        "10.30.0.1", "10.30.0.2", "10.30.0.3", "10.30.0.4", "10.30.0.5",
+        "10.30.0.6", "10.30.0.7", "10.30.0.8", "10.30.0.9",
+        "239.0.0.1", "255.255.255.255",
+        "2001:db8::1", "2001:db8::2",
+    ])
+    assert tshark_result["packetCount"] == scapy_result["packetCount"] == 12
+    assert tshark_result["ips"] == scapy_result["ips"] == expected_ips
+
+    tshark_combo = _run_endpoints(
+        new_hosts_pcap, {"new_hosts_window_s": 2.0, "port": "80"},
+        "tshark", monkeypatch,
+    )
+    scapy_combo = _run_endpoints(
+        new_hosts_pcap, {"new_hosts_window_s": 2.0, "port": "80"},
+        "scapy", monkeypatch,
+    )
+    assert tshark_combo["packetCount"] == scapy_combo["packetCount"] == 5
+    assert tshark_combo["ips"] == scapy_combo["ips"] == [
+        "10.30.0.1", "10.30.0.2", "10.30.0.5"
+    ]
+
+
 # ── real-fixture extras (fixture-dependent: skip in CI, value on dev) ────
 
 @pytest.mark.skipif(not _TSHARK_AVAILABLE, reason="tshark not installed")
@@ -558,6 +723,7 @@ def test_engine_parity_on_real_fixture(monkeypatch):
         {"flags": "fin"},
         {"time_from": lo + quarter, "time_to": hi - quarter},
         {"search": "17:03:03:00:69"},  # the fixture's TLS app-data bytes
+        {"new_hosts_window_s": 1.0},  # first frame always matches
     ]
     bogus_cases = [
         {"port": "99999"},

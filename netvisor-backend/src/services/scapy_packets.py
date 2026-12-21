@@ -15,15 +15,17 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from src.logging import get_logger
+from src.services.computed_frames import compute_filtered_frames
+from src.services.new_hosts import compute_first_seen
 from src.services.parser import RawPacket, format_tcp_flags, parse_pcap
 from src.services.search_terms import parse_hex_term, sanitize_search_term
-from src.services.tcp_analysis import match_analysis_frames, parse_analysis_filter
 from src.services.tshark import parse_flag_filter, parse_ip_filter
 
 log = get_logger("scapy_packets")
 
 # ── Parse cache (mtime-keyed) ────────────────────────────────────────────
-_CACHE: dict[str, tuple[float, list[RawPacket], dict[int, int]]] = {}
+# Entry: (mtime, packets, frame->stream map, host->first-seen timestamp)
+_CACHE: dict[str, tuple[float, list[RawPacket], dict[int, int], dict[str, float]]] = {}
 _CACHE_LOCK = threading.Lock()
 _CACHE_MAX = 8
 
@@ -36,30 +38,38 @@ _TCP_LIKE = {"TCP", "HTTP", "HTTPS", "SSH"}
 _FLAG_LETTERS = {"ack": "A", "fin": "F", "psh": "P", "rst": "R", "syn": "S"}
 
 
-def _load(pcap_path: Path) -> tuple[list[RawPacket], dict[int, int]]:
-    """Parse (and cache) the PCAP; return packets + frame→stream map."""
+def _load(pcap_path: Path) -> tuple[list[RawPacket], dict[int, int], dict[str, float]]:
+    """Parse (and cache) the PCAP; return packets, frame→stream map and the
+    per-host first-seen timestamp map."""
     key = str(pcap_path)
     mtime = pcap_path.stat().st_mtime
     with _CACHE_LOCK:
         cached = _CACHE.get(key)
         if cached and cached[0] == mtime:
-            return cached[1], cached[2]
+            return cached[1], cached[2], cached[3]
 
     packets = parse_pcap(pcap_path)
     streams = _compute_streams(packets)
+    first_seen = compute_first_seen(packets)
 
     with _CACHE_LOCK:
         if len(_CACHE) >= _CACHE_MAX:
             for old in list(_CACHE.keys())[: len(_CACHE) - _CACHE_MAX + 1]:
                 _CACHE.pop(old, None)
-        _CACHE[key] = (mtime, packets, streams)
-    return packets, streams
+        _CACHE[key] = (mtime, packets, streams, first_seen)
+    return packets, streams, first_seen
 
 
 def get_cached_packets(pcap_path: Path) -> list[RawPacket]:
-    """Parse (and cache) the PCAP; shared with the tshark analysis pre-pass
-    (computed frame-set filters, issue #43)."""
+    """Parse (and cache) the PCAP; shared with the tshark computed frame-set
+    pre-pass (issues #43/#91)."""
     return _load(pcap_path)[0]
+
+
+def get_cached_host_first_seen(pcap_path: Path) -> dict[str, float]:
+    """Parse (and cache) the per-host first-seen map; shared with the tshark
+    computed frame-set pre-pass (new_hosts_window_s, issue #91)."""
+    return _load(pcap_path)[2]
 
 
 def _compute_streams(packets: list[RawPacket]) -> dict[int, int]:
@@ -222,12 +232,13 @@ def _matches(
     flag_names: list[str] | None = None,
     time_from: float | None = None,
     time_to: float | None = None,
-    analysis_frames: set[int] | None = None,
+    computed_frames: set[int] | None = None,
 ) -> bool:
-    # Computed analysis frame set (issue #43): None = analysis filter not
-    # set; a set (possibly empty) matches exactly those 1-based frame
-    # numbers. tshark applies the identical set via a frame.number clause.
-    if analysis_frames is not None and frame not in analysis_frames:
+    # Computed frame set (issue #43 analysis=, issue #91
+    # new_hosts_window_s=): None = no computed filter; a set (possibly
+    # empty) matches exactly those 1-based frame numbers. tshark applies
+    # the identical set via a frame.number clause.
+    if computed_frames is not None and frame not in computed_frames:
         return False
 
     # Capture-time window (epoch seconds, inclusive bounds) — parity with
@@ -345,10 +356,11 @@ def filter_packets(
     time_from: float | None = None,
     time_to: float | None = None,
     analysis: str | None = None,
+    new_hosts_window_s: float | str | None = None,
     page: int = 1,
     page_size: int = 50,
 ) -> dict:
-    packets, stream_map = _load(pcap_path)
+    packets, stream_map, first_seen = _load(pcap_path)
 
     protocols = (
         {x.strip().upper() for x in protocol.split(",") if x.strip()}
@@ -367,11 +379,14 @@ def filter_packets(
     dst_ports = _parse_ports(dst_port)
     # [] = not set (no flag filtering); validated names only otherwise
     flag_names = parse_flag_filter(flags)
-    # Computed analysis frame set (shared detector, issue #43): None = no
-    # analysis filter; else the exact frames matching the requested names.
-    analysis_names = parse_analysis_filter(analysis)
-    analysis_frames = (
-        match_analysis_frames(packets, analysis_names) if analysis_names else None
+    # Computed frame set (shared detectors, issues #43/#91): None = no
+    # computed filter; else the exact frames matching the requested analysis
+    # names and/or the new-hosts window (intersection).
+    computed_frames = compute_filtered_frames(
+        packets,
+        analysis=analysis,
+        new_hosts_window_s=new_hosts_window_s,
+        first_seen=first_seen,
     )
     # Normalize IPs to CIDR/literal; bogus input → "" (no match) sentinel
     # Parse IP filters (shared classifier); garbage input → ("none","")
@@ -400,7 +415,7 @@ def filter_packets(
             search=search, syn_only=syn_only, rst_only=rst_only,
             flag_names=flag_names,
             time_from=time_from, time_to=time_to,
-            analysis_frames=analysis_frames,
+            computed_frames=computed_frames,
         ):
             filtered.append((frame, p))
 
@@ -435,7 +450,7 @@ def filter_packets(
 
 def get_packet_detail(pcap_path: Path, packet_index: int) -> dict:
     """Layered dissection from cached parse (less rich than tshark -V)."""
-    packets, stream_map = _load(pcap_path)
+    packets, stream_map, _ = _load(pcap_path)
     pkt = next((p for p in packets if p.index + 1 == packet_index), None)
     if pkt is None:
         raise FileNotFoundError(f"Packet {packet_index} not found")
@@ -629,7 +644,7 @@ def get_packet_detail(pcap_path: Path, packet_index: int) -> dict:
 
 
 def get_stream_endpoints(pcap_path: Path, stream: int) -> dict:
-    packets, stream_map = _load(pcap_path)
+    packets, stream_map, _ = _load(pcap_path)
     ips: set[str] = set()
     count = 0
     for p in packets:

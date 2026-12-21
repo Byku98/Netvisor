@@ -128,6 +128,9 @@ const dict = {
     presetRetransmissions: "Errors / retransmissions",
     presetRetransmissionsDesc:
       "Shows TCP segments retransmitted in the same stream direction — resent data, duplicate payloads, repeated SYN or FIN. Usually a sign of packet loss or network trouble.",
+    presetNewHosts: "New hosts",
+    presetNewHostsDesc:
+      "Shows traffic from hosts still within 30 seconds of their first packet in the capture — catches late joiners that appear mid-capture.",
 
     applyFilters: "Apply Filters",
     filtersApplied: "Filters Applied",
@@ -572,6 +575,9 @@ const dict = {
     presetRetransmissions: "Błędy / retransmisje",
     presetRetransmissionsDesc:
       "Pokazuje segmenty TCP przesyłane ponownie w tym samym kierunku strumienia — powtórzone dane, duplikaty, powtórzone pakiety SYN lub FIN. Zwykle oznacza utratę pakietów lub problemy w sieci.",
+    presetNewHosts: "Nowe hosty",
+    presetNewHostsDesc:
+      "Pokazuje ruch hostów w ciągu 30 sekund od ich pierwszego pakietu w nagraniu — wyłapuje hosty pojawiające się w trakcie nagrania.",
 
     applyFilters: "Zastosuj filtry",
     filtersApplied: "Filtry zastosowane",

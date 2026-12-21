@@ -119,6 +119,7 @@ export function useGraphState(topology: TopologyResponse | undefined) {
     if (filters.synOnly) count++;
     if (filters.rstOnly) count++;
     if (filters.analysis.length > 0) count++;
+    if (filters.newHostsWindowS != null) count++;
     return count;
   }, [filters]);
 

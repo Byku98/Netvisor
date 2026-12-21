@@ -127,6 +127,16 @@ describe("useGraphState", () => {
     expect(result.current.filteredElements.nodes).toHaveLength(3);
   });
 
+  it("counts an active new-hosts window filter", () => {
+    act(() => {
+      useUiStore.getState().setFilters({ newHostsWindowS: 30 });
+    });
+
+    const { result } = renderHook(() => useGraphState(topology));
+    expect(result.current.activeFilterCount).toBe(1);
+    expect(result.current.filteredElements.nodes).toHaveLength(3);
+  });
+
   it("keeps a node that has traffic outside the excluded protocol set", () => {
     act(() => {
       useUiStore.getState().setFilters({ excludedProtocols: ["DNS"] });

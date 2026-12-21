@@ -16,6 +16,7 @@ from src.schemas.topology import (
     SessionRenameRequest,
     TopologyResponse,
 )
+from src.services.new_hosts import parse_new_hosts_window
 from src.services.packet_source import (
     filter_packets,
     get_filter_endpoints,
@@ -348,6 +349,14 @@ def get_packets(
             "range in the same stream direction"
         ),
     ),
+    new_hosts_window_s: str | None = Query(
+        None,
+        description=(
+            "New-hosts window in seconds (positive float; absent = off): "
+            "matches packets where at least one endpoint is within the "
+            "window after its first packet in the capture"
+        ),
+    ),
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=500),
     db: DbSession = Depends(get_db),
@@ -362,6 +371,7 @@ def get_packets(
     try:
         parse_flag_filter(flags)
         parse_analysis_filter(analysis)
+        new_hosts_window = parse_new_hosts_window(new_hosts_window_s)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from None
 
@@ -406,6 +416,7 @@ def get_packets(
             time_from=time_from,
             time_to=time_to,
             analysis=analysis,
+            new_hosts_window_s=new_hosts_window,
             page=page,
             page_size=page_size,
         )
@@ -502,6 +513,14 @@ def get_filtered_endpoints(
             "range in the same stream direction"
         ),
     ),
+    new_hosts_window_s: str | None = Query(
+        None,
+        description=(
+            "New-hosts window in seconds (positive float; absent = off): "
+            "matches packets where at least one endpoint is within the "
+            "window after its first packet in the capture"
+        ),
+    ),
     db: DbSession = Depends(get_db),
 ):
     """Unique endpoint IPs of the packets matching the current filters —
@@ -511,6 +530,7 @@ def get_filtered_endpoints(
     try:
         parse_flag_filter(flags)
         parse_analysis_filter(analysis)
+        new_hosts_window = parse_new_hosts_window(new_hosts_window_s)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from None
 
@@ -544,6 +564,7 @@ def get_filtered_endpoints(
             time_from=time_from,
             time_to=time_to,
             analysis=analysis,
+            new_hosts_window_s=new_hosts_window,
         )
     except TimeoutError:
         raise HTTPException(status_code=504, detail="tshark timed out") from None

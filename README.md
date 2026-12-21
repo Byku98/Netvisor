@@ -297,9 +297,10 @@ a readout shows how many packet filters are active).
   scans (SYN), Rejected (RST), Web browsing (DNS + HTTP + TLS/HTTPS;
   label adapts to the engine — scapy shows HTTPS, tshark shows TLS), and
   Errors / retransmissions (TCP segments retransmitted in the same stream
-  direction — one shared detector on both engines). Active presets show
-  their concrete filter expression; presets that can't match the loaded
-  capture are greyed out with a reason.
+  direction — one shared detector on both engines), and New hosts (hosts
+  still within 30 s of their first packet in the capture — catches late
+  joiners). Active presets show their concrete filter expression; presets
+  that can't match the loaded capture are greyed out with a reason.
 - ✅ **Timeline filtering** — From / To / Around ± N seconds (default 5);
   click a packet's **Arrival Time** to pre-fill (From here / To here /
   ± N around); clock-time inputs handle captures that cross midnight.

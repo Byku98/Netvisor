@@ -112,6 +112,8 @@ export async function fetchPackets(
     flags?: string[];
     /** Computed TCP analysis filters (e.g. "retransmissions"; OR within). */
     analysis?: string[];
+    /** New-hosts window in seconds (positive; absent = off). */
+    newHostsWindowS?: number;
     /** Time-window bounds — epoch seconds UTC (independently omissible). */
     timeFrom?: number;
     timeTo?: number;
@@ -137,6 +139,7 @@ export async function fetchPackets(
   if (options.rstOnly) params.set("rst_only", "true");
   if (options.flags?.length) params.set("flags", options.flags.join(","));
   if (options.analysis?.length) params.set("analysis", options.analysis.join(","));
+  if (options.newHostsWindowS != null) params.set("new_hosts_window_s", String(options.newHostsWindowS));
   if (options.timeFrom != null) params.set("time_from", String(options.timeFrom));
   if (options.timeTo != null) params.set("time_to", String(options.timeTo));
   if (options.page) params.set("page", String(options.page));
@@ -186,6 +189,7 @@ export async function fetchPacketEndpoints(
   if (o.rstOnly) params.set("rst_only", "true");
   if (options.flags?.length) params.set("flags", options.flags.join(","));
   if (options.analysis?.length) params.set("analysis", options.analysis.join(","));
+  if (o.newHostsWindowS != null) params.set("new_hosts_window_s", String(o.newHostsWindowS));
   if (o.timeFrom != null) params.set("time_from", String(o.timeFrom));
   if (o.timeTo != null) params.set("time_to", String(o.timeTo));
 

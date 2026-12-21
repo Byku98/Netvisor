@@ -477,6 +477,25 @@ Packet filter query params (BOTH /packets and /packets/endpoints):
   retransmission). ANDs with every other filter type (different types
   AND; comma lists within one type OR). `/packets/endpoints` reflects the
   analysis-filtered frame set.
+- new_hosts_window_s (issue #91 — computed new-hosts frame-set filter;
+  BOTH routes and BOTH engines): a finite positive number of seconds
+  (float). Absent/empty → no filtering; non-positive, non-numeric or
+  non-finite (nan/inf) → 400 naming the constraint (same convention as
+  `flags`/`analysis`). A host is any packet endpoint (IPv4/IPv6 address,
+  ARP protocol address, broadcast/multicast address included) and is `new`
+  for W seconds after its FIRST packet in the capture:
+  `first_seen[host]` = minimum packet timestamp over every packet where the
+  host appears as an endpoint, and a packet matches when AT LEAST ONE
+  endpoint satisfies `packet.timestamp - first_seen[endpoint] <= W`
+  (boundary inclusive). This catches late joiners anywhere in the capture,
+  not only at the start; a capture that starts mid-conversation first-sees
+  every host at its first captured packet (all hosts new at t0 — expected
+  by this definition). Multiple packets from the same new host match while
+  it stays inside the window; packets whose endpoints are both older than
+  the window are excluded. ANDs with every other filter type; composes
+  with `analysis=` as an intersection of computed frame sets.
+  `/packets/endpoints` reflects the filtered frame set. No backend default
+  (the FE quick filter passes 30s; param absent = off).
 - page, page_size
 - `search` semantics (BOTH engines, shared sanitizer in
   src/services/search_terms.py): one case-insensitive substring term,
@@ -509,6 +528,17 @@ Engine parity rules (tshark vs scapy — MUST stay identical):
   heuristics). The parity fixture/oracle pins `retransmissions` against
   tshark's `tcp.analysis.retransmission` on a synthetic retransmission
   capture.
+- new_hosts_window_s= filters (issue #91) are COMPUTED frame-set filters on
+  the same machinery: one shared Python first-seen detector
+  (`src/services/new_hosts.py`) runs over the parsed packet list and both
+  engines apply the exact same 1-based frame number set (tshark via the
+  same explicit `frame.number==...` clause, empty set → `frame.number==0`;
+  scapy via the precomputed set), so parity holds by construction. The
+  combined computed set is the INTERSECTION of every requested computed
+  filter (`analysis=` and/or `new_hosts_window_s=`).
+- IPv6 endpoints are read on both engines: the tshark row/endpoint field
+  extraction falls back to `ipv6.src` / `ipv6.dst` when there is no IPv4
+  layer (same pattern as the ARP protocol-address fallback).
 - Parity regressions = the recurring bug class; test BOTH engines on the SAME pcap
 
 Cytoscape-compatible topology response: {session_id, elements:{nodes,edges},

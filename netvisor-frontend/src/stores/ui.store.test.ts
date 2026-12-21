@@ -47,6 +47,17 @@ describe("ui store", () => {
     expect(useUiStore.getState().filters.analysis).toEqual([]);
   });
 
+  it("keeps the new-hosts window off by default and clears it on reset", () => {
+    const store = useUiStore.getState();
+    expect(store.filters.newHostsWindowS).toBeNull();
+
+    store.setFilters({ newHostsWindowS: 30 });
+    expect(useUiStore.getState().filters.newHostsWindowS).toBe(30);
+
+    useUiStore.getState().reset();
+    expect(useUiStore.getState().filters.newHostsWindowS).toBeNull();
+  });
+
   it("selecting a node clears edge and packet selection; unfollow clears stream focus", () => {
     useUiStore.getState().setSelectedEdge("e1");
     useUiStore.getState().setSelectedPacket(7, 2);

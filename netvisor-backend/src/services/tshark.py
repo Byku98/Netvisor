@@ -672,6 +672,8 @@ def filter_packets(
         "frame.len",
         "_ws.col.Info",
         "tcp.stream",
+        "ipv6.src",
+        "ipv6.dst",
     ]
 
     cmd = [tshark, "-r", str(pcap_path), "-T", "fields"]
@@ -727,10 +729,14 @@ def filter_packets(
             # (sender/target), matching what the scapy parser provides
             arp_src = parts[4].strip('"') if parts[4] else ""
             arp_dst = parts[5].strip('"') if parts[5] else ""
+            # IPv6 has no IPv4 layer — fall back to the IPv6 addresses
+            # (matching what the scapy parser provides)
+            ipv6_src = parts[14].strip('"') if len(parts) > 14 else ""
+            ipv6_dst = parts[15].strip('"') if len(parts) > 15 else ""
             if not src_ip:
-                src_ip = arp_src
+                src_ip = arp_src or ipv6_src
             if not dst_ip:
-                dst_ip = arp_dst
+                dst_ip = arp_dst or ipv6_dst
             tcp_src = parts[6].strip('"') if parts[6] else ""
             tcp_dst = parts[7].strip('"') if parts[7] else ""
             udp_src = parts[8].strip('"') if parts[8] else ""
@@ -927,6 +933,7 @@ def get_filter_endpoints(
         "-T", "fields",
         "-e", "ip.src", "-e", "ip.dst",
         "-e", "arp.src.proto_ipv4", "-e", "arp.dst.proto_ipv4",
+        "-e", "ipv6.src", "-e", "ipv6.dst",
     ]
     if display_filter:
         cmd.extend(["-Y", display_filter])
@@ -957,10 +964,11 @@ def get_filter_endpoints(
             continue
         packet_count += 1
         parts = line.split("|")
-        if len(parts) >= 4:
-            # ARP has no IP layer — use its protocol addresses (sender/target)
-            src = parts[0].strip() or parts[2].strip()
-            dst = parts[1].strip() or parts[3].strip()
+        if len(parts) >= 6:
+            # ARP has no IP layer — use its protocol addresses (sender/target);
+            # IPv6 has no IPv4 layer — use its IPv6 addresses
+            src = parts[0].strip() or parts[2].strip() or parts[4].strip()
+            dst = parts[1].strip() or parts[3].strip() or parts[5].strip()
             for ip in (src, dst):
                 if ip:
                     ips.add(ip)
