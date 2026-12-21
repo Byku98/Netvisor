@@ -9,9 +9,12 @@ e.g. shared hosting under Passenger).
 
 import logging
 import sys
+from logging.handlers import RotatingFileHandler
 
 import pytest
+from pydantic import ValidationError
 
+from src import logging as logging_module
 from src.config import Settings, settings
 from src.logging import setup_logging
 
@@ -97,3 +100,151 @@ def test_log_stdout_env_var_parsing(monkeypatch):
     assert Settings(_env_file=None).log_stdout is True
     monkeypatch.delenv("NETVISOR_LOG_STDOUT", raising=False)
     assert Settings(_env_file=None).log_stdout is True
+
+
+# ── Size-based rotation (issue #31) ─────────────────────────────────────
+
+
+def _file_handlers(root: logging.Logger) -> list[logging.FileHandler]:
+    return [h for h in root.handlers if isinstance(h, logging.FileHandler)]
+
+
+def _close_file_handlers(root: logging.Logger) -> None:
+    for handler in _file_handlers(root):
+        handler.close()
+
+
+def test_file_handler_is_rotating_with_configured_limits(clean_root_logger, monkeypatch, tmp_path):
+    """The file handler is a RotatingFileHandler wired to
+    NETVISOR_LOG_MAX_BYTES / NETVISOR_LOG_BACKUP_COUNT."""
+    monkeypatch.setattr(settings, "log_stdout", False)
+    monkeypatch.setattr(settings, "log_max_bytes", 4096)
+    monkeypatch.setattr(settings, "log_backup_count", 3)
+    monkeypatch.setattr(logging_module, "LOG_DIR", tmp_path)
+    setup_logging()
+    handlers = _file_handlers(clean_root_logger)
+    assert len(handlers) == 1
+    handler = handlers[0]
+    assert isinstance(handler, RotatingFileHandler)
+    assert handler.maxBytes == 4096
+    assert handler.backupCount == 3
+    assert handler.baseFilename == str(tmp_path / "netvisor.log")
+    assert handler.level == logging.DEBUG
+
+
+def test_log_file_rolls_over_at_max_bytes(clean_root_logger, monkeypatch, tmp_path):
+    """Real rollover in a temp dir: writing past max_bytes produces .1/.2
+    backups and never more than backup_count of them."""
+    monkeypatch.setattr(settings, "log_stdout", False)
+    monkeypatch.setattr(settings, "log_max_bytes", 500)
+    monkeypatch.setattr(settings, "log_backup_count", 2)
+    monkeypatch.setattr(logging_module, "LOG_DIR", tmp_path)
+    setup_logging(level=logging.INFO)
+    try:
+        logger = logging.getLogger("netvisor.rotation-test")
+        for i in range(60):
+            logger.info("rotation line %03d %s", i, "x" * 40)
+    finally:
+        _close_file_handlers(clean_root_logger)
+    log_file = tmp_path / "netvisor.log"
+    assert log_file.exists()
+    assert (tmp_path / "netvisor.log.1").exists()
+    assert (tmp_path / "netvisor.log.2").exists()
+    assert not (tmp_path / "netvisor.log.3").exists()
+    assert log_file.stat().st_size <= 500
+    assert (tmp_path / "netvisor.log.1").stat().st_size <= 500
+
+
+def test_zero_max_bytes_disables_rollover(clean_root_logger, monkeypatch, tmp_path):
+    """max_bytes = 0 keeps the pre-#31 unbounded single-file behavior —
+    RotatingFileHandler with maxBytes 0 never rolls over."""
+    monkeypatch.setattr(settings, "log_stdout", False)
+    monkeypatch.setattr(settings, "log_max_bytes", 0)
+    monkeypatch.setattr(settings, "log_backup_count", 2)
+    monkeypatch.setattr(logging_module, "LOG_DIR", tmp_path)
+    setup_logging(level=logging.INFO)
+    try:
+        logger = logging.getLogger("netvisor.rotation-off-test")
+        for i in range(60):
+            logger.info("no-rotation line %03d %s", i, "y" * 40)
+    finally:
+        _close_file_handlers(clean_root_logger)
+    log_file = tmp_path / "netvisor.log"
+    assert log_file.stat().st_size > 1000
+    assert not (tmp_path / "netvisor.log.1").exists()
+
+
+# ── Log level knob (issue #31) ──────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("DEBUG", "DEBUG"),
+        ("info", "INFO"),
+        ("Warning", "WARNING"),
+        ("error", "ERROR"),
+        ("critical", "CRITICAL"),
+    ],
+)
+def test_log_level_env_parsed_case_insensitively(monkeypatch, raw, expected):
+    monkeypatch.setenv("NETVISOR_LOG_LEVEL", raw)
+    assert Settings(_env_file=None).log_level == expected
+
+
+def test_log_level_invalid_value_fails_loudly(monkeypatch):
+    """A typo'd level fails the settings load instead of silently falling
+    back to DEBUG."""
+    monkeypatch.setenv("NETVISOR_LOG_LEVEL", "verbose")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
+
+
+def test_setup_logging_honors_log_level_setting(clean_root_logger, monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "log_stdout", False)
+    monkeypatch.setattr(settings, "log_level", "warning")
+    monkeypatch.setattr(logging_module, "LOG_DIR", tmp_path)
+    setup_logging()
+    assert clean_root_logger.level == logging.WARNING
+    for handler in _file_handlers(clean_root_logger):
+        assert handler.level == logging.WARNING
+
+
+def test_setup_logging_explicit_level_overrides_setting(clean_root_logger, monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "log_stdout", False)
+    monkeypatch.setattr(settings, "log_level", "ERROR")
+    monkeypatch.setattr(logging_module, "LOG_DIR", tmp_path)
+    setup_logging(level=logging.INFO)
+    assert clean_root_logger.level == logging.INFO
+    for handler in _file_handlers(clean_root_logger):
+        assert handler.level == logging.INFO
+
+
+# ── Rotation knob validation (issue #31) ────────────────────────────────
+
+
+def test_log_rotation_env_overrides(monkeypatch):
+    monkeypatch.setenv("NETVISOR_LOG_MAX_BYTES", "1048576")
+    monkeypatch.setenv("NETVISOR_LOG_BACKUP_COUNT", "2")
+    s = Settings(_env_file=None)
+    assert s.log_max_bytes == 1048576
+    assert s.log_backup_count == 2
+
+
+def test_log_max_bytes_zero_is_allowed(monkeypatch):
+    monkeypatch.setenv("NETVISOR_LOG_MAX_BYTES", "0")
+    assert Settings(_env_file=None).log_max_bytes == 0
+
+
+@pytest.mark.parametrize("raw", ["-1", "not-a-number"])
+def test_log_max_bytes_invalid_fails_loudly(monkeypatch, raw):
+    monkeypatch.setenv("NETVISOR_LOG_MAX_BYTES", raw)
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
+
+
+@pytest.mark.parametrize("raw", ["0", "-1", "not-a-number"])
+def test_log_backup_count_invalid_fails_loudly(monkeypatch, raw):
+    monkeypatch.setenv("NETVISOR_LOG_BACKUP_COUNT", raw)
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)

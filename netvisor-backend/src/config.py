@@ -54,6 +54,9 @@ _DERIVED_PATHS: dict[str, str] = {
 _BLANK_AS_UNSET_FIELDS = (
     "base_dir",
     "log_dir",
+    "log_level",
+    "log_max_bytes",
+    "log_backup_count",
     "cookie_secure",
     "cookie_samesite",
     "anon_retention_hours",
@@ -170,6 +173,52 @@ class Settings(BaseSettings):
     # stdout into the web server's error log). The file handler is
     # unaffected and always active.
     log_stdout: bool = True
+
+    # Root log level (issue #31 — the level was hardcoded to DEBUG). One of
+    # DEBUG/INFO/WARNING/ERROR/CRITICAL, case-insensitive; an invalid value
+    # fails the settings load loudly. Default DEBUG preserves the historical
+    # behavior.
+    log_level: str = "DEBUG"
+
+    # Size-based log rotation (issue #31): netvisor.log rolls over at
+    # log_max_bytes and keeps log_backup_count rotated backups
+    # (netvisor.log.1 .. .N), bounding total log storage at roughly
+    # (backup_count + 1) * max_bytes — defaults 10 MiB x 5 backups give a
+    # ~60 MiB cap on the 1 Gi netvisor-logs PVC. log_max_bytes = 0 disables
+    # rotation rollover (pre-#31 unbounded single-file behavior). Negative
+    # values and log_backup_count < 1 fail the settings load loudly.
+    log_max_bytes: int = 10 * 1024 * 1024  # 10 MiB
+    log_backup_count: int = 5
+
+    @field_validator("log_level")
+    @classmethod
+    def _validate_log_level(cls, value: str) -> str:
+        normalized = value.strip().upper()
+        if normalized not in ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"):
+            raise ValueError(
+                "NETVISOR_LOG_LEVEL must be one of DEBUG, INFO, WARNING, "
+                "ERROR, CRITICAL"
+            )
+        return normalized
+
+    @field_validator("log_max_bytes")
+    @classmethod
+    def _validate_log_max_bytes(cls, value: int) -> int:
+        if value < 0:
+            raise ValueError(
+                "NETVISOR_LOG_MAX_BYTES must be >= 0 (0 disables rotation)"
+            )
+        return value
+
+    @field_validator("log_backup_count")
+    @classmethod
+    def _validate_log_backup_count(cls, value: int) -> int:
+        if value < 1:
+            raise ValueError(
+                "NETVISOR_LOG_BACKUP_COUNT must be >= 1 "
+                "(use NETVISOR_LOG_MAX_BYTES=0 to disable rotation)"
+            )
+        return value
 
     # Upload limit — override via NETVISOR_MAX_UPLOAD_BYTES env (deployment-
     # configurable: Docker/K8s can raise it for fat-pipe environments).

@@ -2,6 +2,22 @@
 
 All notable changes to NetVisor. Format: keep-a-changelog; semver tags.
 
+## Unreleased
+
+### Fixed
+
+- **Bounded, rotating server log (#31)**: `logs/netvisor.log` now uses a
+  size-based `RotatingFileHandler` — rolls over at `NETVISOR_LOG_MAX_BYTES`
+  (default 10 MiB) and keeps `NETVISOR_LOG_BACKUP_COUNT` backups (default 5,
+  ~60 MiB total cap on the 1 Gi `netvisor-logs` PVC; `0` max bytes disables
+  rotation, restoring the old unbounded single-file behavior). The root log
+  level is configurable via `NETVISOR_LOG_LEVEL`
+  (`DEBUG|INFO|WARNING|ERROR|CRITICAL`, case-insensitive; an invalid value
+  fails startup loudly; default `DEBUG` preserves current behavior). Rotation
+  is single-process (stdlib handler): current deployments run one process per
+  instance; forked Passenger workers can at worst drop lines during a
+  concurrent rollover. No database migration.
+
 ## v1.18.0 — 2026-12-18
 
 > **DATABASE MIGRATIONS**: none.

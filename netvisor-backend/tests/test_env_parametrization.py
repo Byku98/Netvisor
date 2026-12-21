@@ -52,6 +52,9 @@ def test_new_settings_defaults(clean_path_env):
     assert settings.tshark_path == ""
     assert settings.mergecap_path == ""
     assert settings.log_dir == Path(config_module.__file__).resolve().parent.parent / "logs"
+    assert settings.log_level == "DEBUG"
+    assert settings.log_max_bytes == 10 * 1024 * 1024
+    assert settings.log_backup_count == 5
 
 
 def test_unset_env_keeps_historical_derived_paths(clean_path_env):
@@ -92,6 +95,9 @@ def test_blank_env_pins_load_as_defaults(clean_path_env, monkeypatch):
         "NETVISOR_COOKIE_SAMESITE",
         "NETVISOR_ANON_RETENTION_HOURS",
         "NETVISOR_LOG_DIR",
+        "NETVISOR_LOG_LEVEL",
+        "NETVISOR_LOG_MAX_BYTES",
+        "NETVISOR_LOG_BACKUP_COUNT",
         "NETVISOR_TSHARK_PATH",
         "NETVISOR_MERGECAP_PATH",
     ]:
@@ -103,6 +109,9 @@ def test_blank_env_pins_load_as_defaults(clean_path_env, monkeypatch):
     assert s.tshark_path == ""
     assert s.mergecap_path == ""
     assert s.log_dir == Path(config_module.__file__).resolve().parent.parent / "logs"
+    assert s.log_level == "DEBUG"
+    assert s.log_max_bytes == 10 * 1024 * 1024
+    assert s.log_backup_count == 5
 
 
 # ── Derived-path env overrides (issue #46: base_dir must relocate the
@@ -266,6 +275,17 @@ def test_find_mergecap_blank_env_falls_back_to_auto_detect(monkeypatch):
 def test_log_dir_env_override(clean_path_env, monkeypatch, tmp_path):
     monkeypatch.setenv("NETVISOR_LOG_DIR", str(tmp_path / "var" / "log"))
     assert Settings(_env_file=None).log_dir == tmp_path / "var" / "log"
+
+
+def test_log_level_and_rotation_env_overrides(monkeypatch):
+    """Issue #31 knobs are standalone NETVISOR_* overrides."""
+    monkeypatch.setenv("NETVISOR_LOG_LEVEL", "info")
+    monkeypatch.setenv("NETVISOR_LOG_MAX_BYTES", "2097152")
+    monkeypatch.setenv("NETVISOR_LOG_BACKUP_COUNT", "3")
+    s = Settings(_env_file=None)
+    assert s.log_level == "INFO"
+    assert s.log_max_bytes == 2097152
+    assert s.log_backup_count == 3
 
 
 def test_logging_module_uses_settings_log_dir():

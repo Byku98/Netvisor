@@ -3,6 +3,7 @@
 import io
 import logging
 import sys
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from src.config import settings
@@ -14,8 +15,14 @@ LOG_DIR = Path(settings.log_dir)
 LOG_DIR.mkdir(parents=True, exist_ok=True)
 
 
-def setup_logging(level: int = logging.DEBUG) -> None:
-    """Configure root logger with console + file handlers."""
+def setup_logging(level: int | None = None) -> None:
+    """Configure root logger with console + rotating file handlers.
+
+    level: explicit override for tests/callers; None (the default) resolves
+    NETVISOR_LOG_LEVEL (Settings.log_level, default DEBUG).
+    """
+    if level is None:
+        level = logging.getLevelNamesMapping()[settings.log_level.strip().upper()]
 
     fmt = logging.Formatter(
         "%(asctime)s | %(levelname)-8s | %(name)-24s | %(message)s",
@@ -47,8 +54,19 @@ def setup_logging(level: int = logging.DEBUG) -> None:
         console.setFormatter(fmt)
         root.addHandler(console)
 
-    # File handler — persistent log
-    file_handler = logging.FileHandler(LOG_DIR / "netvisor.log", encoding="utf-8")
+    # File handler — persistent log. Size-based rotation (issue #31) keeps
+    # the k8s netvisor-logs PVC bounded: netvisor.log rolls over at
+    # log_max_bytes and keeps log_backup_count backups (netvisor.log.1..N).
+    # maxBytes=0 disables rollover (unbounded single file). The stdlib
+    # RotatingFileHandler is single-process — current deployments run one
+    # process per instance; forked workers (shared hosting Passenger) share
+    # the name, so a concurrent rollover can at worst drop lines.
+    file_handler = RotatingFileHandler(
+        LOG_DIR / "netvisor.log",
+        maxBytes=settings.log_max_bytes,
+        backupCount=settings.log_backup_count,
+        encoding="utf-8",
+    )
     file_handler.setLevel(level)
     file_handler.setFormatter(fmt)
     root.addHandler(file_handler)

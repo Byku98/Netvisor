@@ -112,6 +112,13 @@ services:
       # image's own non-root dir. Redirect only together with a matching
       # writable mount:
       # NETVISOR_LOG_DIR: ${NETVISOR_LOG_DIR:-/app/logs}
+      # Size-based rotation (issue #31) bounds the file: roll at
+      # NETVISOR_LOG_MAX_BYTES (default 10485760 = 10 MiB) and keep
+      # NETVISOR_LOG_BACKUP_COUNT backups (default 5 -> ~60 MiB cap):
+      # NETVISOR_LOG_MAX_BYTES: ${NETVISOR_LOG_MAX_BYTES:-10485760}
+      # NETVISOR_LOG_BACKUP_COUNT: ${NETVISOR_LOG_BACKUP_COUNT:-5}
+      # Root log level (DEBUG|INFO|WARNING|ERROR|CRITICAL, default DEBUG):
+      # NETVISOR_LOG_LEVEL: ${NETVISOR_LOG_LEVEL:-DEBUG}
 
       # ── Google OAuth (optional) ──
       # OAuth 2.0 Client ID (token-verification flow — no client secret).

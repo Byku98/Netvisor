@@ -89,7 +89,13 @@ running version is visible at `/api/config`) before switching compose files.
   volume paths and `/app/logs` are writable.
 - **Logging** — logs stream to **stdout** by default (`docker logs` works out
   of the box) and are also written to `/app/logs` inside the container
-  (relocatable via `NETVISOR_LOG_DIR`).
+  (relocatable via `NETVISOR_LOG_DIR`), with **size-based rotation**:
+  `netvisor.log` rolls over at `NETVISOR_LOG_MAX_BYTES` (default 10 MiB) and
+  keeps `NETVISOR_LOG_BACKUP_COUNT` backups (default 5 -> ~60 MiB cap). The
+  root level is `NETVISOR_LOG_LEVEL` (default `DEBUG`). Rotation uses the
+  single-process stdlib handler — current deployments run one process per
+  instance; forked shared-hosting workers can at worst drop lines during a
+  concurrent rollover.
   `NETVISOR_LOG_STDOUT=false` turns the stdout stream off — only needed on
   hosts where stdout is not a real log surface (e.g. shared hosting, see
   [docs/DEPLOY_SHARED_HOSTING.md](docs/DEPLOY_SHARED_HOSTING.md) §4).
@@ -182,7 +188,11 @@ What's inside (`kubectl apply -f` order):
   (`X-Forwarded-Proto`) is what makes login cookies `Secure`.
 - **Logging** — logs stream to **stdout** by default, so `kubectl logs` works
   out of the box; they are also written to `/app/logs`, persisted on the
-  `netvisor-logs` PVC for retention/forensics across pod restarts. The
+  `netvisor-logs` PVC for retention/forensics across pod restarts. The file
+  is size-rotated (`NETVISOR_LOG_MAX_BYTES` default 10 MiB x
+  `NETVISOR_LOG_BACKUP_COUNT` default 5, ~60 MiB cap), so the 1Gi PVC stays
+  bounded; set `NETVISOR_LOG_LEVEL` (default `DEBUG`) to quiet it further.
+  Rotation is single-process (the deployment runs one process). The
   `NETVISOR_LOG_STDOUT=false` escape hatch exists for hosts where stdout is
   not a real log surface — not needed in Kubernetes.
 
@@ -554,6 +564,9 @@ practice):
 | `NETVISOR_COOKIE_SAMESITE` | `lax` | `SameSite` attribute for both cookies: `lax` \| `none` \| `strict` (browsers compare case-insensitively). An invalid value fails the startup loudly — a deploy-time misconfiguration is never silently ignored |
 | `NETVISOR_ANON_RETENTION_HOURS` | `24` | How long anonymous sessions live — the upload-side cookie max-age and the row expiry derive from this single value. `0` would expire anonymous sessions at the next request; account sessions never expire regardless |
 | `NETVISOR_LOG_DIR` | `<backend>/logs` (`/app/logs` in the image) | Server-side log file dir (`netvisor.log`), independent of the data root. Must be writable — the image creates and mounts `/app/logs` on its own volume |
+| `NETVISOR_LOG_LEVEL` | `DEBUG` | Root log level: `DEBUG` \| `INFO` \| `WARNING` \| `ERROR` \| `CRITICAL` (case-insensitive). An invalid value fails startup loudly |
+| `NETVISOR_LOG_MAX_BYTES` | `10485760` (10 MiB) | Size-based rotation threshold for `netvisor.log`, bytes. `0` disables rollover (unbounded single file). Rotation is single-process — current deployments run one process per instance; forked shared-hosting workers can at worst drop lines during a concurrent rollover |
+| `NETVISOR_LOG_BACKUP_COUNT` | `5` | Rotated backups kept (`netvisor.log.1` … `.N`); the defaults cap total log storage at ~60 MiB. Must be >= 1 |
 | `NETVISOR_TSHARK_PATH` | *(auto)* | Explicit tshark binary path for hosts where it lives outside `PATH` and the standard install locations. Empty = auto-detect (the UI badge shows the active engine either way) |
 | `NETVISOR_MERGECAP_PATH` | *(auto)* | Explicit mergecap binary path (same auto-detect fallback; mergecap ships next to tshark). Empty = auto-detect; without either, multi-file uploads use the pure-scapy streaming merge |
 

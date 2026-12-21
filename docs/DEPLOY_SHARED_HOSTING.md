@@ -74,6 +74,10 @@ NETVISOR_LOG_STDOUT=false
 Without it, every log line also streams to stdout, which Passenger pipes
 into the LiteSpeed error log (the pipe can close mid-write → BrokenPipe
 spam). The file log (`logs/netvisor.log`) is unaffected by the toggle.
+It now rotates by size (`NETVISOR_LOG_MAX_BYTES`, default 10 MiB, keeping
+`NETVISOR_LOG_BACKUP_COUNT` default 5 backups — see the README env table);
+the stdlib rotation handler is single-process, so forked Passenger workers
+can at worst lose lines during a concurrent rollover.
 
 ## 5. Restart and test
 
@@ -100,7 +104,9 @@ Then open `https://netvisor.tomaszbyczek.pl` — upload `test_drop.pcapng`.
 - **Logs** — `~/netvisor/logs/netvisor.log` (writable home dir, fine).
   Since v1.15.0 the app also writes to stdout by default — set
   `NETVISOR_LOG_STDOUT=false` in `/backend/.env` (see §4) to keep it
-  file-only here. No rotation yet — keep an eye on the file size.
+  file-only here. Size-based rotation bounds the file to ~60 MiB by default
+  (single-process handler — forked Passenger workers can at worst drop lines
+  during a concurrent rollover).
 
 ## External database (optional)
 

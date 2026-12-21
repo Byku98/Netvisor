@@ -65,9 +65,11 @@ spec:
 # Application logs (issue #12): setup_logging() writes /app/logs/netvisor.log.
 # Without a volume that file lived in the container's writable layer and was
 # destroyed by every OOM/crash restart — the POC lost the very evidence it
-# needed for its own crash-loop investigation. Text logs are tiny by nature;
-# 1Gi is generous headroom. Logs ALSO stream to stdout (kubectl logs) — this
-# PVC exists for retention/forensics, not as the primary log surface.
+# needed for its own crash-loop investigation. Since issue #31 the file is
+# size-rotated (NETVISOR_LOG_MAX_BYTES default 10 MiB x
+# NETVISOR_LOG_BACKUP_COUNT default 5 backups = ~60 MiB cap), so the 1Gi PVC
+# stays bounded. Logs ALSO stream to stdout (kubectl logs) — this PVC exists
+# for retention/forensics, not as the primary log surface.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
