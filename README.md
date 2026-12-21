@@ -315,8 +315,14 @@ a readout shows how many packet filters are active).
 
 ### Packet drill-down
 
-- ✅ Packet table with colored rows and infinite scroll
-- ✅ Full **dissection tree** per packet + hex payload dump
+- ✅ Packet table with colored rows, infinite scroll and a **Load more**
+  fallback; clicking a graph node lists **all packets on either side** (both
+  directions) with Load more reaching the rest of large captures
+- ✅ Full **dissection tree** per packet + hex payload dump; long layers
+  collapse to the first fields with a localized **Show all N fields** toggle
+- ✅ **Graph resizes with its container** (sidebar open/close, drags, window
+  resize) and packet rows show raw frame lengths (`1514 B`) with the sidebar
+  timestamp column widened to fit
 - ✅ **Follow TCP Stream** — stream index and sequence analysis; in scapy
   mode, relative sequence numbers only when the stream's SYN was captured
 - ✅ **Stream focus** — the flow lights up **yellow** on the graph (node
@@ -354,6 +360,12 @@ a readout shows how many packet filters are active).
   as Markdown or deletable — never reopened. AI Settings also handles key
   setup (provider auto-resolved from the URL, model dropdown fed by the
   provider) and usage stats with 30-day daily history + export.
+- ✅ **One-click analysis lives in the chat** — Analyze node, Analyze capture
+  and Analyze stream append the exchange into the current chat (starting one
+  if none exists) so you can keep asking follow-ups in the same thread; the
+  Explain packet action stays inline in the packet details. Analyze/explain
+  triggers are disabled with a hint until an AI key (personal or enterprise)
+  is available, and all AI actions share the same Sparkles icon.
 - ✅ Guardrails: strict network-analysis system prompt, token caps,
   admin kill-switch.
 
@@ -390,7 +402,9 @@ to at least `chunk_max_bytes`. The shipped defaults use 5 MiB for both.
 **Agent status is fully automatic** — no manual refresh or restart needed:
 online agents are probed every 30 s, a freshly installed agent comes
 **online within one sweep**, and not-yet-installed agents stay **unknown**
-(they are never shown as down). Before an agent can run missions it needs an
+(they are never shown as down). Offline agents with a recorded last-seen time
+show an **Idle — last seen …** hint, and agents that report their OS hostname
+in the hello frame display it in place of the certificate CN. Before an agent can run missions it needs an
 **approved manifest** (allowlisted ports + interfaces) — manifests are
 **managed on the server** via `PUT /api/capture/agents/{cn}/manifest`; the
 UI shows them **read-only** by design (approval is a manual operator step,
@@ -423,7 +437,9 @@ operator flow plus the rotation/revocation story:
   row.
 - ✅ **Live graph & session handoff** — chunks stream into one merged growing
   graph (SSE); on stop, chunks are assembled into a standard session browsable
-  with all the existing tooling. NetVisor keeps receiving the current chunk
+  with all the existing tooling. Completed missions show a **capture summary**
+  with three actions: **Show captured traffic**, **Export** (PCAP download)
+  and **Start new capture** (fresh composer). NetVisor keeps receiving the current chunk
   when it sends a heartbeat. Stop controls: a big **STOP ALL** plus a
   **per-host stop button on every armed/running task row** (`POST
   /api/capture/missions/{id}/stop/{agent_cn}`) — stopping one host never

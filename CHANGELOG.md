@@ -2,7 +2,59 @@
 
 All notable changes to NetVisor. Format: keep-a-changelog; semver tags.
 
-## Unreleased
+## v1.19.0 — 2026-12-21
+
+> **DATABASE MIGRATIONS**: none.
+>
+> **VERSION COUPLING**: CHANGED — the capture-agent binary changed (#39: hello
+> now reports the OS hostname). The new hello field is additive and
+> backward compatible (old agents still work; older NetVisor ignores the
+> field), but ship updated agents alongside NetVisor to get OS hostnames in
+> the UI.
+>
+> **RELEASE STATUS**: Sanding the Edges + AI chat/analysis UX + capture UX —
+> new quick filters, analyze-into-chat, robust highlight parsing,
+> post-completion mission flow, agent hostname, packet-list/resize fixes,
+> log rotation, and frontend UX polish.
+
+### Added
+
+- **TCP retransmission filter + Errors / retransmissions quick filter (#43)**:
+  new `analysis=retransmissions` query param on `/packets` and
+  `/packets/endpoints`, backed by one shared computed frame-set detector
+  (`tcp_analysis.py`) applied identically on tshark and scapy; 400 on unknown
+  values, AND-composes with other filters; frontend filter threading +
+  quick-filter recipe (EN/PL).
+- **New-hosts window filter + New hosts quick filter (#91)**:
+  `new_hosts_window_s` (positive float seconds) matches packets where at
+  least one endpoint is still within the window after its first packet in
+  the capture; shared computed frame-set layer reused from `analysis=`
+  (AND/intersection); tshark packet/endpoint rows now also carry IPv6
+  addresses for parity; 30 s "New hosts" quick-filter recipe (EN/PL).
+- **AI analyze actions append into the current chat (#99)**: Analyze node /
+  capture / stream now behave like normal chat turns — the backend accepts
+  an optional `chat_id`, lazily creates a chat when none exists, persists
+  the user action line + assistant answer with usage tagged to the chat and
+  returns `chat_id`; the frontend opens the chat panel, appends the exchange
+  as normal bubbles and continues the same chat for follow-up questions. The
+  separate analysis panel is retired; Explain packet stays inline.
+- **Post-completion mission flow (#53)**: terminal live-capture missions show
+  a capture summary (session, hosts, duration, packets, bytes, dropped
+  chunks) and three actions — Show captured traffic, Export (PCAP download),
+  Start new capture (fresh composer).
+- **Agent OS hostname in hello → display_hostname (#39)**: the capture agent
+  reports `os.Hostname()` in its hello frame (additive protocol v1 field,
+  `omitempty`); the backend stores cleaned non-empty values into
+  `display_hostname` from both the connection hello and the liveness probe
+  without clobbering existing values; UI already prefers it over the cert CN.
+- **Agent idle / last-seen hint (#40)**: offline agents with a known
+  `last_seen_at` show a localized "Idle — last seen …" hint instead of a
+  flat Offline label.
+- **AI analyze/explain actions gated on a configured key + icon consistency
+  (#98)**: one-click analyze/explain triggers use the `Sparkles` icon and stay
+  disabled with an EN/PL hint until an enterprise or personal AI key is
+  active; AI config loads eagerly on sign-in and reloads on identity change /
+  resets on logout.
 
 ### Fixed
 
@@ -16,7 +68,37 @@ All notable changes to NetVisor. Format: keep-a-changelog; semver tags.
   fails startup loudly; default `DEBUG` preserves current behavior). Rotation
   is single-process (stdlib handler): current deployments run one process per
   instance; forked Passenger workers can at worst drop lines during a
-  concurrent rollover. No database migration.
+  concurrent rollover.
+- **Session-name dedup edge (#37)**: step-1 dedup matches the cleaned reason
+  against every peeled variant of stored names (exact match included), so a
+  reason ending in a date-tag-like suffix (`Report (07.12.2026)`) still
+  collides; the ladder's final branch duplicates the timestamped name on the
+  accepted same-minute edge; regression + 4th-mission tests.
+- **Large-capture node packet list (#92)**: clicking a node now filters
+  packets on both sides (`ip` + `ip_direction=any`), so the sidebar list
+  matches the node's bidirectional packet count; PacketList owns its scroll
+  container, adds a localized clickable Load more button, explicit page state
+  and stale/duplicate-load guards.
+- **AI highlights / insights JSON parsing (#100)**: truncated or unfenced
+  insights JSON no longer leaks raw JSON into the answer or drops the
+  highlight — relaxed fence matching (3+ backticks, spaced/case tags, missing
+  newline), trailing-comma tolerance, balanced-brace fallback, light repair
+  for truncated JSON, and fail-safe stripping of malformed insight blocks;
+  prompt caps highlight list size; adapters expose `finish_reason` and warn on
+  truncation; frontend renders dropped-intent objects cleanly.
+- **Graph resize (#93)**: a `ResizeObserver`-driven, rAF-debounced
+  `cy.resize()` keeps the graph filling its container on sidebar open/close,
+  drags and mount (window-resize fallback; null-safe zoom handlers).
+- **Packet formatting (#94)**: raw frame bytes in the Len column (`1514 B`),
+  wider sidebar timestamp column, port-less endpoints omit `:*`, compact
+  count carry (`999_999` → `1.0M`), hex offset width grows past 4 digits for
+  >64 KiB packets.
+- **Packet drill-down UX (#95)**: PacketTable gets a localized Load more
+  fallback + explicit page state + stale-response guards + scroll reset;
+  PacketList/PacketDetails localize their states, filter-aware empty states
+  and a Retry action in PacketDetails; EN/PL copy added.
+- **Packet detail field cap (#96)**: long layers in packet details are capped
+  at 16 fields with a localized "Show all N fields" / "Show fewer" toggle.
 
 ## v1.18.0 — 2026-12-18
 
