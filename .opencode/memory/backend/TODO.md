@@ -36,6 +36,7 @@
 
 ## Release status
 
+- **v1.19.0 SHIPPED 2026-12-21** — tag on `7699dfe` (release commit `cd8402a` + CI-compat parity test fix); run 50837925342 ALL GREEN (Gates/Build/GitHub Release/Docker/FTP/Smoke); prod confirmed `1.19.0` after the manual panel restart. Content: Sanding the Edges + AI chat/analysis UX + capture UX — #31 #37 #39 #40 #43 #53 #91 #92 #93 #94 #95 #96 #98 #99 #100 + README/CHANGELOG/contract/diagram refreshes. No migrations. **VERSION COUPLING:** capture-agent binary changed (#39 hello hostname, additive/backward compatible) — ship updated agents alongside NetVisor. DockerHub `latest` pushed 1.19.0. First tag run failed Gates on a tshark-version-dependent oracle assertion; fixed in `7699dfe` and tag re-pointed. Epics #68/#69 closed; #56/#97 closed per user; #58/#55 confirmed 2027.
 - **v1.16.4 SHIPPED 2026-12-16/17** — content: #32 per-host stop,
   #52 read-only manifest UI, capture page UX rounds. Release had TWO
   hiccups, both resolved: (1) first tag cut from an incomplete tree
@@ -84,6 +85,10 @@
 - main @ `79c2b7d` + release `e8475a0`/tag re-point `b39b81a` — **v1.17.0 SHIPPED 2026-12-17**, run 50036696675 all green (Gates/Build/Release/FTP/Docker/Smoke ✓). 🚰 Plumbing & Wires complete: #2/#3/#4 external-DB chain, #45 BE+FE, #49 BE+FE, #46, #36, #44 audit, #86 Postgres fix. Prod verified serving 1.17.0 via direct /backend/api/config probe (restart in-window this time). Migration flag: a3b4c5d6e7f8 (capture_csr_requests). **Lab-cluster (k3s) rollout DONE 2026-12-17**: push-dev-image.sh import verified by digest change (98f47159… -> 104e9111…), rollout restart, pod probe = 1.17.0. Vendor PoC: **user decision 2026-12-17 — deferred until the new year** (still 1.16.0 agents; joint NV+agent redeploy required before any capture testing there).
 
 ## Open items (indexed by issue)
+
+> Newest first — closed issues stay as `[x]` lines for history.
+
+- [x] #100 — AI highlights sometimes fail: truncated/unfenced insights JSON leaks into the answer, highlight not applied (Done 2026-12-21 — merged `9387376` after gate PASS/PASS-WITH-NOTES: robust `extract_insights` (relaxed fences, trailing commas, bare/truncated JSON repair + fail-safe stripping), prompt highlight cap, `LLMResult.finish_reason` + truncation warning; 1147 backend / 105 FE tests at gate; contract synced; shipped in v1.19.0; board Done)
 
 > Epic grouping (2026-12-14 EOD): open issues are native sub-issues of
 > epics #68–#74 (matching milestones, no due dates) on "NetVisor

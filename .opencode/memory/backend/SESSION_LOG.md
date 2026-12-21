@@ -3,6 +3,35 @@
 Running log of work sessions for the NetVisor backend.
 Read this file at the start of every session for context.
 
+## 2026-12-21 (addendum 5) — v1.19.0 SHIPPED + live on demo; #100 highlight parsing fix; close-out
+
+- **#100** merged `9387376` after gate PASS/PASS-WITH-NOTES: robust
+  `extract_insights` (relaxed fences, trailing commas, bare/truncated JSON
+  fallback + repair + fail-safe stripping so raw insights JSON never leaks),
+  prompt highlight cap, `LLMResult.finish_reason` + truncation warning,
+  contract synced; backend 1147 passed, FE 105 passed; FE DroppedIntent
+  object render fix.
+- **v1.19.0 SHIPPED** — release commit `cd8402a` (CHANGELOG/README/
+  APP_VERSION 1.19.0), tag v1.19.0. First run 50836679456 failed Gates on
+  `test_tshark_analysis_oracle_matches_shared_detector` (Ubuntu tshark
+  flags frame 11 vs frame 7 on ambiguous edge frames) — test-only fix
+  `7699dfe` (oracle strict on core 5 frames + symmetric diff limited to
+  {7,11}; both engines pin the shared set), tag re-pointed to `7699dfe`.
+  Run **50837925342 ALL GREEN** (Gates/Build/GitHub Release/Docker/FTP/
+  Smoke); DockerHub latest pushed 1.19.0; prod config confirmed 1.19.0
+  after user's panel restart. No migrations. Version coupling: agent
+  binary changed (#39 hostname, backward compatible).
+- **Tickets:** epics #68/#69 closed Done; #62 refreshed (release done, demo/
+  local-PC triage checklists, cluster items deferred); release status in
+  backend TODO.
+- **Follow-up candidates (not filed):** stale `currentChatId` on session
+  switch; analyze triggers not disabled while chat sending; insights
+  parser narrowed cases from #100 review; dialer hello-auth test flaky
+  under parallel load on Windows (passed isolated 3x); mid-key insight
+  fragment leak edge.
+- **Branch state:** `main` @ `7699dfe` == `origin/main`; tag `v1.19.0` pushed on `7699dfe`; no session branches left open.
+- **Local dev stack:** backend on :8000 + Vite on :5173 still running.
+
 ## 2026-12-21 (addendum 4) — #56/#97 marked ok, #58/#55 2027 confirmed; #99 analyze-into-chat + #39 display_hostname shipped
 
 - **Tracker per user:** #56 + #97 closed Done (visual pass accepted);

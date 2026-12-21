@@ -13,6 +13,18 @@ and never interpret a "disappeared feature" as lost work before checking
 `git branch --show-current`.
 ---
 
+## 2026-12-21 (addendum 5) — #100 insight parsing FE fix + v1.19.0 SHIPPED on demo
+
+> Backend-owned orchestration session; full story in the BE session log.
+
+- **Done.** #100 `9387376`: DroppedIntent.intent typed unknown +
+  `droppedIntentLabel` JSON.stringify rendering + test (105 FE tests at
+  gate). FE verified tsc/vitest/build clean; #100 board Done.
+- **v1.19.0 released** (`cd8402a` + CI test fix `7699dfe`, tag v1.19.0):
+  pipeline all green, demo serves 1.19.0 after panel restart. Includes all
+  FE work since v1.18.0: #40 #43 #53 #91 #92 #93 #94 #95 #96 #98 #99 #100.
+- **Next.** #62 user triage (demo/local PC; no cluster); #54 2027.
+
 ## 2026-12-21 (addendum 4) — #99 analyze-into-chat FE + tracker (visual pass accepted)
 
 > Backend-owned orchestration session; full story in the BE session log.
