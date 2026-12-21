@@ -13,6 +13,24 @@ and never interpret a "disappeared feature" as lost work before checking
 `git branch --show-current`.
 ---
 
+## 2026-12-21 (addendum 3) — #53 post-completion flow + #98 AI icon/key gating
+
+> Backend-owned orchestration session; full story in the BE session log.
+
+- **Done.** #53 `8be3cab`: terminal MissionDetail capture summary + 3 buttons
+  (Show captured traffic / Export anchor / Start new capture resetting
+  composer via resetComposer); EN/PL keys; MissionDetail.test.tsx (5).
+  #98 `da023cc`: Sparkles icon for Analyze node + all analyze/explain
+  triggers; `selectAiReady` gate (enterprise/personal, loaded, not
+  signedOut) + `aiActionNeedsKey` hint EN/PL + eager load/identity-change
+  reload/logout reset in App; aiAnalysis.store + PacketDetails guards;
+  AIAssistantPanel/ai.store tests added (88 total at gate).
+- **Review rounds on #98:** three (anonymous 401 reset loop + masked title
+  hint -> sign-in reload gap -> PASS).
+- **Verification.** tsc 0, vitest 88 passed (16 files), vite build clean.
+- **Next.** #97 visual pass (user; local dev stack running on :5173/:8000),
+  #62 user actions/release approval.
+
 ## 2026-12-21 (addendum 2) — #56 split into #93-#97; #93-#96 deterministic FE polish merged
 
 > Backend-owned orchestration session; full triage story in the BE session log.

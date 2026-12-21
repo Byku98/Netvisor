@@ -3,6 +3,24 @@
 Running log of work sessions for the NetVisor backend.
 Read this file at the start of every session for context.
 
+## 2026-12-21 (addendum 3) — #53 post-completion flow + #98 AI gating shipped
+
+- **#53** merged `8be3cab` after gate PASS: user's confirmed design shipped
+  (terminal MissionDetail shows capture summary + Show captured traffic /
+  Export / Start new capture with composer reset); 66 FE tests at gate.
+  User answers recorded: #54 personal key path verified, enterprise key
+  path stays parked in 2027.
+- **#98** filed from user visual feedback, merged `da023cc` after two
+  review rounds (fail: anonymous 401 reset loop + inner title masking hint;
+  fail: anonymous 401 -> sign-in never reloaded config; final PASS):
+  Sparkles icon unified across one-click AI triggers + selectAiReady gates
+  analyze/explain until enterprise/personal key configured; eager config
+  load, identity-change reload, logout reset; EN/PL hint; 88 FE tests.
+- **Local dev stack running** (backend 8000, frontend 5173) for user #97
+  visual pass; user confirmed the #92 Load more fix works well.
+- **Open:** #97 visual pass (user), #62 user actions (release approval,
+  demo/local triage checklists).
+
 ## 2026-12-21 (addendum 2) — triage #39/#62/#53 + #56 split into #93-#97; #93-#96 shipped
 
 - **Triage (user delegated):** #39 parked to 2027 (enhancement P2;
