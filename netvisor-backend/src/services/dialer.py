@@ -421,13 +421,21 @@ def _agent_probe_targets() -> list[tuple[str, str, int]]:
         ]
 
 
-def _hello_online(cn: str, capabilities: dict | None) -> None:
+def _hello_online(
+    cn: str, capabilities: dict | None, hostname: str | None = None
+) -> None:
     """A valid hello proves liveness: mark_online (+ capability sheet
-    refresh when the hello carries one)."""
+    refresh when the hello carries one, + display_hostname when the hello
+    carries a non-empty hostname — issue #39)."""
     with _db_session() as db:
         agent_registry.mark_online(db, cn)
-        if isinstance(capabilities, dict):
-            agent_registry.set_capability_sheet(db, cn, capabilities)
+        if isinstance(capabilities, dict) or hostname is not None:
+            agent_registry.set_capability_sheet(
+                db,
+                cn,
+                capabilities if isinstance(capabilities, dict) else None,
+                hostname,
+            )
         db.commit()
 
 
@@ -1781,10 +1789,12 @@ class AgentConnection:
             await self._send_error(writer, "bad_request", "agent_id mismatch")
             return False
         capabilities = message.get("capabilities")
+        hostname = message.get("hostname")
         await asyncio.to_thread(
             _hello_online,
             self.cn,
             capabilities if isinstance(capabilities, dict) else None,
+            hostname if isinstance(hostname, str) else None,
         )
         return True
 
@@ -2634,11 +2644,13 @@ class DialerThread:
             log.exception("liveness probe for agent %s crashed", cn)
         if hello is not None:
             capabilities = hello.get("capabilities")
+            hostname = hello.get("hostname")
             with contextlib.suppress(Exception):
                 await asyncio.to_thread(
                     _hello_online,
                     cn,
                     capabilities if isinstance(capabilities, dict) else None,
+                    hostname if isinstance(hostname, str) else None,
                 )
             return
         # Cheap fast path only (skip even attempting the write); the

@@ -209,6 +209,27 @@ class TestAgentRegistry:
         assert gone.status == "offline"
         assert gone.last_seen_at is not None  # last KNOWN contact preserved
 
+    def test_hello_hostname_stored_and_never_clobbered(self, db):
+        cn = _unique_cn()
+        agent_registry.upsert_agent(db, cn)
+        # Non-empty hello hostname is stripped and stored (issue #39).
+        agent = agent_registry.set_capability_sheet(db, cn, {}, hostname="  worker-01.lab  ")
+        db.commit()
+        assert agent.display_hostname == "worker-01.lab"
+        # Missing / blank hostname (old agent) keeps the stored value.
+        agent_registry.set_capability_sheet(db, cn, {})
+        agent_registry.set_capability_sheet(db, cn, {}, hostname="   ")
+        agent_registry.set_capability_sheet(db, cn, {}, hostname="")
+        db.commit()
+        assert agent_registry.get_agent(db, cn).display_hostname == "worker-01.lab"
+        # A later non-empty value updates it; the length is capped.
+        agent_registry.set_capability_sheet(db, cn, {}, hostname="renamed-host")
+        db.commit()
+        assert agent_registry.get_agent(db, cn).display_hostname == "renamed-host"
+        agent_registry.set_capability_sheet(db, cn, {}, hostname="x" * 400)
+        db.commit()
+        assert len(agent_registry.get_agent(db, cn).display_hostname) == 255
+
     def test_refresh_last_seen_touches_timestamp_only(self, db):
         cn = _unique_cn()
         agent_registry.upsert_agent(db, cn)

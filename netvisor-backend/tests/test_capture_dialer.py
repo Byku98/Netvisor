@@ -149,6 +149,7 @@ class FakeAgent:
         refuse: tuple[str, str] | None = None,
         silent_stop: bool = False,
         hello_agent_id: str | None = None,
+        hostname: str | None = None,
         send_hello: bool = True,
         first_frame: str | None = None,
         poison: str | None = None,
@@ -181,6 +182,9 @@ class FakeAgent:
         self.unknown_stop = unknown_stop
         # Override hello.agent_id (identity spoofing checks).
         self.hello_agent_id = hello_agent_id
+        # Optional hello.hostname (issue #39); None mirrors an old agent
+        # that omits the additive field.
+        self.hostname = hostname
         # send_hello=False: stay silent after TLS (NV must hit the hello
         # timeout). first_frame: send this INSTEAD of hello ("pong"), or
         # the agent's single-connection dial refusal ("error_busy": error
@@ -397,6 +401,8 @@ class FakeAgent:
                         "listeners": [{"proto": "tcp", "port": 443}],
                     },
                 }
+                if self.hostname is not None:
+                    hello["hostname"] = self.hostname
                 writer.write(frame_codec.encode_frame(frame_codec.HELLO, _json_bytes(hello)))
                 await writer.drain()
             if self.chunks_on_connect:
@@ -1202,7 +1208,7 @@ class TestHeartbeat:
 class TestHello:
     def test_capability_sheet_landed(self, dialer_env, db):
         cn = _unique_cn()
-        with FakeAgent(cn) as agent:
+        with FakeAgent(cn, hostname="worker-01.lab") as agent:
             _make_dial_agent(db, cn, agent.port)
             dialer_module._get_dialer().ensure_agent_connection(cn)
             # _make_dial_agent pre-marks the row online (the pre-flight
@@ -1219,6 +1225,23 @@ class TestHello:
             assert sheet["interfaces"][0]["name"] == "eth0"
             assert sheet["listeners"] == [{"proto": "tcp", "port": 443}]
             assert _agent_row(cn).last_seen_at is not None
+            # The hello hostname landed into display_hostname (issue #39).
+            assert _agent_row(cn).display_hostname == "worker-01.lab"
+
+    def test_old_agent_hello_keeps_display_hostname(self, dialer_env, db):
+        cn = _unique_cn()
+        with FakeAgent(cn) as agent:
+            _make_dial_agent(db, cn, agent.port)
+            agent_registry.upsert_agent(db, cn, display_hostname="stored-name")
+            db.commit()
+            dialer_module._get_dialer().ensure_agent_connection(cn)
+            wait_until(
+                lambda: (_agent_row(cn).capabilities or {}).get("protocol") == 1,
+                timeout=15,
+                message="agent hello never landed (no capability sheet)",
+            )
+            # Old agent omits hostname: the stored value is not clobbered.
+            assert _agent_row(cn).display_hostname == "stored-name"
 
     def test_bad_protocol_hello_rejected(self, dialer_env, db, user, client):
         _, token = user

@@ -105,7 +105,7 @@ class TestProbeStatus:
         an agent used to stay "offline" until the next mission."""
         monkeypatch.setattr(settings, "capture_agent_probe_interval_sec", 1)
         cn = _unique_cn()
-        with FakeAgent(cn) as agent:
+        with FakeAgent(cn, hostname="probe-host.lab") as agent:
             _make_dial_agent(db, cn, agent.port)
             with SessionLocal() as session:
                 agent_registry.mark_offline(session, cn)
@@ -124,6 +124,8 @@ class TestProbeStatus:
             assert sheet["agent_id"] == cn
             assert sheet["interfaces"][0]["name"] == "eth0"
             assert _agent_row(cn).last_seen_at is not None
+            # The probe hello path stores the hostname too (issue #39).
+            assert _agent_row(cn).display_hostname == "probe-host.lab"
             # The probe sent NOTHING (no offer, no ping): a hello-only
             # connection that immediately closes.
             assert agent.received == []

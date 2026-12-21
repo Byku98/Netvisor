@@ -81,6 +81,7 @@ Unknown frame types are fatal (`error` frame, close).
   "protocol": 1,
   "agent_id": "worker-01",              // agent cert CN = host identity
   "version": "1.0.0",                    // agent software version
+  "hostname": "worker-01.lab",           // optional: OS hostname for display (issue #39)
   "capabilities": {
     "protocol": 1,
     "agent_id": "worker-01",
@@ -98,6 +99,13 @@ Unknown frame types are fatal (`error` frame, close).
 ```
 
 If `protocol != 1`, NV sends `error` (`code=protocol_version`) and closes.
+
+`hostname` is an ADDITIVE v1 field (`omitempty`, issue #39): the agent's
+`os.Hostname()` for display only (NV stores it in `display_hostname`; the
+cert CN stays the identity). It is omitted when unavailable, and an old
+NV without the field simply ignores it. A missing/empty value never
+clears a hostname NV already stored; a non-empty value on a later hello
+updates it.
 
 Capability collection is **passive**: interfaces from `/sys/class/net` +
 `getifaddrs`, listening ports from `/proc/net/{tcp,tcp6,udp,udp6}`. The
@@ -556,7 +564,8 @@ before.
 - `protocol: 1` in `hello`. Minor additive changes (new refusal codes,
   new fields with `omitempty`) keep v1. Any breaking change bumps the
   protocol number; mismatched versions refuse with `error`
-  (`code=protocol_version`) and close.
+  (`code=protocol_version`) and close. Example: the optional
+  `hello.hostname` field (issue #39) is additive — it stays v1.
 - **The mission offer/release flow is version-coupled (issue #16):** NV
   and the agents ship TOGETHER. Since the two-phase start, an accepted
   mission captures only after `mission_release` (§3b) — an old agent

@@ -232,7 +232,11 @@ consumed by the FE capture page):
 - `GET /api/capture/agents` — every registered capture agent, sorted
   online first then by CN (stable). 200 list of CaptureAgentOut:
   `{cn, display_hostname, status, last_seen_at, listen_addr,
-  listen_port, capabilities, approved_manifest}`. `status` is the
+  listen_port, capabilities, approved_manifest}`. `display_hostname`
+  comes from the agent hello's optional `hostname` field (OS hostname,
+  issue #39; null until an agent reports one, never cleared by a
+  missing/empty value on a later hello — the UI falls back to `cn` when
+  null/blank). `status` is the
   registry's own connection state (`unknown` = cert issued but never
   connected; `online`/`offline` as marked by the dialer's connection
   handler — never recomputed by this endpoint). `capabilities` mirrors

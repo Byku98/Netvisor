@@ -76,8 +76,9 @@ func FrameName(t byte) string {
 type Hello struct {
 	Type         string           `json:"type"`
 	Protocol     int              `json:"protocol"`
-	AgentID      string           `json:"agent_id"` // own cert CN = host identity
-	Version      string           `json:"version"`  // agent software version
+	AgentID      string           `json:"agent_id"`           // own cert CN = host identity
+	Version      string           `json:"version"`            // agent software version
+	Hostname     string           `json:"hostname,omitempty"` // OS hostname, display-only (issue #39); additive v1
 	Capabilities capability.Sheet `json:"capabilities"`
 }
 

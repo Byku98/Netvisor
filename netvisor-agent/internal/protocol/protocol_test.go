@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"bytes"
+	"encoding/json"
 	"testing"
 )
 
@@ -14,7 +15,7 @@ func TestFrameRoundtripEveryType(t *testing.T) {
 		t    byte
 		json any
 	}{
-		{FrameHello, Hello{Type: "hello", Protocol: 1, AgentID: "host-a", Version: "1.0.0"}},
+		{FrameHello, Hello{Type: "hello", Protocol: 1, AgentID: "host-a", Version: "1.0.0", Hostname: "host-a.lab"}},
 		{FramePing, Ping{Type: "ping", Seq: 7, TS: "2026-12-02T10:00:00Z"}},
 		{FramePong, Pong{Type: "pong", Seq: 7, TS: "2026-12-02T10:00:00Z"}},
 		{FrameMission, Mission{Type: "mission", Sig: "AAA=", KeyID: "nv-1",
@@ -42,6 +43,29 @@ func TestFrameRoundtripEveryType(t *testing.T) {
 		if !bytes.Contains(payload, []byte(`"type"`)) {
 			t.Fatalf("%s payload missing type field", FrameName(m.t))
 		}
+	}
+}
+
+func TestHelloHostnameRoundtripAndOmitEmpty(t *testing.T) {
+	raw, err := json.Marshal(Hello{Type: "hello", Protocol: 1, AgentID: "host-a",
+		Version: "1.0.0", Hostname: "host-a.lab"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded Hello
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Hostname != "host-a.lab" {
+		t.Fatalf("hostname roundtrip mismatch: got %q", decoded.Hostname)
+	}
+
+	empty, err := json.Marshal(Hello{Type: "hello", Protocol: 1, AgentID: "host-a", Version: "1.0.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(empty, []byte(`"hostname"`)) {
+		t.Fatalf("empty hostname must be omitted from hello JSON: %s", empty)
 	}
 }
 

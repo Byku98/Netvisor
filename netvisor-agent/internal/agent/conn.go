@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"net"
+	"os"
 	"time"
 
 	"github.com/Byku98/NetVisor/netvisor-agent/internal/protocol"
@@ -44,11 +45,15 @@ func (a *Agent) handleConn(ctx context.Context, conn net.Conn) {
 	a.onReconnect()
 
 	// Hello: identity + version + capability sheet (decision #9).
+	// hostname is the OS hostname for display (issue #39); an error
+	// leaves it empty and the field is omitted (old NV compatibility).
+	hostname, _ := os.Hostname()
 	hello := protocol.Hello{
 		Type:         "hello",
 		Protocol:     protocol.ProtocolVersion,
 		AgentID:      a.d.Identity,
 		Version:      a.d.Version,
+		Hostname:     hostname,
 		Capabilities: a.d.Caps(),
 	}
 	if err := a.sink.sendJSON(protocol.FrameHello, hello); err != nil {

@@ -83,3 +83,28 @@ describe("AgentCard status hint", () => {
     expect(hint.parentElement).toHaveAttribute("title", new Date(ts).toLocaleString());
   });
 });
+
+describe("AgentCard display hostname", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    useI18n.setState({ lang: "en" });
+  });
+
+  it("prefers display_hostname over the cert CN", () => {
+    renderCard(makeAgent({ cn: "agent-1", display_hostname: "worker-01.lab" }));
+    expect(screen.getByText("worker-01.lab")).toBeInTheDocument();
+    // The cert CN stays visible as the secondary line.
+    expect(screen.getByText("agent-1")).toBeInTheDocument();
+  });
+
+  it("falls back to the cert CN when display_hostname is missing or blank", () => {
+    const { unmount } = renderCard(
+      makeAgent({ cn: "agent-1", display_hostname: null }),
+    );
+    expect(screen.getAllByText("agent-1")).toHaveLength(2);
+    unmount();
+
+    renderCard(makeAgent({ cn: "agent-1", display_hostname: "   " }));
+    expect(screen.getAllByText("agent-1")).toHaveLength(2);
+  });
+});
