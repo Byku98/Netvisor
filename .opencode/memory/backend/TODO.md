@@ -94,7 +94,7 @@
 - [x] #33 — Mission start/stop reliability remainder (fixed in v1.14.2; verified and closed)
 - [x] #34 — cBPF capture filter does not match on WiFi interfaces (Closed as NOT PLANNED 2026-12-17 — dropped from The Attic by user)
 - [x] #35 — First-mission chicken-and-egg (Closed 2026-12-18 by verification: liveness probe includes `unknown` agents; `_hello_online` marks online + refreshes the capability sheet — no first-mission deadlock; no code change)
-- [ ] #37 — Session-name dedup edge: date-tag suffix defeats step-1 dedup (Todo)
+- [ ] #37 — Session-name dedup edge: date-tag suffix defeats step-1 dedup (Done 2026-12-21 — merged `260caf5` after gate PASS: step-1 dedup checks every peeled variant of stored names incl. exact match; ladder final branch duplicates timestamped name; regression tests + 4th same-minute test; contract synced; post-v1.18.0, unreleased; board Done)
 - [x] #38 — Test suite: runtime audit + timing-test hardening + coverage push (Done — merged 73874f2 2026-12-16; 87% coverage measured; third flaky test → #83)
 - [ ] #39 — display_hostname never populated (needs-triage — NOT agreed, do not start)
 - [x] #41 — Consolidate formatBytes (3rd FE copy) + split CapturePage (Done 2026-12-17 — merged `af16b6d` after gate: one shared src/lib/format.ts (9 copies found+removed, 12 consumers), CapturePage 896→487 split into MissionComposer + CapturePageHeader + use-mission-composer hook; post-v1.17.1, unreleased)
