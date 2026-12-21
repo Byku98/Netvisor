@@ -6,7 +6,7 @@ import { useUiStore } from "@/stores/ui.store";
 import { useI18n } from "@/i18n";
 import { getPacketColor } from "@/lib/protocol-colors";
 import { cn } from "@/lib/utils";
-import { formatBytes } from "@/lib/format";
+import { formatPacketLength } from "@/lib/format";
 
 const PAGE_SIZE = 30;
 
@@ -107,7 +107,7 @@ export function PacketList({
       })
       .catch((err) => {
         if (generation !== generationRef.current) return;
-        setError(err instanceof Error ? err.message : "Failed to load packets");
+        setError(err instanceof Error ? err.message : t("failedLoadPackets"));
       })
       .finally(() => {
         if (generation !== generationRef.current) return;
@@ -143,7 +143,7 @@ export function PacketList({
       })
       .catch((err) => {
         if (generation !== generationRef.current) return;
-        setError(err instanceof Error ? err.message : "Failed to load packets");
+        setError(err instanceof Error ? err.message : t("failedLoadPackets"));
       })
       .finally(() => {
         if (generation !== generationRef.current) return;
@@ -175,14 +175,26 @@ export function PacketList({
     }
   };
 
+  const filterActive = !!(
+    ip ||
+    srcIp ||
+    dstIp ||
+    followedStream != null ||
+    filterFlags.length > 0 ||
+    filterAnalysis.length > 0 ||
+    filterNewHostsWindowS != null
+  );
+
   return (
     <div className="h-full min-h-0 flex flex-col">
       {/* Status line */}
       <div className="flex items-center justify-between px-3 py-1.5 text-[11px] text-zinc-500 border-b border-zinc-800/50 shrink-0">
         <span>
           {loading
-            ? "Loading..."
-            : `${packets.length.toLocaleString()} of ${totalPackets.toLocaleString()} packet${totalPackets !== 1 ? "s" : ""}`}
+            ? t("loadingPacketsShort")
+            : t(totalPackets === 1 ? "packetsOfTotalOne" : "packetsOfTotal")
+                .replace("{shown}", packets.length.toLocaleString())
+                .replace("{total}", totalPackets.toLocaleString())}
         </span>
       </div>
 
@@ -206,7 +218,9 @@ export function PacketList({
           </div>
         ) : packets.length === 0 ? (
           <div className="p-4 text-center">
-            <p className="text-xs text-zinc-500">No packets</p>
+            <p className="text-xs text-zinc-500">
+              {filterActive ? t("noPacketsMatch") : t("noPackets")}
+            </p>
           </div>
         ) : (
           <>
@@ -218,7 +232,7 @@ export function PacketList({
                   key={pkt.packetIndex}
                   onClick={() => setSelectedPacket(isSelected ? null : pkt.packetIndex, pkt.stream)}
                   className={cn(
-                    "w-full grid grid-cols-[2.25rem_4rem_1fr_2.75rem] gap-1.5 px-2.5 py-1.5 text-[11px] text-left border-b border-zinc-800/50 transition-colors",
+                    "w-full grid grid-cols-[2.25rem_5.5rem_1fr_3.5rem] gap-1.5 px-2.5 py-1.5 text-[11px] text-left border-b border-zinc-800/50 transition-colors",
                     color.bg,
                     isSelected
                       ? "bg-blue-950/50 ring-1 ring-inset ring-blue-500/50"
@@ -237,11 +251,11 @@ export function PacketList({
                       {pkt.protocol}
                     </span>
                     <span className="text-zinc-400 font-mono truncate">
-                      {pkt.srcIp}:{pkt.srcPort ?? "*"} &rarr; {pkt.dstIp}:{pkt.dstPort ?? "*"}
+                      {pkt.srcIp}{pkt.srcPort != null && `:${pkt.srcPort}`} &rarr; {pkt.dstIp}{pkt.dstPort != null && `:${pkt.dstPort}`}
                     </span>
                   </span>
                   <span className="text-right text-zinc-500 font-mono">
-                    {formatBytes(pkt.length)}
+                    {formatPacketLength(pkt.length)}
                   </span>
                   <span className="col-span-4 text-zinc-500 truncate pl-1" title={pkt.info}>
                     {pkt.info}
@@ -276,7 +290,7 @@ export function PacketList({
       )}
       {!loading && packets.length > 0 && packets.length >= totalPackets && totalPackets > PAGE_SIZE && (
         <div className="px-3 py-1.5 text-center text-[10px] text-zinc-600 border-t border-zinc-800/50 shrink-0">
-          End of list — all {totalPackets.toLocaleString()} packets loaded
+          {t("endOfList").replace("{total}", totalPackets.toLocaleString())}
         </div>
       )}
     </div>

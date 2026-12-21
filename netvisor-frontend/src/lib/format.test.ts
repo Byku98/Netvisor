@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { formatBytes, relativeTimeParts } from "@/lib/format";
+import {
+  formatBytes,
+  formatCompactCount,
+  formatPacketLength,
+  relativeTimeParts,
+} from "@/lib/format";
 
 describe("format helpers", () => {
   it("formats bytes across B, KB, MB and GB", () => {
@@ -9,6 +14,23 @@ describe("format helpers", () => {
     expect(formatBytes(1024 * 1024)).toBe("1.0 MB");
     expect(formatBytes(1024 * 1024 * 1024)).toBe("1.00 GB");
     expect(formatBytes(1536 * 1024 * 1024)).toBe("1.50 GB");
+  });
+
+  it("formats raw packet lengths in plain bytes", () => {
+    expect(formatPacketLength(0)).toBe("0 B");
+    expect(formatPacketLength(60)).toBe("60 B");
+    expect(formatPacketLength(1514)).toBe("1514 B");
+  });
+
+  it("formats compact counts with carry into the next unit", () => {
+    expect(formatCompactCount(0)).toBe("0");
+    expect(formatCompactCount(999)).toBe("999");
+    expect(formatCompactCount(1234)).toBe("1.2k");
+    expect(formatCompactCount(999_949)).toBe("999.9k");
+    expect(formatCompactCount(999_950)).toBe("1.0M");
+    expect(formatCompactCount(999_999)).toBe("1.0M");
+    expect(formatCompactCount(1_000_000)).toBe("1.0M");
+    expect(formatCompactCount(1_250_000)).toBe("1.3M");
   });
 });
 

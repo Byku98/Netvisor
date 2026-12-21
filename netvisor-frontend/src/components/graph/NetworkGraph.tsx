@@ -4,12 +4,14 @@ import dagre from "cytoscape-dagre";
 import fcose from "cytoscape-fcose";
 import type { NetworkNode, TopologyResponse } from "@/types/network.types";
 import { useUiStore } from "@/stores/ui.store";
+import { useCytoscapeResize } from "@/hooks/use-cytoscape-resize";
 import { useI18n } from "@/i18n";
 import {
   confTail,
   formatVendor,
   hostnameSourceFamily,
 } from "@/lib/host-evidence";
+import { formatCompactCount } from "@/lib/format";
 
 interface NetworkGraphProps {
   /** Full topology response from the backend. */
@@ -77,12 +79,6 @@ interface HoverTip {
   hostnameSource: string | null;
 }
 
-/** Compact packet count: 1234 -> "1.2k". */
-function fmtCount(n: number): string {
-  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
-  return String(n);
-}
-
 /**
  * Build Cytoscape stylesheet, theme-aware (light mode needs dark text/selection
  * colors). When trafficView is on, edges get heat colors + packet-count labels
@@ -107,7 +103,7 @@ function getStylesheet(
           if (!trafficView) return base;
           const pkts = ele.data("totalPackets") as number | undefined;
           return pkts != null ? `${base}
-${fmtCount(pkts)} pkts` : base;
+${formatCompactCount(pkts)} pkts` : base;
         },
         "text-wrap": "wrap",
         "background-color": (ele: cytoscape.NodeSingular) =>
@@ -169,7 +165,7 @@ ${fmtCount(pkts)} pkts` : base;
         label: (ele: cytoscape.EdgeSingular) => {
           if (!trafficView) return "";
           const w = ele.data("weight") as number;
-          return w >= Math.max(2, maxWeight * 0.12) ? `${fmtCount(w)} pkts` : "";
+          return w >= Math.max(2, maxWeight * 0.12) ? `${formatCompactCount(w)} pkts` : "";
         },
         "text-rotation": "autorotate",
         "font-size": "9px",
@@ -697,14 +693,9 @@ export function NetworkGraph({ topology, elements }: NetworkGraphProps) {
       .update();
   }, [theme, trafficView, maxWeight]);
 
-  // Handle resize
-  useEffect(() => {
-    const handleResize = () => {
-      cyRef.current?.resize();
-    };
-    window.addEventListener("resize", handleResize);
-    return () => window.removeEventListener("resize", handleResize);
-  }, []);
+  // Keep the canvas matched to its container (sidebar open/close, drags,
+  // mount). Size-only — the current pan/zoom viewport is preserved.
+  useCytoscapeResize(containerRef, cyRef);
 
   // Zoom controls (exposed via callbacks for GraphControls)
   // ── Smooth center-anchored zoom ─────────────────────────────
@@ -742,9 +733,17 @@ export function NetworkGraph({ topology, elements }: NetworkGraphProps) {
     [],
   );
 
-  const handleZoomIn = useCallback(() => smoothZoomTo(cyRef.current!.zoom() * 1.3, 200), [smoothZoomTo]);
+  const handleZoomIn = useCallback(() => {
+    const cy = cyRef.current;
+    if (!cy) return;
+    smoothZoomTo(cy.zoom() * 1.3, 200);
+  }, [smoothZoomTo]);
 
-  const handleZoomOut = useCallback(() => smoothZoomTo(cyRef.current!.zoom() / 1.3, 200), [smoothZoomTo]);
+  const handleZoomOut = useCallback(() => {
+    const cy = cyRef.current;
+    if (!cy) return;
+    smoothZoomTo(cy.zoom() / 1.3, 200);
+  }, [smoothZoomTo]);
 
   // Wheel handler — gentle per-tick factor, works for wheel + trackpad pinch
   useEffect(() => {

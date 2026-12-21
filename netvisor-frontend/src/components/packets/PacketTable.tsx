@@ -6,7 +6,7 @@ import { useUiStore } from "@/stores/ui.store";
 import { useI18n } from "@/i18n";
 import { getPacketColor } from "@/lib/protocol-colors";
 import { cn } from "@/lib/utils";
-import { formatBytes } from "@/lib/format";
+import { formatPacketLength } from "@/lib/format";
 
 const PAGE_SIZE = 50;
 
@@ -20,16 +20,19 @@ interface PacketTableProps {
 /**
  * Full-width Wireshark-style packet table for the main content area.
  * Shows every packet as gathered from the PCAP file, appending pages
- * as you scroll (infinite scroll — no pagination buttons).
+ * as you scroll, with an explicit "Load more" button as a fallback.
  * Row click → select packet (details appear in right sidebar).
  */
 export function PacketTable({ sessionId, localSubnet }: PacketTableProps) {
   const [packets, setPackets] = useState<FilteredPacket[]>([]);
   const [totalPackets, setTotalPackets] = useState(0);
+  const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const generationRef = useRef(0);
+  const loadingMoreRef = useRef(false);
   const { t } = useI18n();
 
   const selectedPacketIndex = useUiStore((s) => s.selectedPacketIndex);
@@ -92,11 +95,15 @@ export function PacketTable({ sessionId, localSubnet }: PacketTableProps) {
   ].join("|");
 
   useEffect(() => {
-    let cancelled = false;
+    const generation = ++generationRef.current;
+    loadingMoreRef.current = false;
     setLoading(true);
+    setLoadingMore(false);
     setError(null);
     setPackets([]);
     setTotalPackets(0);
+    setPage(1);
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
     fetchPackets(sessionId, {
       protocol: selectedProtocols.length > 0 ? selectedProtocols.join(",") : undefined,
       protocolExclude: excludedProtocols.length > 0 ? excludedProtocols.join(",") : undefined,
@@ -121,25 +128,29 @@ export function PacketTable({ sessionId, localSubnet }: PacketTableProps) {
       pageSize: PAGE_SIZE,
     })
       .then((data) => {
-        if (cancelled) return;
+        if (generation !== generationRef.current) return;
         setPackets(data.packets);
         setTotalPackets(data.total);
       })
       .catch((err) => {
-        if (cancelled) return;
-        setError(err instanceof Error ? err.message : "Failed to load packets");
+        if (generation !== generationRef.current) return;
+        setError(err instanceof Error ? err.message : t("failedLoadPackets"));
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (generation !== generationRef.current) return;
+        setLoading(false);
       });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filterKey]);
 
-  // Auto-load the next page (called when the table is scrolled near its end)
+  // Auto-load the next page (called when the table is scrolled near its end
+  // or via the explicit "Load more" button)
   const loadMore = useCallback(() => {
-    if (loading || loadingMore) return;
+    if (loading || loadingMoreRef.current) return;
     if (packets.length === 0 || packets.length >= totalPackets) return;
-    const nextPage = Math.floor(packets.length / PAGE_SIZE) + 1;
+    const generation = generationRef.current;
+    const nextPage = page + 1;
+    loadingMoreRef.current = true;
     setLoadingMore(true);
     setError(null);
     fetchPackets(sessionId, {
@@ -166,21 +177,29 @@ export function PacketTable({ sessionId, localSubnet }: PacketTableProps) {
       pageSize: PAGE_SIZE,
     })
       .then((data) => {
+        if (generation !== generationRef.current) return;
         // Merge by packet index — guards against double-fetch races
         setPackets((prev) => {
           const seen = new Set(prev.map((p) => p.packetIndex));
           const fresh = data.packets.filter((p) => !seen.has(p.packetIndex));
           return [...prev, ...fresh];
         });
+        setTotalPackets(data.total);
+        setPage(nextPage);
       })
       .catch((err) => {
-        setError(err instanceof Error ? err.message : "Failed to load packets");
+        if (generation !== generationRef.current) return;
+        setError(err instanceof Error ? err.message : t("failedLoadPackets"));
       })
-      .finally(() => setLoadingMore(false));
-  }, [loading, loadingMore, packets.length, totalPackets, sessionId,
+      .finally(() => {
+        if (generation !== generationRef.current) return;
+        loadingMoreRef.current = false;
+        setLoadingMore(false);
+      });
+  }, [loading, page, packets.length, totalPackets, sessionId,
       selectedProtocols, excludedProtocols, followedStream, filterIp, filterSrcIp,
       filterDstIp, subnetScope, localSubnet, filterPort, filterSrcPort, filterDstPort,
-      filterSearch, synOnly, rstOnly, filterFlags, filterAnalysis, filterNewHostsWindowS, filterTimeFrom, filterTimeTo]);
+      filterSearch, synOnly, rstOnly, filterFlags, filterAnalysis, filterNewHostsWindowS, filterTimeFrom, filterTimeTo, t]);
 
   // Scroll sentinel: trigger loadMore ~150px before the bottom
   const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
@@ -216,8 +235,10 @@ export function PacketTable({ sessionId, localSubnet }: PacketTableProps) {
       <div className="flex items-center justify-between px-3 py-1.5 text-[11px] text-zinc-500 border-b border-zinc-800/50 shrink-0">
         <span>
           {loading
-            ? "Loading packets..."
-            : `Showing ${packets.length} of ${totalPackets.toLocaleString()} packets`}
+            ? t("loadingPackets")
+            : t("showingPackets")
+                .replace("{shown}", packets.length.toLocaleString())
+                .replace("{total}", totalPackets.toLocaleString())}
           {selectedProtocols.length > 0 && !loading && (
             <span className="text-blue-400 ml-2">
               ({selectedProtocols.join(", ")})
@@ -226,10 +247,10 @@ export function PacketTable({ sessionId, localSubnet }: PacketTableProps) {
           {sourceMode === "scapy" && (
             <span
               className="flex items-center gap-1 text-amber-400 ml-2"
-              title="tshark not installed — simplified dissection via scapy"
+              title={t("scapyModeHint")}
             >
               <Zap className="h-3 w-3" />
-              Scapy mode
+              {t("scapyMode")}
             </span>
           )}
         </span>
@@ -292,7 +313,7 @@ export function PacketTable({ sessionId, localSubnet }: PacketTableProps) {
                     </span>
                   </span>
                   <span className="text-right text-zinc-500 font-mono">
-                    {formatBytes(pkt.length)}
+                    {formatPacketLength(pkt.length)}
                   </span>
                   <span className="text-zinc-500 truncate" title={pkt.info}>
                     {pkt.info}
@@ -309,14 +330,33 @@ export function PacketTable({ sessionId, localSubnet }: PacketTableProps) {
         )}
       </div>
 
+      {/* Explicit load-more fallback (scroll sentinel also triggers) */}
+      {!loading && packets.length > 0 && packets.length < totalPackets && (
+        <div className="px-3 py-1.5 border-t border-zinc-800 shrink-0">
+          <button
+            type="button"
+            onClick={loadMore}
+            disabled={loadingMore}
+            className="w-full flex items-center justify-center gap-1.5 px-2 py-1 rounded text-[11px] font-medium text-zinc-300 bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+          >
+            {loadingMore && <Loader2 className="h-3 w-3 animate-spin" />}
+            {loadingMore
+              ? t("loadingMore")
+              : `${t("loadMore")} (${packets.length.toLocaleString()} / ${totalPackets.toLocaleString()})`}
+          </button>
+        </div>
+      )}
+
       {/* Bottom status */}
       <div className="px-3 py-1.5 text-[10px] text-zinc-600 border-t border-zinc-800 shrink-0 text-center">
         {loadingMore
-          ? "Loading more packets..."
+          ? t("loadingMorePackets")
           : packets.length > 0 && packets.length >= totalPackets
-            ? `End of list — all ${totalPackets.toLocaleString()} packets loaded`
+            ? t("endOfList").replace("{total}", totalPackets.toLocaleString())
             : packets.length > 0
-              ? `Scroll for more — ${packets.length.toLocaleString()} of ${totalPackets.toLocaleString()} loaded`
+              ? t("scrollForMore")
+                  .replace("{loaded}", packets.length.toLocaleString())
+                  .replace("{total}", totalPackets.toLocaleString())
               : ""}
       </div>
     </div>

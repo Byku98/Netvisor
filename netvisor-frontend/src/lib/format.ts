@@ -6,6 +6,21 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
+/** Raw frame length in bytes, Wireshark convention: 1514 -> "1514 B". */
+export function formatPacketLength(bytes: number): string {
+  return `${bytes} B`;
+}
+
+/**
+ * Compact count for graph labels: 1234 -> "1.2k", 1_000_000 -> "1.0M".
+ * Rounds with carry into the next unit (999_999 -> "1.0M", not "1000.0k").
+ */
+export function formatCompactCount(n: number): string {
+  if (n >= 999_950) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
+  return String(n);
+}
+
 /**
  * Language-neutral bucket for how long ago an ISO 8601 timestamp was:
  * `just_now` (< 1 min), `minutes` (< 1 h), `hours` (< 1 d), `days`.

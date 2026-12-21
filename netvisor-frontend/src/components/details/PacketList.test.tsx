@@ -103,4 +103,50 @@ describe("PacketList pagination", () => {
       screen.queryByRole("button", { name: /Load more/i }),
     ).not.toBeInTheDocument();
   });
+
+  it("renders raw frame bytes and omits the port wildcard for port-less packets", async () => {
+    fetchPacketsMock.mockResolvedValueOnce({
+      packets: [
+        {
+          ...makePacket(1),
+          protocol: "ICMP",
+          srcPort: null,
+          dstPort: null,
+          length: 1514,
+          info: "Echo (ping) request",
+        },
+      ],
+      total: 1,
+      page: 1,
+      pageSize: 30,
+      filterApplied: null,
+    });
+
+    render(<PacketList sessionId="s1" ip="10.0.0.5" ipDirection="any" />);
+
+    const row = await screen.findByRole("button", { name: /Echo \(ping\) request/ });
+    expect(screen.getByText("1514 B")).toBeInTheDocument();
+    expect(row.textContent).toContain("10.0.0.5");
+    expect(row.textContent).toContain("10.0.0.1");
+    expect(row.textContent).not.toContain(":*");
+    expect(row.textContent).not.toContain("*");
+  });
+
+  it("localizes the empty state as filter-aware", async () => {
+    fetchPacketsMock.mockResolvedValueOnce(makePage(1, 0, 0));
+
+    render(<PacketList sessionId="s1" ip="10.0.0.5" ipDirection="any" />);
+
+    expect(
+      await screen.findByText("No packets match the current filters"),
+    ).toBeInTheDocument();
+  });
+
+  it("falls back to the localized error message for non-Error rejections", async () => {
+    fetchPacketsMock.mockRejectedValueOnce("boom");
+
+    render(<PacketList sessionId="s1" ip="10.0.0.5" ipDirection="any" />);
+
+    expect(await screen.findByText("Failed to load packets")).toBeInTheDocument();
+  });
 });

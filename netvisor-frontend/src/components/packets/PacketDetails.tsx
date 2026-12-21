@@ -14,10 +14,13 @@ interface PacketDetailsProps {
 }
 
 /** Format hex string into Wireshark-style rows: offset | hex | ascii. */
-function formatHexDump(hex: string, bytesPerRow = 16): string[] {
+export function formatHexDump(hex: string, bytesPerRow = 16): string[] {
   if (!hex) return [];
   const lines: string[] = [];
   const totalBytes = hex.length / 2;
+  // Grow the offset column for packets beyond 0xffff bytes; minimum 4 digits.
+  const lastRowStart = Math.max(0, Math.floor((totalBytes - 1) / bytesPerRow) * bytesPerRow);
+  const offsetWidth = Math.max(4, lastRowStart.toString(16).length);
   for (let row = 0; row < totalBytes; row += bytesPerRow) {
     const rowBytes: string[] = [];
     const ascii: string[] = [];
@@ -27,7 +30,7 @@ function formatHexDump(hex: string, bytesPerRow = 16): string[] {
       const byteVal = parseInt(byteHex, 16);
       ascii.push(byteVal >= 32 && byteVal < 127 ? String.fromCharCode(byteVal) : ".");
     }
-    const offset = row.toString(16).padStart(4, "0");
+    const offset = row.toString(16).padStart(offsetWidth, "0");
     const hexPart = rowBytes.join(" ").padEnd(bytesPerRow * 3 - 1, " ");
     lines.push(`${offset}  ${hexPart}  |${ascii.join("")}|`);
   }
@@ -178,6 +181,9 @@ function TcpFlagTokens({ value }: { value: string }) {
   );
 }
 
+/** Per-layer visible-field cap before the "Show all" toggle appears. */
+export const LAYER_FIELD_CAP = 16;
+
 /** One collapsible protocol layer in the dissection tree. */
 function LayerSection({
   layer,
@@ -190,6 +196,7 @@ function LayerSection({
   timestamp: number;
 }) {
   const [open, setOpen] = useState(defaultOpen);
+  const [showAllFields, setShowAllFields] = useState(false);
   const [timePopOpen, setTimePopOpen] = useState(false);
   const timeFieldRef = useRef<HTMLSpanElement>(null);
   const setFilters = useUiStore((s) => s.setFilters);
@@ -223,6 +230,10 @@ function LayerSection({
     else if (target.kind === "dstPort") setFilters({ dstPort: value, port: "" });
   };
 
+  const visibleFields = showAllFields
+    ? layer.fields
+    : layer.fields.slice(0, LAYER_FIELD_CAP);
+
   return (
     <div className="border-b border-zinc-800/50 last:border-b-0">
       <button
@@ -241,7 +252,7 @@ function LayerSection({
         <div className="pb-2">
           <p className="px-3 pb-1.5 text-[11px] text-zinc-500 break-words">{layer.summary}</p>
           <div className="space-y-0.5">
-            {layer.fields.map((f, i) =>
+            {visibleFields.map((f, i) =>
               f.key ? (() => {
                 // TCP Flags row — flag names are click-to-filter tokens.
                 if (f.key.toLowerCase() === "flags") {
@@ -310,6 +321,17 @@ function LayerSection({
               ),
             )}
           </div>
+          {layer.fields.length > LAYER_FIELD_CAP && (
+            <button
+              type="button"
+              onClick={() => setShowAllFields((v) => !v)}
+              className="mx-3 mt-1 px-2 py-1 text-[11px] text-zinc-400 bg-zinc-800 hover:bg-zinc-700 rounded transition-colors active:scale-95"
+            >
+              {showAllFields
+                ? t("showFewerFields")
+                : t("showAllFields").replace("{n}", String(layer.fields.length))}
+            </button>
+          )}
         </div>
       )}
     </div>
@@ -335,6 +357,7 @@ export function PacketDetails({ sessionId }: PacketDetailsProps) {
   const [error, setError] = useState<string | null>(null);
   const [showHex, setShowHex] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [reloadNonce, setReloadNonce] = useState(0);
 
   // ── Explain this packet (issue #45) — one-click plain-English explanation ──
   const [explain, setExplain] = useState<ExplainResponse | null>(null);
@@ -350,6 +373,7 @@ export function PacketDetails({ sessionId }: PacketDetailsProps) {
       setError(null);
       return;
     }
+    let cancelled = false;
     setLoading(true);
     setError(null);
     setDetail(null);
@@ -360,12 +384,23 @@ export function PacketDetails({ sessionId }: PacketDetailsProps) {
     setExplainSignedOut(false);
     setExplainLoading(false);
     fetchPacketDetail(sessionId, selectedPacketIndex)
-      .then(setDetail)
-      .catch((err) =>
-        setError(err instanceof Error ? err.message : "Failed to load packet detail"),
-      )
-      .finally(() => setLoading(false));
-  }, [sessionId, selectedPacketIndex]);
+      .then((data) => {
+        if (!cancelled) setDetail(data);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setError(
+            err instanceof Error ? err.message : t("failedLoadPacketDetail"),
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionId, selectedPacketIndex, reloadNonce, t]);
 
   /** Run the one-click explain endpoint for the current packet. */
   const runExplain = () => {
@@ -437,8 +472,8 @@ export function PacketDetails({ sessionId }: PacketDetailsProps) {
   if (selectedPacketIndex == null) {
     return (
       <div className="h-full flex flex-col items-center justify-center bg-zinc-900 text-center p-6">
-        <p className="text-sm text-zinc-500">No packet selected</p>
-        <p className="text-xs text-zinc-600 mt-1">Click a row in the packet table</p>
+        <p className="text-sm text-zinc-500">{t("packetNoSelection")}</p>
+        <p className="text-xs text-zinc-600 mt-1">{t("packetSelectHint")}</p>
       </div>
     );
   }
@@ -494,12 +529,21 @@ export function PacketDetails({ sessionId }: PacketDetailsProps) {
         {loading ? (
           <div className="flex flex-col items-center justify-center p-8 gap-2">
             <Loader2 className="h-5 w-5 animate-spin text-zinc-500" />
-            <span className="text-xs text-zinc-500">Dissecting packet...</span>
+            <span className="text-xs text-zinc-500">{t("packetDissecting")}</span>
           </div>
         ) : error ? (
-          <div className="p-3 flex items-center gap-2 text-xs text-amber-400 bg-amber-950/20 m-3 rounded-lg">
-            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-            {error}
+          <div className="p-3 m-3 rounded-lg text-xs text-amber-400 bg-amber-950/20 space-y-2">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              <span>{error}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setReloadNonce((n) => n + 1)}
+              className="px-2 py-1 text-[11px] text-zinc-400 bg-zinc-800 hover:bg-zinc-700 rounded transition-colors active:scale-95"
+            >
+              {t("retry")}
+            </button>
           </div>
         ) : detail ? (
           <>
