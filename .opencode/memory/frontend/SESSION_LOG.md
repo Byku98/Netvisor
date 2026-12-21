@@ -13,6 +13,25 @@ and never interpret a "disappeared feature" as lost work before checking
 `git branch --show-current`.
 ---
 
+## 2026-12-21 (addendum 2) — #56 split into #93-#97; #93-#96 deterministic FE polish merged
+
+> Backend-owned orchestration session; full triage story in the BE session log.
+
+- **Done.** #93 `948b240`: `use-cytoscape-resize.ts` (ResizeObserver,
+  rAF-debounced cy.resize, window fallback, null-safe zoom handlers, 4
+  tests). #94: `formatPacketLength` raw frame bytes, `formatCompactCount`
+  carry handling, PacketList timestamp width / port-less endpoints,
+  PacketDetails hex offset width. #95: PacketTable Load more fallback +
+  generation/loadingMore stale guards + explicit page + localized states;
+  PacketList/PacketDetails localized + filter-aware empty + Retry; 17
+  EN/PL keys. #96: LayerSection 16-field cap + Show all N / Show fewer.
+  Tests: PacketTable.test.tsx (5), PacketDetails.test.tsx (6),
+  use-cytoscape-resize.test.tsx (4), PacketList +3, format +2.
+- **Verification.** tsc 0, vitest 61 passed (13 files), vite build clean;
+  reviewer PASS/PASS-WITH-NOTES.
+- **Next.** Only #97 remains under #56 (user visual triage — local PC or
+  demo; no cluster). Demo release of unreleased changes awaits user OK.
+
 ## 2026-12-21 (addendum) — #91 FE: "New hosts" quick filter (30 s window)
 
 > Backend-owned orchestration session; full story in the BE session log.

@@ -3,6 +3,29 @@
 Running log of work sessions for the NetVisor backend.
 Read this file at the start of every session for context.
 
+## 2026-12-21 (addendum 2) — triage #39/#62/#53 + #56 split into #93-#97; #93-#96 shipped
+
+- **Triage (user delegated):** #39 parked to 2027 (enhancement P2;
+  display_hostname optional, CN fallback + #49 hostname evidence cover it);
+  #62 umbrella body refreshed with demo vs local-PC-only triage checklists
+  (no cluster), relabeled ready-for-human; #53 relabeled needs-info
+  (waiting on user design). Only #48 still needs-triage (2027 parked).
+- **#56 split** into sub-issues #93 (graph resize), #94 (formatting fixes),
+  #95 (drill-down UX), #96 (detail field cap), #97 (visual/readability pass
+  — user visual triage, open). #56 closes when #97 closes.
+- **#93-#96 merged `948b240`** after gate PASS/PASS-WITH-NOTES (FE 61
+  passed, 13 files, tsc + build clean): ResizeObserver rAF-debounced
+  cy.resize hook (`use-cytoscape-resize.ts`) + window fallback; raw frame
+  bytes Len + PacketList timestamp width + port-less endpoints +
+  formatCompactCount carry + hex offset width; PacketTable Load more +
+  stale-response guards + localized states + PacketDetails Retry;
+  LayerSection 16-field cap with EN/PL Show all / Show fewer. No API or
+  contract change.
+- **Unreleased since v1.18.0:** #37 #31 #40 #43a #91 #92 #93-#96 +
+  docs/viz. No migrations. Demo release still awaits user OK (WARN+WAIT).
+- **User triage lists live in #62** (demo checks after release, local-PC
+  Docker/dev checks, no cluster tasks) + #97 (visual pass).
+
 ## 2026-12-21 (addendum) — #91 new-hosts filter shipped; Sanding the Edges now only #56
 
 - **#91** merged `3152a12` after gate PASS (full backend 1117 passed,
