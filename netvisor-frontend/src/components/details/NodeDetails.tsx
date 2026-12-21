@@ -203,9 +203,10 @@ export function NodeDetails({ node, sessionId }: NodeDetailsProps) {
         Packets
       </div>
 
-      {/* Packet list — click a row for full dissection */}
-      <div className="flex-1 overflow-y-auto">
-        <PacketList sessionId={sessionId} srcIp={node.id} />
+      {/* Packet list — click a row for full dissection. Either-side IP filter
+          matches the node's src+dst totalPackets count. */}
+      <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+        <PacketList sessionId={sessionId} ip={node.id} ipDirection="any" />
       </div>
     </div>
   );

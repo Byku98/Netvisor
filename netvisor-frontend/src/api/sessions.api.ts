@@ -98,6 +98,8 @@ export async function fetchPackets(
     srcPort?: string;
     dstPort?: string;
     ip?: string;
+    /** Match direction for the generic `ip` filter ("any" = either side). */
+    ipDirection?: "src" | "dst" | "any";
     srcIp?: string;
     dstIp?: string;
     stream?: number;
@@ -124,6 +126,7 @@ export async function fetchPackets(
   if (options.srcPort) params.set("src_port", String(options.srcPort));
   if (options.dstPort) params.set("dst_port", String(options.dstPort));
   if (options.ip) params.set("ip", options.ip);
+  if (options.ipDirection) params.set("ip_direction", options.ipDirection);
   if (options.srcIp) params.set("src_ip", options.srcIp);
   if (options.dstIp) params.set("dst_ip", options.dstIp);
   if (options.stream != null) params.set("stream", String(options.stream));
@@ -172,6 +175,7 @@ export async function fetchPacketEndpoints(
   if (o.srcPort) params.set("src_port", String(o.srcPort));
   if (o.dstPort) params.set("dst_port", String(o.dstPort));
   if (o.ip) params.set("ip", String(o.ip));
+  if (o.ipDirection) params.set("ip_direction", String(o.ipDirection));
   if (o.srcIp) params.set("src_ip", String(o.srcIp));
   if (o.dstIp) params.set("dst_ip", String(o.dstIp));
   if (o.stream != null) params.set("stream", String(o.stream));

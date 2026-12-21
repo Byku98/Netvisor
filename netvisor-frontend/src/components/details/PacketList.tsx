@@ -3,6 +3,7 @@ import { Loader2, AlertTriangle } from "lucide-react";
 import { fetchPackets } from "@/api/sessions.api";
 import type { FilteredPacket } from "@/api/sessions.api";
 import { useUiStore } from "@/stores/ui.store";
+import { useI18n } from "@/i18n";
 import { getPacketColor } from "@/lib/protocol-colors";
 import { cn } from "@/lib/utils";
 import { formatBytes } from "@/lib/format";
@@ -12,7 +13,11 @@ const PAGE_SIZE = 30;
 interface PacketListProps {
   /** Session ID for API calls. */
   sessionId: string;
-  /** Filter by source IP (e.g. selected node). */
+  /** Either-side (or single-side per ipDirection) IP filter. */
+  ip?: string | null;
+  /** Match direction for the generic `ip` filter ("any" = either side). */
+  ipDirection?: "src" | "dst" | "any";
+  /** Filter by source IP (e.g. edge source). */
   srcIp?: string | null;
   /** Filter by destination IP (e.g. edge target). */
   dstIp?: string | null;
@@ -21,30 +26,68 @@ interface PacketListProps {
 /**
  * Compact packet list for the right sidebar (node/edge drill-down).
  * Wireshark-style rows; clicking a row opens the full packet dissection view.
- * Infinite scroll: reaching the bottom auto-loads the next page — no buttons.
+ * Owns its scroll container: reaching the bottom auto-loads the next page,
+ * with a "Load more" button as an explicit fallback.
  */
-export function PacketList({ sessionId, srcIp, dstIp }: PacketListProps) {
+export function PacketList({
+  sessionId,
+  ip,
+  ipDirection,
+  srcIp,
+  dstIp,
+}: PacketListProps) {
   const [packets, setPackets] = useState<FilteredPacket[]>([]);
   const [totalPackets, setTotalPackets] = useState(0);
+  const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const generationRef = useRef(0);
+  const loadingMoreRef = useRef(false);
 
   const setSelectedPacket = useUiStore((s) => s.setSelectedPacket);
   const selectedPacketIndex = useUiStore((s) => s.selectedPacketIndex);
   const followedStream = useUiStore((s) => s.followedStream);
   const filterFlags = useUiStore((s) => s.filters.flags);
   const filterAnalysis = useUiStore((s) => s.filters.analysis);
+  const { t } = useI18n();
+
+  const filterOptions = {
+    ip: ip || undefined,
+    ipDirection: ip ? ipDirection ?? "any" : undefined,
+    srcIp: srcIp || undefined,
+    dstIp: dstIp || undefined,
+    stream: followedStream ?? undefined,
+    flags: filterFlags.length > 0 ? filterFlags : undefined,
+    analysis: filterAnalysis.length > 0 ? filterAnalysis : undefined,
+  };
 
   // First page — resets whenever the data context (filters) changes
+  const contextKey = [
+    sessionId,
+    ip ?? "",
+    ipDirection ?? "",
+    srcIp ?? "",
+    dstIp ?? "",
+    followedStream ?? "",
+    filterFlags.join(","),
+    filterAnalysis.join(","),
+  ].join("|");
+
   useEffect(() => {
-    let cancelled = false;
+    const generation = ++generationRef.current;
+    loadingMoreRef.current = false;
     setLoading(true);
+    setLoadingMore(false);
     setError(null);
     setPackets([]);
     setTotalPackets(0);
+    setPage(1);
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
     fetchPackets(sessionId, {
+      ip: ip || undefined,
+      ipDirection: ip ? ipDirection ?? "any" : undefined,
       srcIp: srcIp || undefined,
       dstIp: dstIp || undefined,
       stream: followedStream ?? undefined,
@@ -54,51 +97,70 @@ export function PacketList({ sessionId, srcIp, dstIp }: PacketListProps) {
       pageSize: PAGE_SIZE,
     })
       .then((data) => {
-        if (cancelled) return;
+        if (generation !== generationRef.current) return;
         setPackets(data.packets);
         setTotalPackets(data.total);
       })
       .catch((err) => {
-        if (cancelled) return;
+        if (generation !== generationRef.current) return;
         setError(err instanceof Error ? err.message : "Failed to load packets");
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (generation !== generationRef.current) return;
+        setLoading(false);
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [sessionId, srcIp, dstIp, followedStream, filterFlags, filterAnalysis]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [contextKey]);
 
-  // Auto-load the next page (called when the list is scrolled near its end)
+  // Load the next page (scroll sentinel or the "Load more" button)
   const loadMore = useCallback(() => {
-    if (loading || loadingMore) return;
-    if (packets.length === 0 || packets.length >= totalPackets) return;
-    const nextPage = Math.floor(packets.length / PAGE_SIZE) + 1;
+    if (loading || loadingMoreRef.current) return;
+    if (totalPackets === 0 || packets.length >= totalPackets) return;
+    const generation = generationRef.current;
+    const nextPage = page + 1;
+    loadingMoreRef.current = true;
     setLoadingMore(true);
     setError(null);
     fetchPackets(sessionId, {
-      srcIp: srcIp || undefined,
-      dstIp: dstIp || undefined,
-      stream: followedStream ?? undefined,
-      flags: filterFlags.length > 0 ? filterFlags : undefined,
-      analysis: filterAnalysis.length > 0 ? filterAnalysis : undefined,
+      ...filterOptions,
       page: nextPage,
       pageSize: PAGE_SIZE,
     })
       .then((data) => {
+        if (generation !== generationRef.current) return;
         // Merge by packet index — guards against double-fetch races
         setPackets((prev) => {
           const seen = new Set(prev.map((p) => p.packetIndex));
           const fresh = data.packets.filter((p) => !seen.has(p.packetIndex));
           return [...prev, ...fresh];
         });
+        setTotalPackets(data.total);
+        setPage(nextPage);
       })
       .catch((err) => {
+        if (generation !== generationRef.current) return;
         setError(err instanceof Error ? err.message : "Failed to load packets");
       })
-      .finally(() => setLoadingMore(false));
-  }, [loading, loadingMore, packets.length, totalPackets, sessionId, srcIp, dstIp, followedStream, filterFlags, filterAnalysis]);
+      .finally(() => {
+        if (generation !== generationRef.current) return;
+        loadingMoreRef.current = false;
+        setLoadingMore(false);
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    loading,
+    page,
+    packets.length,
+    totalPackets,
+    sessionId,
+    ip,
+    ipDirection,
+    srcIp,
+    dstIp,
+    followedStream,
+    filterFlags,
+    filterAnalysis,
+  ]);
 
   // Scroll sentinel: trigger loadMore ~120px before the bottom
   const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
@@ -109,9 +171,9 @@ export function PacketList({ sessionId, srcIp, dstIp }: PacketListProps) {
   };
 
   return (
-    <div className="flex flex-col">
+    <div className="h-full min-h-0 flex flex-col">
       {/* Status line */}
-      <div className="flex items-center justify-between px-3 py-1.5 text-[11px] text-zinc-500 border-b border-zinc-800/50">
+      <div className="flex items-center justify-between px-3 py-1.5 text-[11px] text-zinc-500 border-b border-zinc-800/50 shrink-0">
         <span>
           {loading
             ? "Loading..."
@@ -121,14 +183,18 @@ export function PacketList({ sessionId, srcIp, dstIp }: PacketListProps) {
 
       {/* Error state */}
       {error && (
-        <div className="flex items-center gap-2 px-3 py-2 text-xs text-amber-400 bg-amber-950/20">
+        <div className="flex items-center gap-2 px-3 py-2 text-xs text-amber-400 bg-amber-950/20 shrink-0">
           <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
           {error}
         </div>
       )}
 
       {/* Rows — appending pages as you scroll */}
-      <div ref={scrollRef} className="overflow-y-auto" onScroll={handleScroll}>
+      <div
+        ref={scrollRef}
+        className="flex-1 min-h-0 overflow-y-auto"
+        onScroll={handleScroll}
+      >
         {loading ? (
           <div className="flex items-center justify-center p-6">
             <Loader2 className="h-4 w-4 animate-spin text-zinc-500" />
@@ -183,20 +249,31 @@ export function PacketList({ sessionId, srcIp, dstIp }: PacketListProps) {
                 <Loader2 className="h-3.5 w-3.5 animate-spin text-zinc-500" />
               </div>
             )}
-            {!loadingMore && packets.length < totalPackets && (
-              <div className="px-3 py-1.5 text-center text-[10px] text-zinc-600 border-t border-zinc-800/50">
-                Scroll for more — {packets.length.toLocaleString()} of{" "}
-                {totalPackets.toLocaleString()}
-              </div>
-            )}
-            {!loadingMore && packets.length >= totalPackets && totalPackets > PAGE_SIZE && (
-              <div className="px-3 py-1.5 text-center text-[10px] text-zinc-600 border-t border-zinc-800/50">
-                End of list — all {totalPackets.toLocaleString()} packets loaded
-              </div>
-            )}
           </>
         )}
       </div>
+
+      {/* Explicit load-more fallback (scroll sentinel also triggers) */}
+      {!loading && packets.length > 0 && packets.length < totalPackets && (
+        <div className="px-2 py-1.5 border-t border-zinc-800/50 shrink-0">
+          <button
+            type="button"
+            onClick={loadMore}
+            disabled={loadingMore}
+            className="w-full flex items-center justify-center gap-1.5 px-2 py-1 rounded text-[11px] font-medium text-zinc-300 bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+          >
+            {loadingMore && <Loader2 className="h-3 w-3 animate-spin" />}
+            {loadingMore
+              ? t("loadingMore")
+              : `${t("loadMore")} (${packets.length.toLocaleString()} / ${totalPackets.toLocaleString()})`}
+          </button>
+        </div>
+      )}
+      {!loading && packets.length > 0 && packets.length >= totalPackets && totalPackets > PAGE_SIZE && (
+        <div className="px-3 py-1.5 text-center text-[10px] text-zinc-600 border-t border-zinc-800/50 shrink-0">
+          End of list — all {totalPackets.toLocaleString()} packets loaded
+        </div>
+      )}
     </div>
   );
 }

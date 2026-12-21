@@ -136,6 +136,8 @@ const dict = {
     // Packet table empty states
     noPackets: "No packets",
     noPacketsMatch: "No packets match the current filters",
+    loadMore: "Load more",
+    loadingMore: "Loading more...",
 
     // Context strip
     layoutForceTitle: "Force",
@@ -577,6 +579,8 @@ const dict = {
 
     noPackets: "Brak pakietów",
     noPacketsMatch: "Brak pakietów pasujących do bieżących filtrów",
+    loadMore: "Załaduj więcej",
+    loadingMore: "Wczytywanie kolejnych...",
 
     layoutForceTitle: "Force",
     layoutForceDesc:

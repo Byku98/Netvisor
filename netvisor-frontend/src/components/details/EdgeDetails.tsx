@@ -74,7 +74,7 @@ export function EdgeDetails({ edge, sessionId }: EdgeDetailsProps) {
       </div>
 
       {/* Packet list — click a row for full dissection */}
-      <div className="flex-1 overflow-y-auto">
+      <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
         <PacketList sessionId={sessionId} srcIp={edge.source} dstIp={edge.target} />
       </div>
     </div>

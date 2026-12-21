@@ -449,7 +449,10 @@ Packet filter query params (BOTH /packets and /packets/endpoints):
   443 never matches 8443; bogus input matches NOTHING, never "no filter")
 - ip (either side), src_ip, dst_ip — octet-prefix semantics via parse_ip_filter():
   dotted input = CIDR prefix ("192." → 192.0.0.0/8, full IP = exact);
-  bare number = ANY octet equals it ("117" matches x.x.x.117 AND 117.x.x.x)
+  bare number = ANY octet equals it ("117" matches x.x.x.117 AND 117.x.x.x).
+  ip_direction (src|dst|any, default any) selects which side the generic `ip`
+  filter matches; `any` matches either side (the sidebar node drill-down uses
+  it so the list matches the node's bidirectional totalPackets)
 - subnet + subnet_scope (local|external), stream, search, syn_only, rst_only
 - flags (comma-separated TCP flag names: ack, psh, rst, fin, syn —
   case-insensitive, order-insensitive, deduplicated; AND semantics: a
