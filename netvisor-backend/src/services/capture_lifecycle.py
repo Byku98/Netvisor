@@ -342,27 +342,37 @@ def _topology_from_state(
 # "[mission xxxxxxxx]" mission tag (appended only by sessions finalized
 # before the tag was dropped from new names — kept so the dedup can peel
 # it off stored rows) and/or the "(DD.MM.YYYY[ HH:MM])" dedup date tag.
-# Matched best-effort on renamed sessions too — the dedup compares BASE
-# names.
+# Matched best-effort on renamed sessions too — the dedup compares the
+# candidate against every peeled variant of a stored name.
 _MISSION_TAG_RE = re.compile(r" \[mission [0-9a-f]{8}\]$")
 _DATE_TAG_RE = re.compile(r" \(\d{2}\.\d{2}\.\d{4}(?: \d{2}:\d{2})?\)$")
 
 
-def _session_base_name(filename: str) -> str:
-    """A session filename without the generated suffixes (the mission tag
-    and/or the dedup date tag, peeled off the end repeatedly) — the
-    comparison key for the same-name dedup."""
-    base = filename
+def _session_name_variants(filename: str) -> set[str]:
+    """Every name reachable by peeling the generated suffixes (the
+    historical mission tag and/or the dedup date tag) off ``filename``,
+    including ``filename`` itself — the comparison keys for the same-name
+    dedup.
+
+    Testing the candidate against ALL variants (not just the fully peeled
+    base) keeps an exact-match collision when the reason itself ends in a
+    date-tag-like suffix: "Report (07.12.2026)" peels to "Report", so a
+    base-only comparison would let a duplicate bare name through (issue
+    #37)."""
+    variants = {filename}
+    name = filename
     while True:
-        stripped = _MISSION_TAG_RE.sub("", base, count=1)
-        if stripped != base:
-            base = stripped
+        stripped = _MISSION_TAG_RE.sub("", name, count=1)
+        if stripped != name:
+            name = stripped
+            variants.add(name)
             continue
-        stripped = _DATE_TAG_RE.sub("", base, count=1)
-        if stripped != base:
-            base = stripped
+        stripped = _DATE_TAG_RE.sub("", name, count=1)
+        if stripped != name:
+            name = stripped
+            variants.add(name)
             continue
-        return base
+        return variants
 
 
 def _owner_session_filenames(
@@ -397,19 +407,21 @@ def _session_filename(
     Same-name dedup against the owner's existing session names (uploads
     included), three escalating steps: bare reason -> reason + the
     mission's start DATE -> reason + the full start timestamp. Step 1
-    compares BASE names (_session_base_name peels the historical mission
-    and date tags off the stored names), so sessions finalized while the
-    "[mission id8]" tag was still appended collide with a same-reason new
-    mission; steps 2 and 3 compare the candidate against stored names
-    with their historical mission tag peeled. If even the timestamped
-    name is taken (two same-reason missions started within the same
-    minute — the stamp's granularity; accepted edge) the duplicate is
-    allowed rather than looping further. Whitespace-collapsed, capped at
-    the rename endpoint's 200-char limit."""
+    compares the candidate against every peeled variant of the stored
+    names (_session_name_variants peels the historical mission and date
+    tags off the stored names — all intermediate forms too), so sessions
+    finalized while the "[mission id8]" tag was still appended AND names
+    whose reason itself ends in a date-tag-like suffix collide with a
+    same-reason new mission; steps 2 and 3 compare the candidate against
+    stored names with their historical mission tag peeled. If even the
+    timestamped name is taken (two same-reason missions started within
+    the same minute — the stamp's granularity; accepted edge) the
+    timestamped name is duplicated rather than looping further.
+    Whitespace-collapsed, capped at the rename endpoint's 200-char limit."""
     cleaned = " ".join(reason.split())
     existing = _owner_session_filenames(db, owner_user_id, cleaned)
     name = cleaned
-    if any(_session_base_name(stored) == cleaned for stored in existing):
+    if any(cleaned in _session_name_variants(stored) for stored in existing):
         stamp = started_at if started_at is not None else datetime.now(UTC)
         dated = f"{cleaned} ({stamp:%d.%m.%Y})"
         stamped = f"{cleaned} ({stamp:%d.%m.%Y %H:%M})"
@@ -421,7 +433,10 @@ def _session_filename(
             name = dated
         elif stamped not in taken:
             name = stamped
-        # else: even the timestamped name exists — allow the duplicate.
+        else:
+            # Even the timestamped name exists — duplicate it rather than
+            # looping further (accepted same-minute edge).
+            name = stamped
     return name[:200]
 
 

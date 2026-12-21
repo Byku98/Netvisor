@@ -648,6 +648,119 @@ class TestSessionFilenameDedup:
             f"dated reason ({started:%d.%m.%Y %H:%M})"
         )
 
+    def test_reason_ending_in_date_tag_suffix_still_dedups(self, finalize_env, user):
+        """Issue #37: a reason that itself ends in a date-tag-like suffix
+        ("Report (07.12.2026)") must still collide with an existing session
+        of that EXACT name — peeling the stored name to its base would lose
+        the match and produce a duplicate bare filename. Same-day and
+        cross-day starts still get distinct generated date suffixes."""
+        u, _ = user
+        reason = "Report (07.12.2026)"
+        with SessionLocal() as session:
+            session.add(
+                SessionModel(
+                    id=str(uuid.uuid4()),
+                    user_id=u.id,
+                    filename=reason,
+                    pcap_path="pcapstore/unused",
+                )
+            )
+            session.commit()
+
+        same_day = datetime(2026, 12, 7, 10, 30, tzinfo=UTC)
+        cn_same = _unique_cn()
+        same_id = _make_mission(
+            u.id, cn_same, reason=reason, started_at=same_day
+        )
+        _store_chunk(same_id, cn_same, 0, _chunk_gz([F_A_B]))
+        assert capture_lifecycle.finalize_mission(same_id)["status"] == "finalized"
+        same_name = _sessions_for_mission(same_id)[0].filename
+        assert same_name == f"{reason} ({same_day:%d.%m.%Y})"
+        assert same_name != reason
+
+        other_day = datetime(2026, 12, 8, 10, 30, tzinfo=UTC)
+        cn_other = _unique_cn()
+        other_id = _make_mission(
+            u.id, cn_other, reason=reason, started_at=other_day
+        )
+        _store_chunk(other_id, cn_other, 0, _chunk_gz([F_A_B]))
+        assert capture_lifecycle.finalize_mission(other_id)["status"] == "finalized"
+        other_name = _sessions_for_mission(other_id)[0].filename
+        assert other_name == f"{reason} ({other_day:%d.%m.%Y})"
+        assert other_name not in {reason, same_name}
+
+    def test_date_tag_suffix_reason_date_collision_escalates(self, finalize_env, user):
+        """Same-day and cross-day variants where the generated date suffix
+        itself already exists for a reason ending in a date-tag-like
+        suffix: the dedup ladder escalates to the full start timestamp."""
+        u, _ = user
+        reason = "Report (07.12.2026)"
+        with SessionLocal() as session:
+            for stored in (
+                reason,
+                f"{reason} (07.12.2026)",
+                f"{reason} (09.12.2026)",
+            ):
+                session.add(
+                    SessionModel(
+                        id=str(uuid.uuid4()),
+                        user_id=u.id,
+                        filename=stored,
+                        pcap_path="pcapstore/unused",
+                    )
+                )
+            session.commit()
+
+        same_day = datetime(2026, 12, 7, 10, 30, tzinfo=UTC)
+        cn_same = _unique_cn()
+        same_id = _make_mission(
+            u.id, cn_same, reason=reason, started_at=same_day
+        )
+        _store_chunk(same_id, cn_same, 0, _chunk_gz([F_A_B]))
+        assert capture_lifecycle.finalize_mission(same_id)["status"] == "finalized"
+        assert _sessions_for_mission(same_id)[0].filename == (
+            f"{reason} ({same_day:%d.%m.%Y %H:%M})"
+        )
+
+        other_day = datetime(2026, 12, 9, 11, 15, tzinfo=UTC)
+        cn_other = _unique_cn()
+        other_id = _make_mission(
+            u.id, cn_other, reason=reason, started_at=other_day
+        )
+        _store_chunk(other_id, cn_other, 0, _chunk_gz([F_A_B]))
+        assert capture_lifecycle.finalize_mission(other_id)["status"] == "finalized"
+        assert _sessions_for_mission(other_id)[0].filename == (
+            f"{reason} ({other_day:%d.%m.%Y %H:%M})"
+        )
+
+    def test_fourth_same_minute_mission_duplicates_timestamped_name(
+        self, finalize_env, user
+    ):
+        """The documented ladder edge (issue #37): once the bare, dated AND
+        timestamped names are all taken by same-reason missions started
+        within the same minute, the fourth mission is allowed to duplicate
+        the timestamped name instead of looping further."""
+        u, _ = user
+        started = datetime(2026, 12, 7, 10, 30, tzinfo=UTC)
+        names = []
+        for _ in range(4):
+            cn = _unique_cn()
+            mission_id = _make_mission(
+                u.id, cn, reason="dup ladder edge", started_at=started
+            )
+            _store_chunk(mission_id, cn, 0, _chunk_gz([F_A_B]))
+            assert (
+                capture_lifecycle.finalize_mission(mission_id)["status"]
+                == "finalized"
+            )
+            names.append(_sessions_for_mission(mission_id)[0].filename)
+        assert names == [
+            "dup ladder edge",
+            f"dup ladder edge ({started:%d.%m.%Y})",
+            f"dup ladder edge ({started:%d.%m.%Y %H:%M})",
+            f"dup ladder edge ({started:%d.%m.%Y %H:%M})",
+        ]
+
 
 # ── Counter reconciliation ──────────────────────────────────────────────
 

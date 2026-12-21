@@ -379,13 +379,15 @@ per-host tasks, never flipped directly):
   a second session. Finalized session filename = `<reason>` (the
   operator's typed name — no mission tag; the tag was dropped 2026-12-07,
   historical `[mission <id8>]` rows still peel correctly in dedup); when
-  the owner already has a session whose BASE name (the reason before the
-  suffixes, historical tags included) matches, the mission's start date
-  is inserted — `<reason> (DD.MM.YYYY)`, or the full
-  `DD.MM.YYYY HH:MM` timestamp when even that exact name exists; if the
-  timestamped name collides too (same-reason missions within the same
-  minute), the duplicate is allowed (the dedup scope is the mission
-  owner's sessions, uploads included).
+  the owner already has a session whose name matches the reason exactly
+  or matches any peeled variant (historical mission tags and/or dedup
+  date tags stripped — so a reason ending in a date-tag-like suffix still
+  collides), the mission's start date is inserted —
+  `<reason> (DD.MM.YYYY)`, or the full `DD.MM.YYYY HH:MM` timestamp when
+  even that exact name exists; if the timestamped name collides too
+  (same-reason missions within the same minute), the timestamped name is
+  duplicated rather than looping (the dedup scope is the mission owner's
+  sessions, uploads included).
   Partial data finalizes too (orphans/drops): fewer chunks than
   the agent reported sent still produces a session from what NV has, with
   the shortfall audited — never blocked. A mission with NO usable data
