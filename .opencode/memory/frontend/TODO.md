@@ -10,6 +10,9 @@ Work on `fix/`, `ux/`, `feat/` or `refactor/` branches — one logical change pe
 
 ## Operational rules (stay here — binding)
 
+- **SESSION CONSTRAINT (2026-12-21, user):** user is on another network
+  (not at home) — **DO NOT deploy to the local k3s lab cluster**. Session
+  scope is limited to **local PC tests + demo updates** only.
 - **WARN + WAIT rule (BINDING, user 2026-12-05):** before every tag/push
   touching prod/demo, the orchestrator WARNS the user and WAITS for OK
   (applies to the v1.16.0 push/release carrying the rebuilt agent binary).
