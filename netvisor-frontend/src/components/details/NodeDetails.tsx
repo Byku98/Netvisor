@@ -1,12 +1,13 @@
 import {
   X,
   List,
-  Brain,
+  Sparkles,
   Loader2,
 } from "lucide-react";
 import type { NetworkNode } from "@/types/network.types";
 import { useUiStore } from "@/stores/ui.store";
 import { useAiAnalysisStore } from "@/stores/aiAnalysis.store";
+import { useAiStore, selectAiReady } from "@/stores/ai.store";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { formatBytes } from "@/lib/format";
@@ -44,6 +45,7 @@ export function NodeDetails({ node, sessionId }: NodeDetailsProps) {
   // is the IP the backend validates against the cached topology.
   const analyzeNode = useAiAnalysisStore((s) => s.analyzeNode);
   const analysisLoading = useAiAnalysisStore((s) => s.loading);
+  const aiReady = useAiStore(selectAiReady);
   const { t } = useI18n();
 
   return (
@@ -183,18 +185,25 @@ export function NodeDetails({ node, sessionId }: NodeDetailsProps) {
 
         {/* One-click AI briefing of this node — same style as the packet
             panel's Follow-stream button (full-width, zinc). */}
-        <button
-          onClick={() => void analyzeNode(sessionId, node.id)}
-          disabled={analysisLoading}
-          className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-xs font-medium transition-all active:scale-[0.97] bg-zinc-800 text-zinc-300 hover:bg-zinc-700 disabled:opacity-40 disabled:cursor-not-allowed"
+        <span
+          className="block w-full"
+          title={!aiReady ? t("aiActionNeedsKey") : undefined}
         >
-          {analysisLoading ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : (
-            <Brain className="h-3.5 w-3.5" />
-          )}
-          {t("aiAnalyzeNode").replace("{ip}", node.id)}
-        </button>
+          <button
+            onClick={() => {
+              if (aiReady) void analyzeNode(sessionId, node.id);
+            }}
+            disabled={analysisLoading || !aiReady}
+            className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-xs font-medium transition-all active:scale-[0.97] bg-zinc-800 text-zinc-300 hover:bg-zinc-700 disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            {analysisLoading ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Sparkles className="h-3.5 w-3.5" />
+            )}
+            {t("aiAnalyzeNode").replace("{ip}", node.id)}
+          </button>
+        </span>
       </div>
 
       {/* Packet list header */}

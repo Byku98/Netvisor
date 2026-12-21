@@ -5,7 +5,7 @@
  * slide-fade entrance, right-arrow hide (chat persists — hiding never resets state).
  * Non-streaming: the answer arrives whole.
  * Key/settings management lives on the AISettingsPage — the panel is
- * chat-only; its no-key empty state links there. The header's brain button
+ * chat-only; its no-key empty state links there. The panel header's AI button
  * runs the stateless one-click analysis of the whole capture (#45) —
  * its response renders in the dedicated analysis panel, never the chat.
  */
@@ -22,9 +22,8 @@ import {
   Download,
   Trash2,
   Plus,
-  Brain,
 } from "lucide-react";
-import { useAiStore } from "@/stores/ai.store";
+import { useAiStore, selectAiReady } from "@/stores/ai.store";
 import { useUiStore } from "@/stores/ui.store";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
@@ -58,6 +57,7 @@ export function AIAssistantPanel({ sessionId, onOpenSettings }: AIAssistantPanel
   const aiConfig = useAiStore((s) => s.aiConfig);
   const configStatus = useAiStore((s) => s.configStatus);
   const signedOut = useAiStore((s) => s.signedOut);
+  const aiReady = useAiStore(selectAiReady);
   const sendQuestion = useAiStore((s) => s.sendQuestion);
   const currentChatId = useAiStore((s) => s.currentChatId);
   const newChat = useAiStore((s) => s.newChat);
@@ -154,17 +154,22 @@ export function AIAssistantPanel({ sessionId, onOpenSettings }: AIAssistantPanel
           )}
           <div className="flex-1" />
           {sessionId && (
-            <button
-              onClick={() => {
-                if (sessionId) void analyzeSession(sessionId);
-              }}
-              disabled={analysisLoading}
-              className="text-zinc-500 hover:text-blue-300 disabled:opacity-40 transition-colors shrink-0 active:scale-90"
-              title={t("aiAnalyzeSession")}
-              aria-label={t("aiAnalyzeSession")}
+            <span
+              className="inline-flex shrink-0"
+              title={!aiReady ? t("aiActionNeedsKey") : undefined}
             >
-              <Brain className="h-4 w-4" />
-            </button>
+              <button
+                onClick={() => {
+                  if (sessionId && aiReady) void analyzeSession(sessionId);
+                }}
+                disabled={analysisLoading || !aiReady}
+                className="text-zinc-500 hover:text-blue-300 disabled:opacity-40 transition-colors shrink-0 active:scale-90"
+                title={aiReady ? t("aiAnalyzeSession") : undefined}
+                aria-label={t("aiAnalyzeSession")}
+              >
+                <Sparkles className="h-4 w-4" />
+              </button>
+            </span>
           )}
           {sessionId && !chatBlocked && (
             <button

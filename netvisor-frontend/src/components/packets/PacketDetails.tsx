@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { Loader2, AlertTriangle, X, ChevronDown, ChevronRight, Copy, Check, ArrowLeft, Link2, Brain } from "lucide-react";
+import { Loader2, AlertTriangle, X, ChevronDown, ChevronRight, Copy, Check, ArrowLeft, Link2, Sparkles } from "lucide-react";
 import { fetchPacketDetail } from "@/api/sessions.api";
 import type { PacketDetail, PacketLayer } from "@/api/sessions.api";
 import { explainPacket, ApiError, type ExplainResponse } from "@/api/ai.api";
 import { useUiStore } from "@/stores/ui.store";
+import { useAiStore, selectAiReady } from "@/stores/ai.store";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { MD_CLASSES, renderMarkdown } from "@/components/ai/markdown";
@@ -365,6 +366,7 @@ export function PacketDetails({ sessionId }: PacketDetailsProps) {
   const [explainError, setExplainError] = useState<string | null>(null);
   const [explainRetryAfter, setExplainRetryAfter] = useState<number | null>(null);
   const [explainSignedOut, setExplainSignedOut] = useState(false);
+  const aiReady = useAiStore(selectAiReady);
   const { t } = useI18n();
 
   useEffect(() => {
@@ -404,7 +406,7 @@ export function PacketDetails({ sessionId }: PacketDetailsProps) {
 
   /** Run the one-click explain endpoint for the current packet. */
   const runExplain = () => {
-    if (selectedPacketIndex == null || explainLoading) return;
+    if (selectedPacketIndex == null || explainLoading || !aiReady) return;
     setExplainLoading(true);
     setExplainError(null);
     setExplainRetryAfter(null);
@@ -497,19 +499,24 @@ export function PacketDetails({ sessionId }: PacketDetailsProps) {
             Packet #{selectedPacketIndex}
           </h3>
           {/* Explain this packet — one-click plain-English explanation (#45) */}
-          <button
-            onClick={runExplain}
-            disabled={explainLoading}
-            className="text-zinc-500 hover:text-blue-300 disabled:opacity-40 transition-colors shrink-0 active:scale-90"
-            title={t("aiExplainPacket")}
-            aria-label={t("aiExplainPacket")}
+          <span
+            className="inline-flex shrink-0"
+            title={!aiReady ? t("aiActionNeedsKey") : undefined}
           >
-            {explainLoading ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <Brain className="h-4 w-4" />
-            )}
-          </button>
+            <button
+              onClick={runExplain}
+              disabled={explainLoading || !aiReady}
+              className="text-zinc-500 hover:text-blue-300 disabled:opacity-40 transition-colors shrink-0 active:scale-90"
+              title={aiReady ? t("aiExplainPacket") : undefined}
+              aria-label={t("aiExplainPacket")}
+            >
+              {explainLoading ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Sparkles className="h-4 w-4" />
+              )}
+            </button>
+          </span>
         </div>
         <button
           onClick={() => {
@@ -578,7 +585,7 @@ export function PacketDetails({ sessionId }: PacketDetailsProps) {
             {(explainLoading || explainError || explain || explainSignedOut) && (
               <div className="p-3 border-b border-zinc-800">
                 <div className="flex items-center gap-2 mb-2">
-                  <Brain className="h-3 w-3 text-blue-400 shrink-0" />
+                  <Sparkles className="h-3 w-3 text-blue-400 shrink-0" />
                   <span className="text-[11px] font-medium text-zinc-400 uppercase tracking-wider">
                     {t("aiExplainTitle")}
                   </span>
@@ -609,13 +616,18 @@ export function PacketDetails({ sessionId }: PacketDetailsProps) {
                         ? t("aiRateLimitHit").replace("{seconds}", String(explainRetryAfter))
                         : explainError}
                     </p>
-                    <button
-                      onClick={runExplain}
-                      disabled={explainLoading}
-                      className="mt-2 flex items-center gap-1.5 px-2 py-1 text-[11px] text-zinc-400 bg-zinc-800 hover:bg-zinc-700 rounded transition-colors active:scale-95 disabled:opacity-40"
+                    <span
+                      className="inline-block"
+                      title={!aiReady ? t("aiActionNeedsKey") : undefined}
                     >
-                      {t("aiExplainRetry")}
-                    </button>
+                      <button
+                        onClick={runExplain}
+                        disabled={explainLoading || !aiReady}
+                        className="mt-2 flex items-center gap-1.5 px-2 py-1 text-[11px] text-zinc-400 bg-zinc-800 hover:bg-zinc-700 rounded transition-colors active:scale-95 disabled:opacity-40"
+                      >
+                        {t("aiExplainRetry")}
+                      </button>
+                    </span>
                   </div>
                 ) : explain ? (
                   <div

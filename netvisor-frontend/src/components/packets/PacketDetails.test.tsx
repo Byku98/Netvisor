@@ -14,6 +14,19 @@ import {
 } from "@/components/packets/PacketDetails";
 import { useI18n } from "@/i18n";
 import { useUiStore } from "@/stores/ui.store";
+import { useAiStore } from "@/stores/ai.store";
+import type { AiConfig } from "@/api/ai.api";
+
+function makeAiConfig(mode: AiConfig["mode"]): AiConfig {
+  return {
+    mode,
+    provider: mode === "none" ? null : "anthropic",
+    model: mode === "none" ? null : "claude-test",
+    allowPersonalKeys: true,
+    rateLimit: null,
+    reasons: [],
+  };
+}
 
 function makeDetail(overrides: Partial<PacketDetail> = {}): PacketDetail {
   return {
@@ -31,7 +44,9 @@ describe("PacketDetails", () => {
     localStorage.clear();
     useI18n.setState({ lang: "en" });
     useUiStore.setState(useUiStore.getInitialState(), true);
+    useAiStore.setState(useAiStore.getInitialState(), true);
     fetchPacketDetailMock.mockReset();
+    fetchPacketDetailMock.mockResolvedValue(makeDetail());
   });
 
   it("caps long layers and toggles between capped and full fields", async () => {
@@ -144,6 +159,52 @@ describe("PacketDetails", () => {
       await screen.findByText("Failed to load packet detail"),
     ).toBeInTheDocument();
   });
+
+  it("disables Explain this packet with a hint until an AI key is ready", () => {
+    act(() => {
+      useUiStore.getState().setSelectedPacket(5, 0);
+    });
+    render(<PacketDetails sessionId="s1" />);
+
+    const hint = "Configure an AI key (personal or enterprise) to use AI actions.";
+    expect(screen.getByRole("button", { name: "Explain this packet" })).toBeDisabled();
+    expect(screen.getByTitle(hint)).toBeInTheDocument();
+  });
+
+  it("disables Explain this packet in none/unavailable modes", () => {
+    act(() => {
+      useUiStore.getState().setSelectedPacket(5, 0);
+    });
+    for (const mode of ["none", "unavailable"] as const) {
+      useAiStore.setState({
+        aiConfig: makeAiConfig(mode),
+        configStatus: "loaded",
+        signedOut: false,
+      });
+      const view = render(<PacketDetails sessionId="s1" />);
+      expect(screen.getByRole("button", { name: "Explain this packet" })).toBeDisabled();
+      view.unmount();
+    }
+  });
+
+  it.each(["enterprise", "personal"] as const)(
+    "enables Explain this packet with the Sparkles icon in %s mode",
+    (mode) => {
+      useAiStore.setState({
+        aiConfig: makeAiConfig(mode),
+        configStatus: "loaded",
+        signedOut: false,
+      });
+      act(() => {
+        useUiStore.getState().setSelectedPacket(5, 0);
+      });
+      render(<PacketDetails sessionId="s1" />);
+
+      const button = screen.getByRole("button", { name: "Explain this packet" });
+      expect(button).toBeEnabled();
+      expect(button.querySelector(".lucide-sparkles")).not.toBeNull();
+    },
+  );
 });
 
 describe("formatHexDump", () => {

@@ -15,7 +15,6 @@ import {
   Ban,
   AppWindow,
   Sparkles,
-  Brain,
   Clock,
   Flag,
   RefreshCw,
@@ -24,6 +23,7 @@ import {
 import { useUiStore } from "@/stores/ui.store";
 import { useConfigStore } from "@/stores/config.store";
 import { useAiAnalysisStore } from "@/stores/aiAnalysis.store";
+import { useAiStore, selectAiReady } from "@/stores/ai.store";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { formatClock, parseClockText, resolveAnchorEpoch } from "@/lib/time-filter";
@@ -153,6 +153,7 @@ export function TopologyFilters({
   // One-click analysis of the followed stream (issue #45).
   const analyzeStream = useAiAnalysisStore((s) => s.analyzeStream);
   const analysisLoading = useAiAnalysisStore((s) => s.loading);
+  const aiReady = useAiStore(selectAiReady);
   // Active AI Graph Highlight — its clearance lives in the bottom clearance cluster.
   const aiHighlight = useUiStore((s) => s.aiHighlight);
   const clearAiHighlight = useUiStore((s) => s.clearAiHighlight);
@@ -1098,7 +1099,7 @@ export function TopologyFilters({
 
         {/* ── Stream focus — the ONLY cancel entry point: unfollows the
             stream (restores the full packet list) and clears the yellow
-            graph marker; amber dot ties the row to the marker. The brain
+            graph marker; amber dot ties the row to the marker. The AI
             button runs the one-click AI briefing of the followed stream ── */}
         {streamFocus && (
           <SectionHeading
@@ -1111,15 +1112,22 @@ export function TopologyFilters({
             clearTitle={t("streamFocusClear")}
             action={
               followedStream != null && (
-                <button
-                  onClick={() => void analyzeStream(sessionId, followedStream)}
-                  disabled={analysisLoading}
-                  title={t("aiAnalyzeStream").replace("{n}", String(followedStream))}
-                  aria-label={t("aiAnalyzeStream").replace("{n}", String(followedStream))}
-                  className="text-zinc-600 hover:text-blue-300 disabled:opacity-40 transition-colors active:scale-90"
+                <span
+                  className="inline-flex"
+                  title={!aiReady ? t("aiActionNeedsKey") : undefined}
                 >
-                  <Brain className="h-3.5 w-3.5" />
-                </button>
+                  <button
+                    onClick={() => {
+                      if (aiReady) void analyzeStream(sessionId, followedStream);
+                    }}
+                    disabled={analysisLoading || !aiReady}
+                    title={aiReady ? t("aiAnalyzeStream").replace("{n}", String(followedStream)) : undefined}
+                    aria-label={t("aiAnalyzeStream").replace("{n}", String(followedStream))}
+                    className="text-zinc-600 hover:text-blue-300 disabled:opacity-40 transition-colors active:scale-90"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                  </button>
+                </span>
               )
             }
           >

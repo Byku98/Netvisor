@@ -78,6 +78,8 @@ interface AiState {
   exportChatById: (chatId: string) => Promise<void>;
   /** Load (or reload) the AI config. */
   loadConfig: () => Promise<void>;
+  /** Clear the cached AI config (logout — prevents a previous user's mode leaking). */
+  resetConfig: () => void;
   /** Send a question about the session's capture. */
   sendQuestion: (sessionId: string, question: string, focus: FocusHints | null) => Promise<void>;
   /** Save the personal key; returns true on success. */
@@ -90,6 +92,22 @@ let messageSeq = 0;
 function nextMessageId(): string {
   messageSeq += 1;
   return `ai-msg-${Date.now()}-${messageSeq}`;
+}
+
+/**
+ * True when an AI key is usable for the current user (enterprise mode or a
+ * saved personal key). Gates the one-click analyze/explain triggers.
+ */
+export function selectAiReady(state: {
+  aiConfig: AiConfig | null;
+  configStatus: AiState["configStatus"];
+  signedOut: boolean;
+}): boolean {
+  return (
+    state.configStatus === "loaded" &&
+    !state.signedOut &&
+    (state.aiConfig?.mode === "enterprise" || state.aiConfig?.mode === "personal")
+  );
 }
 
 /**
@@ -183,6 +201,10 @@ export const useAiStore = create<AiState>()(
         logger.error("ai-store", "Chat export failed", { detail });
         set({ error: detail });
       }
+    },
+
+    resetConfig: () => {
+      set({ aiConfig: null, configStatus: "idle", signedOut: false });
     },
 
     loadConfig: async () => {

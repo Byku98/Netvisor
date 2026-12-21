@@ -18,7 +18,7 @@ import {
   ApiError,
   type AnalyzeResponse,
 } from "@/api/ai.api";
-import { useAiStore, normalizeEdgePair } from "@/stores/ai.store";
+import { useAiStore, normalizeEdgePair, selectAiReady } from "@/stores/ai.store";
 import { useUiStore } from "@/stores/ui.store";
 import { logger } from "@/utils/logger";
 
@@ -63,6 +63,8 @@ export const useAiAnalysisStore = create<AiAnalysisState>()(
       call: () => Promise<AnalyzeResponse>,
     ) => {
       if (get().loading) return; // one briefing at a time
+      // AI actions are frozen until a key (personal or enterprise) is ready.
+      if (!selectAiReady(useAiStore.getState())) return;
       // The analysis panel owns the slide-in slot: opening it closes the chat.
       useAiStore.getState().setPanelOpen(false);
       set({

@@ -505,6 +505,9 @@ export function App() {
   const user = useAuthStore((s) => s.user);
   const logout = useAuthStore((s) => s.logout);
   const setAiPanelOpen = useAiStore((s) => s.setPanelOpen);
+  const aiConfigStatus = useAiStore((s) => s.configStatus);
+  const loadAiConfig = useAiStore((s) => s.loadConfig);
+  const resetAiConfig = useAiStore((s) => s.resetConfig);
   const [showMySessions, setShowMySessions] = useState(false);
   const [showAISettings, setShowAISettings] = useState(false);
   const [showCapture, setShowCapture] = useState(false);
@@ -532,6 +535,27 @@ export function App() {
   useEffect(() => {
     resetUpload();
   }, [resetUpload, user?.id]);
+
+  // Load the AI mode eagerly for signed-in users so the one-click AI
+  // triggers know whether a key is available before the panel is opened;
+  // reset ONLY on an authenticated -> anonymous transition (logout) so a
+  // previous user's mode never leaks while the anonymous 401 signedOut state
+  // survives for the AI panel's sign-in hint.
+  const prevUserIdRef = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    const prevUserId = prevUserIdRef.current;
+    const nextUserId = user?.id ?? null;
+    prevUserIdRef.current = nextUserId;
+    if (user) {
+      // Reload on identity change (covers anonymous 401 -> sign-in, where
+      // configStatus is already "loaded"/signedOut) or on a fresh idle store.
+      if (prevUserId !== nextUserId || aiConfigStatus === "idle") {
+        void loadAiConfig();
+      }
+    } else if (prevUserId) {
+      resetAiConfig();
+    }
+  }, [user, aiConfigStatus, loadAiConfig, resetAiConfig]);
 
   const handleHome = useCallback(() => {
     reset();

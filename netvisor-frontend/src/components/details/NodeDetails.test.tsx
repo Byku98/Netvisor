@@ -11,6 +11,9 @@ vi.mock("@/api/sessions.api", () => ({
 import { NodeDetails } from "@/components/details/NodeDetails";
 import { useI18n } from "@/i18n";
 import { useUiStore } from "@/stores/ui.store";
+import { useAiStore } from "@/stores/ai.store";
+import { useAiAnalysisStore } from "@/stores/aiAnalysis.store";
+import type { AiConfig } from "@/api/ai.api";
 
 function makePacket(index: number): FilteredPacket {
   return {
@@ -40,12 +43,32 @@ function makeNode(overrides: Partial<NetworkNode> = {}): NetworkNode {
   };
 }
 
+function makeConfig(mode: AiConfig["mode"]): AiConfig {
+  return {
+    mode,
+    provider: mode === "none" ? null : "anthropic",
+    model: mode === "none" ? null : "claude-test",
+    allowPersonalKeys: true,
+    rateLimit: null,
+    reasons: [],
+  };
+}
+
 describe("NodeDetails packet list", () => {
   beforeEach(() => {
     localStorage.clear();
     useI18n.setState({ lang: "en" });
     useUiStore.setState(useUiStore.getInitialState(), true);
+    useAiStore.setState(useAiStore.getInitialState(), true);
+    useAiAnalysisStore.setState(useAiAnalysisStore.getInitialState(), true);
     fetchPacketsMock.mockReset();
+    fetchPacketsMock.mockResolvedValue({
+      packets: [],
+      total: 0,
+      page: 1,
+      pageSize: 30,
+      filterApplied: null,
+    });
   });
 
   it("requests node packets on either side (ip + any direction), not src-only", async () => {
@@ -73,4 +96,55 @@ describe("NodeDetails packet list", () => {
       screen.getByRole("button", { name: /Load more/i }),
     ).toBeEnabled();
   });
+
+  it("disables Analyze node with a hint until an AI key is ready", () => {
+    const { unmount } = render(<NodeDetails node={makeNode()} sessionId="s1" />);
+    const button = screen.getByRole("button", { name: /Analyze node 10\.0\.0\.5/i });
+    expect(button).toBeDisabled();
+    expect(screen.getByTitle("Configure an AI key (personal or enterprise) to use AI actions.")).toBeInTheDocument();
+    unmount();
+
+    for (const mode of ["none", "unavailable"] as const) {
+      useAiStore.setState({
+        aiConfig: makeConfig(mode),
+        configStatus: "loaded",
+        signedOut: false,
+      });
+      const view = render(<NodeDetails node={makeNode()} sessionId="s1" />);
+      const btn = screen.getByRole("button", { name: /Analyze node 10\.0\.0\.5/i });
+      expect(btn).toBeDisabled();
+      expect(
+        screen.getByTitle("Configure an AI key (personal or enterprise) to use AI actions."),
+      ).toBeInTheDocument();
+      view.unmount();
+    }
+
+    useAiStore.setState({
+      aiConfig: makeConfig("enterprise"),
+      configStatus: "loaded",
+      signedOut: true,
+    });
+    const view = render(<NodeDetails node={makeNode()} sessionId="s1" />);
+    expect(screen.getByRole("button", { name: /Analyze node 10\.0\.0\.5/i })).toBeDisabled();
+    view.unmount();
+  });
+
+  it.each(["enterprise", "personal"] as const)(
+    "enables Analyze node with the Sparkles icon in %s mode",
+    (mode) => {
+      useAiStore.setState({
+        aiConfig: makeConfig(mode),
+        configStatus: "loaded",
+        signedOut: false,
+      });
+      render(<NodeDetails node={makeNode()} sessionId="s1" />);
+      const button = screen.getByRole("button", { name: /Analyze node 10\.0\.0\.5/i });
+      expect(button).toBeEnabled();
+      expect(button.querySelector(".lucide-sparkles")).not.toBeNull();
+      expect(
+        screen.queryByTitle("Configure an AI key (personal or enterprise) to use AI actions."),
+      ).not.toBeInTheDocument();
+    },
+  );
 });
+

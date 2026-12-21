@@ -3,6 +3,20 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { TopologyFilters } from "@/components/graph/TopologyFilters";
 import { useI18n } from "@/i18n";
 import { useUiStore } from "@/stores/ui.store";
+import { useAiStore } from "@/stores/ai.store";
+import { useAiAnalysisStore } from "@/stores/aiAnalysis.store";
+import type { AiConfig } from "@/api/ai.api";
+
+function makeAiConfig(mode: AiConfig["mode"]): AiConfig {
+  return {
+    mode,
+    provider: mode === "none" ? null : "anthropic",
+    model: mode === "none" ? null : "claude-test",
+    allowPersonalKeys: true,
+    rateLimit: null,
+    reasons: [],
+  };
+}
 
 function renderFilters(availableProtocols: string[] = ["TCP", "DNS"]) {
   return render(
@@ -19,6 +33,8 @@ describe("TopologyFilters retransmissions quick filter", () => {
     localStorage.clear();
     useI18n.setState({ lang: "en" });
     useUiStore.setState(useUiStore.getInitialState(), true);
+    useAiStore.setState(useAiStore.getInitialState(), true);
+    useAiAnalysisStore.setState(useAiAnalysisStore.getInitialState(), true);
   });
 
   it("toggles the analysis retransmissions filter on and off", () => {
@@ -100,4 +116,62 @@ describe("TopologyFilters new-hosts quick filter", () => {
     fireEvent.click(screen.getByRole("button", { name: "Clear All Filters" }));
     expect(useUiStore.getState().filters.newHostsWindowS).toBeNull();
   });
+});
+
+describe("TopologyFilters AI stream analysis gating", () => {
+  const HINT = "Configure an AI key (personal or enterprise) to use AI actions.";
+
+  function setStreamFocus() {
+    useUiStore.getState().setStreamFocus({ srcIp: "10.0.0.1", dstIp: "10.0.0.2" });
+    useUiStore.getState().setFollowedStream(7);
+  }
+
+  beforeEach(() => {
+    localStorage.clear();
+    useI18n.setState({ lang: "en" });
+    useUiStore.setState(useUiStore.getInitialState(), true);
+    useAiStore.setState(useAiStore.getInitialState(), true);
+    useAiAnalysisStore.setState(useAiAnalysisStore.getInitialState(), true);
+  });
+
+  it("disables Analyze stream with a hint until an AI key is ready", () => {
+    setStreamFocus();
+    renderFilters();
+
+    const button = screen.getByRole("button", { name: "Analyze stream 7" });
+    expect(button).toBeDisabled();
+    expect(screen.getByTitle(HINT)).toBeInTheDocument();
+  });
+
+  it("keeps Analyze stream disabled in none/unavailable modes", () => {
+    setStreamFocus();
+    for (const mode of ["none", "unavailable"] as const) {
+      useAiStore.setState({
+        aiConfig: makeAiConfig(mode),
+        configStatus: "loaded",
+        signedOut: false,
+      });
+      const view = renderFilters();
+      expect(screen.getByRole("button", { name: "Analyze stream 7" })).toBeDisabled();
+      view.unmount();
+    }
+  });
+
+  it.each(["enterprise", "personal"] as const)(
+    "enables Analyze stream with the Sparkles icon in %s mode",
+    (mode) => {
+      setStreamFocus();
+      useAiStore.setState({
+        aiConfig: makeAiConfig(mode),
+        configStatus: "loaded",
+        signedOut: false,
+      });
+      renderFilters();
+
+      const button = screen.getByRole("button", { name: "Analyze stream 7" });
+      expect(button).toBeEnabled();
+      expect(button.querySelector(".lucide-sparkles")).not.toBeNull();
+      expect(screen.queryByTitle(HINT)).not.toBeInTheDocument();
+    },
+  );
 });
