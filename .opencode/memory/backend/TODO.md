@@ -94,7 +94,7 @@
 - [x] #33 — Mission start/stop reliability remainder (fixed in v1.14.2; verified and closed)
 - [x] #34 — cBPF capture filter does not match on WiFi interfaces (Closed as NOT PLANNED 2026-12-17 — dropped from The Attic by user)
 - [x] #35 — First-mission chicken-and-egg (Closed 2026-12-18 by verification: liveness probe includes `unknown` agents; `_hello_online` marks online + refreshes the capability sheet — no first-mission deadlock; no code change)
-- [ ] #37 — Session-name dedup edge: date-tag suffix defeats step-1 dedup (Done 2026-12-21 — merged `260caf5` after gate PASS: step-1 dedup checks every peeled variant of stored names incl. exact match; ladder final branch duplicates timestamped name; regression tests + 4th same-minute test; contract synced; post-v1.18.0, unreleased; board Done)
+- [x] #37 — Session-name dedup edge: date-tag suffix defeats step-1 dedup (Done 2026-12-21 — merged `260caf5` after gate PASS: step-1 dedup checks every peeled variant of stored names incl. exact match; ladder final branch duplicates timestamped name; regression tests + 4th same-minute test; contract synced; post-v1.18.0, unreleased; board Done)
 - [x] #38 — Test suite: runtime audit + timing-test hardening + coverage push (Done — merged 73874f2 2026-12-16; 87% coverage measured; third flaky test → #83)
 - [ ] #39 — display_hostname never populated (needs-triage — NOT agreed, do not start)
 - [x] #41 — Consolidate formatBytes (3rd FE copy) + split CapturePage (Done 2026-12-17 — merged `af16b6d` after gate: one shared src/lib/format.ts (9 copies found+removed, 12 consumers), CapturePage 896→487 split into MissionComposer + CapturePageHeader + use-mission-composer hook; post-v1.17.1, unreleased)
@@ -141,7 +141,7 @@
 - [x] #3 — External DB: one-shot migration tool (SQLite → external) (Done — merged 7b28d6d 2026-12-17 after gate: 705 passed/91 skipped; metadata-derived 11-table copy, upfront head-stamp guard, byte-for-byte Fernet copy, PG sequence reset (untested vs live Postgres — verification owed in the #4 round))
 - [x] #4 — External DB: compose Postgres example + docs (Done — merged dae7d41 2026-12-17 after gate; commented db service + NETVISOR_DB_URL wiring, README/DEPLOY docs, both-engine backup story; live e2e: migrate populated sqlite → Postgres + sequence reset proven; follow-up: turnkey image packaging noted in gate)
 - [x] #30 — dialer: `send_pending_offers` awaits `writer.drain()` without a timeout (Done 2026-12-17 — merged `8384a7f` after gate: offer-frame sends wrapped in asyncio.wait_for(NOTIFY_TIMEOUT_SEC); stalled-writer test; post-v1.17.1, unreleased)
-- [ ] #31 — logging: no rotation on `/app/logs/netvisor.log` (Todo)
+- [x] #31 - logging: no rotation on `/app/logs/netvisor.log` (Done 2026-12-21 — merged `9396252` after gate PASS: RotatingFileHandler w/ NETVISOR_LOG_MAX_BYTES default 10 MiB + NETVISOR_LOG_BACKUP_COUNT default 5 (~60 MiB cap), NETVISOR_LOG_LEVEL default DEBUG; docs/env table/compose/k8s PVC/CHANGELOG synced; post-v1.18.0, unreleased; board Done)
 - [x] #8 — Multi-host live-capture reliability campaign (parent; Wave 1 = v1.15.0, Wave 2 = v1.16.0 SHIPPED 2026-12-14)
 
 ## Done (shipped — closed issues where created; full stories in session logs + CHANGELOG)
