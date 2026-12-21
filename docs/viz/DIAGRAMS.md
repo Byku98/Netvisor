@@ -37,7 +37,7 @@ Edit the JSON, then regenerate with this project's `project-viz` renderer.
 
 ## 1. Scope &amp; implementation
 
-*v1.18.0: AI analysis (#45) and external database (#2-#4) shipped — all scope items implemented; hardening round (#59 #64 #77 #78 #82 #84) landed; #43 shipped 2026-12-21 (Sanding the Edges): analysis=retransmissions filter + Errors / retransmissions preset; #91 shipped 2026-12-21: new_hosts_window_s computed frame-set filter + New hosts preset (30 s window); remaining work parked in the 2027 milestone*
+*v1.18.0: AI analysis (#45) and external database (#2-#4) shipped — all scope items implemented; hardening round (#59 #64 #77 #78 #82 #84) landed; #43 shipped 2026-12-21 (Sanding the Edges): analysis=retransmissions filter + Errors / retransmissions preset; #91 shipped 2026-12-21: new_hosts_window_s computed frame-set filter + New hosts preset (30 s window); #99 shipped 2026-12-21: analyze node/capture/stream append into the current chat (optional chat_id, lazy chat create, persisted messages + usage, returned chat_id continues the chat; separate analysis panel removed); #39 shipped 2026-12-21: agent hello hostname → display_hostname (CN fallback, no-clobber); #53 post-completion mission flow (summary + Show captured traffic / Export / Start new capture); #98 Sparkles AI icons + AI-key gating; #56 + children #93-#98 closed; remaining work parked in the 2027 milestone*
 
 ![Scope &amp; implementation](svg/01-scope-implementation.svg)
 <details><summary>Mermaid source</summary>
@@ -64,7 +64,7 @@ flowchart TB
   subgraph S3["AI layer"]
     direction LR
     AIC["Chat · insights · apply-to-filters"]
-    AIA["Analyze node/stream<br/>explain-packet"]
+    AIA["Analyze node/stream/capture → chat<br/>explain-packet inline"]
   end
   subgraph S4["Platform"]
     direction LR
@@ -85,7 +85,7 @@ flowchart TB
 
 ## 2. System architecture
 
-*agent merged 873bdff · mission service complete + review-gated on branch 7f5b778*
+*agent merged 873bdff · mission service complete + review-gated on branch 7f5b778 · #39: agent hello optional hostname → display_hostname (CN fallback, no-clobber)*
 
 ![System architecture](svg/02-system-architecture.svg)
 <details><summary>Mermaid source</summary>
@@ -227,7 +227,7 @@ flowchart TB
 
 ## 6. Process: AI assistant round-trip
 
-*slice 1+2 shipped*
+*slice 1+2 shipped · #99 shipped 2026-12-21: analyze node/capture/stream route into the chat as normal chat turns (optional chat_id, lazy chat create, persisted user + assistant messages + usage, returned chat_id continues chatting); chat panel opens and appends user + assistant bubbles; explain packet stays inline/stateless; separate AIAnalysisPanel removed*
 
 ![Process: AI assistant round-trip](svg/06-ai-assistant-round-trip.svg)
 <details><summary>Mermaid source</summary>
@@ -237,22 +237,24 @@ flowchart TB
   classDef planned fill:#e8f0fc,stroke:#4a7fd4,color:#1e3a8a
   classDef ext fill:#f1f3f7,stroke:#aab2bf,color:#374151
 
-  Q(["User asks in panel"]) --> KEY{"Key source"}
+  Q(["User asks in chat<br/>or runs analyze action"]) --> KEY{"Key source"}
   KEY -->|"personal"| PK["BYO key — encrypted in DB"]
   KEY -->|"enterprise"| EK["Env key + rate limit 20/15min"]
-  PK --> ASK["POST sessions/id/ask"]
+  PK --> ASK["POST sessions/id/ask · analyze/*<br/>optional chat_id body"]
   EK --> ASK
   ASK --> CTX["Context builder — topology summary<br/>question focus · packet sample ~4k budget"]
   CTX --> LLM["Provider adapter — OpenAI-compat or Anthropic"]
   LLM -->|"429"| BAN["Banner with provider reason"]
   LLM --> RESP["Answer markdown + fenced JSON insights"]
-  RESP --> INSP["Parse insights — filter intents + highlight"]
+  RESP --> TURN["Chat turn — optional chat_id · lazy chat create<br/>persist user + assistant messages + usage<br/>returns chat_id"]
+  TURN --> PANEL["Chat panel — appends user + assistant bubbles<br/>adopts chat_id · user continues chatting"]
+  PANEL --> INSP["Parse insights — filter intents + highlight"]
   INSP --> APPLY["One-click APPLY — patch filters · graph highlight layer"]
-  RESP --> HIST["Chat history — export md · delete"]
-  AIA["Analyze node/stream · explain-packet"]
+  PANEL --> HIST["Chat history — export md · delete"]
+  EXPL["Explain packet — inline in PacketDetails<br/>stateless · no chat"]
 
-  class Q,APPLY,HIST,AIA ext
-  class KEY,PK,EK,ASK,CTX,LLM,RESP,INSP impl
+  class Q,APPLY,HIST,PANEL,EXPL ext
+  class KEY,PK,EK,ASK,CTX,LLM,RESP,TURN,INSP impl
 ```
 </details>
 
@@ -307,7 +309,7 @@ flowchart TB
 
 ## 9. Process: capture agent mission run (implemented)
 
-*v1.16.0: two-phase start — agent PREPARES on accept, opens capture only on mission_release (PROTOCOL.md §8: self-traffic exclusion · §10: NV/agent version coupling)*
+*v1.16.0: two-phase start — agent PREPARES on accept, opens capture only on mission_release (PROTOCOL.md §8: self-traffic exclusion · §10: NV/agent version coupling) · #39: agent hello carries optional hostname → display_hostname (additive protocol v1, CN fallback, no-clobber)*
 
 ![Process: capture agent mission run (implemented)](svg/09-capture-agent-mission-run.svg)
 <details><summary>Mermaid source</summary>
@@ -316,7 +318,7 @@ flowchart TB
   classDef impl fill:#e9f7ef,stroke:#2f9e5f,color:#14532d
   classDef ext fill:#f1f3f7,stroke:#aab2bf,color:#374151
 
-  NV(["NV dials agent :7600<br/>TLS 1.3 · client cert CN checked"]) --> HELLO["hello — identity + version<br/>capability sheet: interfaces · IPs · MTU · listening ports<br/>passive sysfs + /proc/net only"]
+  NV(["NV dials agent :7600<br/>TLS 1.3 · client cert CN checked"]) --> HELLO["hello — identity + version · optional hostname → display_hostname<br/>CN fallback · no-clobber on missing/empty<br/>capability sheet: interfaces · IPs · MTU · listening ports<br/>passive sysfs + /proc/net only"]
   HELLO --> OFFER["NV offers signed mission<br/>ed25519 over canonical JSON"]
   OFFER --> VER{"Verify — signature · pinned NV key<br/>host CN · window · caps · slot"}
   VER -->|"fail"| REF["Explicit refusal code<br/>+ audit event"]

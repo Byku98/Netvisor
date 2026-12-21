@@ -13,6 +13,23 @@ and never interpret a "disappeared feature" as lost work before checking
 `git branch --show-current`.
 ---
 
+## 2026-12-21 (addendum 4) — #99 analyze-into-chat FE + tracker (visual pass accepted)
+
+> Backend-owned orchestration session; full story in the BE session log.
+
+- **Done.** #99 `90d8f4b`: analyze API sends JSON `{chat_id}`; ai.store
+  `runAnalysisTurn` opens chat panel + optimistic user line + assistant
+  answer with usage/insights + adopts returned chat_id for continued
+  chatting + shared highlight/rate-limit; aiAnalysis.store routes into chat
+  with #98 gate/loading/concurrency; `AIAnalysisPanel.tsx` deleted + mount
+  and 4 dead i18n keys removed; explain packet stays inline; tests
+  aiAnalysis.store.test.ts (7), ai.api.test.ts (2), AIAssistantPanel/
+  NodeDetails extended (100 total). Reviewer PASS/PASS-WITH-NOTES.
+- **Tracker:** #56 and #97 (visual pass) closed Done per user; #58/#55
+  confirmed 2027.
+- **Next:** #62 release approval / demo triage; review note candidate:
+  clear AI chat state on session switch.
+
 ## 2026-12-21 (addendum 3) — #53 post-completion flow + #98 AI icon/key gating
 
 > Backend-owned orchestration session; full story in the BE session log.

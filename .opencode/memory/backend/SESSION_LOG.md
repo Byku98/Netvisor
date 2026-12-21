@@ -3,6 +3,38 @@
 Running log of work sessions for the NetVisor backend.
 Read this file at the start of every session for context.
 
+## 2026-12-21 (addendum 4) — #56/#97 marked ok, #58/#55 2027 confirmed; #99 analyze-into-chat + #39 display_hostname shipped
+
+- **Tracker per user:** #56 + #97 closed Done (visual pass accepted);
+  #58 and #55 confirmed already in 2027 milestone (comments added).
+- **#99** merged `90d8f4b` after gate PASS/PASS-WITH-NOTES (backend 1128
+  passed, ruff clean; FE 100 passed): analyze node/capture/stream append
+  into the current AI chat via optional `chat_id` body (backend validates
+  like /ask, lazily creates AiChat on success, persists user line +
+  assistant answer + usage.chat_id, returns chat_id; deterministic lines
+  "Analyze captured traffic"/"Analyze stream {n}"/"Analyze node {ip}").
+  FE `runAnalysisTurn` opens chat panel, optimistic user line + assistant
+  bubble (usage/insights), adopts chat_id for continuation, shared
+  highlight/rate-limit effects; `aiAnalysis.store` routes there with #98
+  gate + concurrency guard; `AIAnalysisPanel` + dead keys removed; explain
+  packet stays inline. Contract synced. Backend 77e8dfd + FE dc23cc3.
+- **#39** merged `26311ff` after gate PASS/PASS-WITH-NOTES (Go all packages
+  ok, backend 1026 passed/93 skipped in worktree, ruff clean; FE
+  AgentCard test 8 passed via temporary junction): Go hello adds optional
+  v1 `hostname` (`os.Hostname()`, omitempty, every connect/reconnect);
+  backend `_clean_hostname` + `set_capability_sheet(hostname=...)` stores
+  into `display_hostname` from BOTH connection hello and liveness probe,
+  no-clobber; no migration; PROTOCOL.md + contract synced. Built in
+  isolated worktree `..\NetVisor-wt\issue-39` (removed after merge).
+- **Review notes (candidates):** stale `currentChatId` across session
+  switch can 404 on analyze/ask (pre-existing; clear chat state on session
+  change); analyze triggers don't disable while chat `sending`; analyze
+  response `chat_id` typed optional though always returned; analyze
+  whitespace chat_id handling differs from /ask; LLM does not receive
+  chat history (thread continuity only).
+- **Local dev stack:** backend restarted on main after merges; frontend
+  Vite dev server still on 5173.
+
 ## 2026-12-21 (addendum 3) — #53 post-completion flow + #98 AI gating shipped
 
 - **#53** merged `8be3cab` after gate PASS: user's confirmed design shipped
