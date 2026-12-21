@@ -456,6 +456,24 @@ Packet filter query params (BOTH /packets and /packets/endpoints):
   packet must have ALL requested flags set in its TCP layer; packets
   without a TCP layer are excluded; unknown name → 400 listing the
   valid values; empty/absent → no flag filtering)
+- analysis (issue #43 slice A — computed TCP analysis frame-set filter;
+  BOTH routes and BOTH engines): comma-separated analysis names,
+  case-insensitive, order-insensitive, deduplicated, OR within (only
+  `retransmissions` today; the list is extensible). Empty/absent → no
+  analysis filtering; unknown name → 400 listing the valid values (same
+  convention as `flags`). `retransmissions` matches TCP segments whose
+  non-empty sequence range ([seq, seq + 1 for SYN + payload bytes + 1 for
+  FIN), wrap-safe in 32-bit sequence space) overlaps a range already seen
+  in the SAME stream direction (canonical endpoint pair + sender, IPv4 or
+  IPv6, with or without a captured SYN): exact duplicate payloads,
+  partial overlaps, SYN/SYN-ACK retransmissions and FIN retransmissions
+  count; zero-length segments (pure/duplicate ACKs, RST) never count;
+  out-of-order / gap-filling segments with unseen sequence space do not
+  count; keep-alive probes (payload <= 1 byte at seq == highest seen end
+  sequence - 1, no SYN/FIN) are excluded (Wireshark TCP Keep-Alive, not a
+  retransmission). ANDs with every other filter type (different types
+  AND; comma lists within one type OR). `/packets/endpoints` reflects the
+  analysis-filtered frame set.
 - page, page_size
 - `search` semantics (BOTH engines, shared sanitizer in
   src/services/search_terms.py): one case-insensitive substring term,
@@ -478,6 +496,16 @@ Engine parity rules (tshark vs scapy — MUST stay identical):
   included); pinned by the #42 parity matrix (protocol_http/https/ssh)
 - IP filters match ARP protocol addresses (arp.src/dst.proto_ipv4; scapy uses
   parser psrc/pdst); self-traffic (src==dst) never becomes an edge
+- analysis= filters (issue #43) are COMPUTED frame-set filters: one shared
+  Python detector (`src/services/tcp_analysis.py`) runs over the parsed
+  packet list and both engines apply the exact same 1-based frame number
+  set (tshark via an explicit `frame.number==...` clause ANDed with the
+  other clauses — empty set → `frame.number==0`, matches nothing; scapy via
+  the precomputed set). Parity therefore holds by construction; tshark's
+  `tcp.analysis.*` fields are test-oracle only (no mirroring of ACK-timing
+  heuristics). The parity fixture/oracle pins `retransmissions` against
+  tshark's `tcp.analysis.retransmission` on a synthetic retransmission
+  capture.
 - Parity regressions = the recurring bug class; test BOTH engines on the SAME pcap
 
 Cytoscape-compatible topology response: {session_id, elements:{nodes,edges},

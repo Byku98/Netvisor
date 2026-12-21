@@ -17,6 +17,7 @@ from pathlib import Path
 from src.logging import get_logger
 from src.services.parser import RawPacket, format_tcp_flags, parse_pcap
 from src.services.search_terms import parse_hex_term, sanitize_search_term
+from src.services.tcp_analysis import match_analysis_frames, parse_analysis_filter
 from src.services.tshark import parse_flag_filter, parse_ip_filter
 
 log = get_logger("scapy_packets")
@@ -53,6 +54,12 @@ def _load(pcap_path: Path) -> tuple[list[RawPacket], dict[int, int]]:
                 _CACHE.pop(old, None)
         _CACHE[key] = (mtime, packets, streams)
     return packets, streams
+
+
+def get_cached_packets(pcap_path: Path) -> list[RawPacket]:
+    """Parse (and cache) the PCAP; shared with the tshark analysis pre-pass
+    (computed frame-set filters, issue #43)."""
+    return _load(pcap_path)[0]
 
 
 def _compute_streams(packets: list[RawPacket]) -> dict[int, int]:
@@ -215,7 +222,14 @@ def _matches(
     flag_names: list[str] | None = None,
     time_from: float | None = None,
     time_to: float | None = None,
+    analysis_frames: set[int] | None = None,
 ) -> bool:
+    # Computed analysis frame set (issue #43): None = analysis filter not
+    # set; a set (possibly empty) matches exactly those 1-based frame
+    # numbers. tshark applies the identical set via a frame.number clause.
+    if analysis_frames is not None and frame not in analysis_frames:
+        return False
+
     # Capture-time window (epoch seconds, inclusive bounds) — parity with
     # tshark's frame.time_epoch >= / <= clauses.
     if time_from is not None and p.timestamp < time_from:
@@ -330,6 +344,7 @@ def filter_packets(
     flags: str | None = None,
     time_from: float | None = None,
     time_to: float | None = None,
+    analysis: str | None = None,
     page: int = 1,
     page_size: int = 50,
 ) -> dict:
@@ -352,6 +367,12 @@ def filter_packets(
     dst_ports = _parse_ports(dst_port)
     # [] = not set (no flag filtering); validated names only otherwise
     flag_names = parse_flag_filter(flags)
+    # Computed analysis frame set (shared detector, issue #43): None = no
+    # analysis filter; else the exact frames matching the requested names.
+    analysis_names = parse_analysis_filter(analysis)
+    analysis_frames = (
+        match_analysis_frames(packets, analysis_names) if analysis_names else None
+    )
     # Normalize IPs to CIDR/literal; bogus input → "" (no match) sentinel
     # Parse IP filters (shared classifier); garbage input → ("none","")
     # sentinel which never matches (NOT None — that would mean "not set")
@@ -379,6 +400,7 @@ def filter_packets(
             search=search, syn_only=syn_only, rst_only=rst_only,
             flag_names=flag_names,
             time_from=time_from, time_to=time_to,
+            analysis_frames=analysis_frames,
         ):
             filtered.append((frame, p))
 

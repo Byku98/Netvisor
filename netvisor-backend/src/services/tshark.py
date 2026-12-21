@@ -7,6 +7,7 @@ No packets stored in DB — lazy-loaded on demand.
 import re
 import shutil
 import subprocess
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -441,6 +442,7 @@ def build_display_filter(
     flags: str | None = None,
     time_from: float | None = None,
     time_to: float | None = None,
+    frame_numbers: Iterable[int] | None = None,
 ) -> str:
     """Build a tshark display filter from simple UI params.
 
@@ -475,6 +477,9 @@ def build_display_filter(
         time_from=100.5 → "frame.time_epoch >= 100.5"
         time_from=100.5, time_to=200.0 →
           "(frame.time_epoch >= 100.5)&&(frame.time_epoch <= 200.0)"
+        frame_numbers={3, 7} → "frame.number==3||frame.number==7"
+          (computed frame-number set, e.g. the analysis= filter — issue #43);
+          an EMPTY set → "frame.number==0" (matches nothing, bogus-input rule)
     """
     filters: list[str] = []
 
@@ -584,6 +589,17 @@ def build_display_filter(
         clause = _build_search_clause(search)
         if clause:
             filters.append(clause)
+
+    if frame_numbers is not None:
+        # Computed frame-number set (analysis= filters, issue #43): an
+        # explicit OR-joined frame.number clause. An EMPTY set matches
+        # NOTHING (frame.number==0, same convention as bogus port/IP input)
+        # instead of degrading to "no filter".
+        numbers = sorted(set(frame_numbers))
+        if numbers:
+            filters.append("||".join(f"frame.number=={n}" for n in numbers))
+        else:
+            filters.append("frame.number==0")
 
     if not filters:
         return ""

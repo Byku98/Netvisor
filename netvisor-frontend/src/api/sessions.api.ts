@@ -108,6 +108,8 @@ export async function fetchPackets(
     rstOnly?: boolean;
     /** TCP flags that must ALL be set (lowercase names: syn, ack, ...). */
     flags?: string[];
+    /** Computed TCP analysis filters (e.g. "retransmissions"; OR within). */
+    analysis?: string[];
     /** Time-window bounds — epoch seconds UTC (independently omissible). */
     timeFrom?: number;
     timeTo?: number;
@@ -131,6 +133,7 @@ export async function fetchPackets(
   if (options.synOnly) params.set("syn_only", "true");
   if (options.rstOnly) params.set("rst_only", "true");
   if (options.flags?.length) params.set("flags", options.flags.join(","));
+  if (options.analysis?.length) params.set("analysis", options.analysis.join(","));
   if (options.timeFrom != null) params.set("time_from", String(options.timeFrom));
   if (options.timeTo != null) params.set("time_to", String(options.timeTo));
   if (options.page) params.set("page", String(options.page));
@@ -178,6 +181,7 @@ export async function fetchPacketEndpoints(
   if (o.synOnly) params.set("syn_only", "true");
   if (o.rstOnly) params.set("rst_only", "true");
   if (options.flags?.length) params.set("flags", options.flags.join(","));
+  if (options.analysis?.length) params.set("analysis", options.analysis.join(","));
   if (o.timeFrom != null) params.set("time_from", String(o.timeFrom));
   if (o.timeTo != null) params.set("time_to", String(o.timeTo));
 

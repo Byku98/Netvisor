@@ -12,6 +12,7 @@ from pathlib import Path
 
 from src.logging import get_logger
 from src.services import scapy_packets
+from src.services.tcp_analysis import match_analysis_frames, parse_analysis_filter
 from src.services.tshark import check_tshark_available
 
 log = get_logger("packet_source")
@@ -29,11 +30,26 @@ def get_mode() -> str:
     return "tshark" if check_tshark_available() else "scapy"
 
 
+def _analysis_frame_numbers(pcap_path: Path, analysis: str | None) -> set[int] | None:
+    """Computed frame-number set for the analysis= param on the tshark path.
+
+    None = no analysis filtering. The shared Python detector runs over the
+    cached parse so tshark filters the exact same frame set the scapy engine
+    returns (computed frame-set filter, issue #43).
+    """
+    names = parse_analysis_filter(analysis)
+    if not names:
+        return None
+    packets = scapy_packets.get_cached_packets(pcap_path)
+    return match_analysis_frames(packets, names)
+
+
 def filter_packets(pcap_path: Path, **params) -> dict:
     mode = get_mode()
     if mode == "tshark":
         from src.services.tshark import build_display_filter
         from src.services.tshark import filter_packets as tshark_filter
+        frame_numbers = _analysis_frame_numbers(pcap_path, params.get("analysis"))
         display_filter = build_display_filter(
             protocol=params.get("protocol"),
             protocol_exclude=params.get("protocol_exclude"),
@@ -53,6 +69,7 @@ def filter_packets(pcap_path: Path, **params) -> dict:
             flags=params.get("flags"),
             time_from=params.get("time_from"),
             time_to=params.get("time_to"),
+            frame_numbers=frame_numbers,
         )
         result = tshark_filter(
             pcap_path,
@@ -88,6 +105,7 @@ def get_filter_endpoints(pcap_path: Path, **params) -> dict:
     if get_mode() == "tshark":
         from src.services.tshark import build_display_filter
         from src.services.tshark import get_filter_endpoints as tshark_eps
+        frame_numbers = _analysis_frame_numbers(pcap_path, params.get("analysis"))
         display_filter = build_display_filter(
             protocol=params.get("protocol"),
             protocol_exclude=params.get("protocol_exclude"),
@@ -107,6 +125,7 @@ def get_filter_endpoints(pcap_path: Path, **params) -> dict:
             flags=params.get("flags"),
             time_from=params.get("time_from"),
             time_to=params.get("time_to"),
+            frame_numbers=frame_numbers,
         )
         return tshark_eps(pcap_path, display_filter)
     return scapy_packets.get_filter_endpoints(pcap_path, **params)

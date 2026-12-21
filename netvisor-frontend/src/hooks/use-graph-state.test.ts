@@ -117,6 +117,16 @@ describe("useGraphState", () => {
     expect(result.current.selectedEdge).toBeNull();
   });
 
+  it("counts an active analysis filter", () => {
+    act(() => {
+      useUiStore.getState().setFilters({ analysis: ["retransmissions"] });
+    });
+
+    const { result } = renderHook(() => useGraphState(topology));
+    expect(result.current.activeFilterCount).toBe(1);
+    expect(result.current.filteredElements.nodes).toHaveLength(3);
+  });
+
   it("keeps a node that has traffic outside the excluded protocol set", () => {
     act(() => {
       useUiStore.getState().setFilters({ excludedProtocols: ["DNS"] });

@@ -118,6 +118,7 @@ export function useGraphState(topology: TopologyResponse | undefined) {
     if (filters.search) count++;
     if (filters.synOnly) count++;
     if (filters.rstOnly) count++;
+    if (filters.analysis.length > 0) count++;
     return count;
   }, [filters]);
 

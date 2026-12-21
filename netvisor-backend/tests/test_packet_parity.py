@@ -26,8 +26,23 @@ excluded from the comparison, never an accident:
 - filterApplied: tshark echoes the display-filter string, scapy stamps
   "scapy"; the dispatcher adds "source" on top.
 - No checksum validation on either side.
-- No conversation completeness / SEQ-ACK cross-analysis; relative
-  seq/ack only when the stream's SYN was captured (tshark detail view).
+- No conversation completeness; relative seq/ack only when the stream's
+  SYN was captured (tshark detail view).
+- `analysis=` filters (issue #43) are COMPUTED frame-set filters: one
+  shared Python detector over the parsed packet list produces matching
+  1-based frame numbers, and BOTH engines apply that exact set (tshark via
+  an explicit frame.number clause, scapy via the precomputed set), so
+  parity holds by construction. On the synthetic analysis fixture the
+  detector's retransmission set equals tshark's own
+  `tcp.analysis.retransmission` oracle for classic cases (exact and
+  partial payload duplicates, SYN/SYN-ACK/FIN retransmissions) and
+  excludes zero-length duplicate ACKs, out-of-order gap fills and
+  keep-alive probes. Accepted deltas vs tshark's heuristics: only
+  `retransmissions` is exposed (other tcp.analysis flags — duplicate ACK,
+  zero window, lost segment, keep-alive — are oracle-only), and tshark's
+  ACK-timing classifications (fast/spurious retransmission) plus its
+  no-SYN wrap-around/reverse-direction quirks are not mirrored — our
+  detector is purely sequence-range overlap per stream direction.
 - No TCP window-scaling factor.
 Anything NOT in this list must pass parity or fail loudly.
 
@@ -51,9 +66,10 @@ import pytest
 from scapy.all import ARP, IP, TCP, UDP, Ether, wrpcap
 from scapy.layers.dns import DNS, DNSQR
 
-from src.services.packet_source import filter_packets
+from src.services.packet_source import filter_packets, get_filter_endpoints
 from src.services.parser import parse_pcap
 from src.services.tshark import check_tshark_available
+from src.services.tshark import filter_packets as tshark_filter
 from tests.conftest import require_fixture_pcap
 
 # Availability probed ONCE per module import (check_tshark_available spawns
@@ -142,12 +158,12 @@ def _build_parity_packets() -> list:
         _tcp("10.10.0.3", "172.16.5.4", 51000, 8080, "PA",
              payload=b"GET /index.html HTTP/1.1\r\nHost: " + HTTP_HOST + b"\r\n\r\n",
              seq=2001, ack=4001),
-        _tcp("172.16.5.4", "10.10.0.3", 8080, 51000, "A", seq=4001, ack=2046),
+        _tcp("172.16.5.4", "10.10.0.3", 8080, 51000, "A", seq=4001, ack=2054),
         _tcp("172.16.5.4", "10.10.0.3", 8080, 51000, "PA",
              payload=b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n",
-             seq=4001, ack=2046),
-        _tcp("10.10.0.3", "172.16.5.4", 51000, 8080, "FA", seq=2046, ack=4045),
-        _tcp("172.16.5.4", "10.10.0.3", 8080, 51000, "FA", seq=4045, ack=2047),
+             seq=4001, ack=2054),
+        _tcp("10.10.0.3", "172.16.5.4", 51000, 8080, "FA", seq=2054, ack=4045),
+        _tcp("172.16.5.4", "10.10.0.3", 8080, 51000, "FA", seq=4045, ack=2055),
         _tcp("10.10.0.5", "172.16.5.6", 52000, 22, "S", seq=5000, ack=0),
         _tcp("172.16.5.6", "10.10.0.5", 22, 52000, "R", seq=6000, ack=5001),
         _tcp("172.16.5.6", "10.10.0.5", 22, 52000, "RA", seq=6001, ack=5001),
@@ -249,6 +265,10 @@ CASES: list[tuple[str, dict, frozenset[int]]] = [
     # NOTHING on both engines (no tshark filter error either).
     ("protocol_unknown_label", {"protocol": "tls"}, frozenset()),
     ("protocol_other_empty", {"protocol": "other"}, frozenset()),
+    # Issue #43 negative control on the diverse baseline capture: it has no
+    # retransmissions, so the analysis filter matches nothing on both engines.
+    ("analysis_retransmissions_none", {"analysis": "retransmissions"}, frozenset()),
+    ("analysis_empty_no_filter", {"analysis": ""}, _ALL),
 ]
 
 _CASE_IDS = [case[0] for case in CASES]
@@ -275,6 +295,12 @@ def _run_engine(pcap_path, params: dict, mode: str, monkeypatch) -> dict:
     """
     monkeypatch.setenv("NETVISOR_PACKET_SOURCE", mode)
     return filter_packets(pcap_path, page_size=1000, **params)
+
+
+def _run_endpoints(pcap_path, params: dict, mode: str, monkeypatch) -> dict:
+    """Same dispatcher pinning for /packets/endpoints."""
+    monkeypatch.setenv("NETVISOR_PACKET_SOURCE", mode)
+    return get_filter_endpoints(pcap_path, **params)
 
 
 # ── scapy side: always runs (no tshark needed) ───────────────────────────
@@ -345,6 +371,169 @@ def _stream_map(result: dict) -> dict[int, int]:
         for row in result["packets"]
         if row["stream"] is not None
     }
+
+
+# ── analysis= filter fixture (issue #43): real retransmissions ───────────
+
+
+def _build_analysis_packets() -> list:
+    """21-frame capture with designed TCP retransmission cases.
+
+    Frames 1-14  stream 0: 10.20.0.1:50000 <-> 10.20.0.2:80 — handshake,
+                 payload, exact retransmission (5), partial overlap (7),
+                 duplicate pure ACK (9, zero length), out-of-order gap fill
+                 (10 ahead, 11 fills without overlap), keep-alive probe
+                 (12, 1 byte at seq == highest end - 1), FIN (13) and FIN
+                 retransmission (14).
+    Frames 15-21 stream 1: 10.20.0.3:50001 <-> 10.20.0.4:9000 — SYN
+                 retransmission (16), SYN-ACK retransmission (18), payload
+                 retransmission (21).
+    Retransmission frames: {5, 7, 14, 16, 18, 21}. Both streams include
+    their SYN handshake so tshark's tcp.analysis.retransmission oracle
+    agrees with the shared detector (pinned by the oracle test below).
+    """
+    pkts = [
+        _tcp("10.20.0.1", "10.20.0.2", 50000, 80, "S", seq=1000, ack=0),
+        _tcp("10.20.0.2", "10.20.0.1", 80, 50000, "SA", seq=5000, ack=1001),
+        _tcp("10.20.0.1", "10.20.0.2", 50000, 80, "A", seq=1001, ack=5001),
+        _tcp("10.20.0.1", "10.20.0.2", 50000, 80, "PA", payload=b"hello-world",
+             seq=1001, ack=5001),
+        _tcp("10.20.0.1", "10.20.0.2", 50000, 80, "PA", payload=b"hello-world",
+             seq=1001, ack=5001),
+        _tcp("10.20.0.2", "10.20.0.1", 80, 50000, "A", seq=5001, ack=1012),
+        _tcp("10.20.0.1", "10.20.0.2", 50000, 80, "PA", payload=b"world-again",
+             seq=1007, ack=5001),
+        _tcp("10.20.0.2", "10.20.0.1", 80, 50000, "A", seq=5001, ack=1018),
+        _tcp("10.20.0.2", "10.20.0.1", 80, 50000, "A", seq=5001, ack=1018),
+        _tcp("10.20.0.1", "10.20.0.2", 50000, 80, "PA", payload=b"GAPFILL010",
+             seq=1028, ack=5001),
+        _tcp("10.20.0.1", "10.20.0.2", 50000, 80, "PA", payload=b"gapfill-10",
+             seq=1018, ack=5001),
+        _tcp("10.20.0.1", "10.20.0.2", 50000, 80, "A", payload=b"K",
+             seq=1037, ack=5001),
+        _tcp("10.20.0.1", "10.20.0.2", 50000, 80, "FA", seq=1038, ack=5011),
+        _tcp("10.20.0.1", "10.20.0.2", 50000, 80, "FA", seq=1038, ack=5011),
+        _tcp("10.20.0.3", "10.20.0.4", 50001, 9000, "S", seq=2000, ack=0),
+        _tcp("10.20.0.3", "10.20.0.4", 50001, 9000, "S", seq=2000, ack=0),
+        _tcp("10.20.0.4", "10.20.0.3", 9000, 50001, "SA", seq=6000, ack=2001),
+        _tcp("10.20.0.4", "10.20.0.3", 9000, 50001, "SA", seq=6000, ack=2001),
+        _tcp("10.20.0.3", "10.20.0.4", 50001, 9000, "A", seq=2001, ack=6001),
+        _tcp("10.20.0.3", "10.20.0.4", 50001, 9000, "PA", payload=b"DATA",
+             seq=2001, ack=6001),
+        _tcp("10.20.0.3", "10.20.0.4", 50001, 9000, "PA", payload=b"DATA",
+             seq=2001, ack=6001),
+    ]
+    for k, pkt in enumerate(pkts, start=1):
+        pkt.time = _frame_time(k)
+    return pkts
+
+
+@pytest.fixture(scope="module")
+def analysis_pcap(tmp_path_factory):
+    """Synthetic capture with real retransmission cases (issue #43)."""
+    directory = tmp_path_factory.mktemp("analysis")
+    path = directory / "analysis_matrix.pcap"
+    wrpcap(str(path), _build_analysis_packets())
+    return path
+
+
+_ALL_ANALYSIS = frozenset(range(1, 22))
+_RETRANS_FRAMES = frozenset((5, 7, 14, 16, 18, 21))
+ANALYSIS_CASES: list[tuple[str, dict, frozenset[int]]] = [
+    ("analysis_retransmissions", {"analysis": "retransmissions"}, _RETRANS_FRAMES),
+    ("analysis_retransmissions_case_ws", {
+        "analysis": " RETRANSMISSIONS , retransmissions ",
+    }, _RETRANS_FRAMES),
+    ("analysis_empty_no_filter", {"analysis": ""}, _ALL_ANALYSIS),
+    ("analysis_and_port_80", {"analysis": "retransmissions", "port": "80"},
+     frozenset((5, 7, 14))),
+    ("analysis_and_stream_1", {"analysis": "retransmissions", "stream": 1},
+     frozenset((16, 18, 21))),
+    ("analysis_and_flags_syn_ack",
+     {"analysis": "retransmissions", "flags": "syn,ack"}, frozenset((18,))),
+]
+
+_ANALYSIS_CASE_IDS = [case[0] for case in ANALYSIS_CASES]
+
+
+@pytest.mark.parametrize("case", ANALYSIS_CASES, ids=_ANALYSIS_CASE_IDS)
+def test_scapy_contract_on_analysis_pcap(case, analysis_pcap, monkeypatch):
+    """Fixture contract for the retransmission cases, scapy engine only."""
+    case_id, params, expected = case
+    result = _run_engine(analysis_pcap, params, "scapy", monkeypatch)
+    indices = {row["packetIndex"] for row in result["packets"]}
+    assert result["total"] == len(indices), f"total/rows mismatch for {case_id}"
+    assert indices == expected, (
+        f"scapy analysis contract broken for {case_id}: "
+        f"got {sorted(indices)}, expected {sorted(expected)}"
+    )
+
+
+@pytest.mark.skipif(not _TSHARK_AVAILABLE, reason="tshark not installed")
+@pytest.mark.parametrize("case", ANALYSIS_CASES, ids=_ANALYSIS_CASE_IDS)
+def test_engine_parity_analysis_matrix(case, analysis_pcap, monkeypatch):
+    """Both engines must agree on total and row identity for every
+    analysis= case on the retransmission fixture."""
+    case_id, params, expected = case
+    tshark_result = _run_engine(analysis_pcap, params, "tshark", monkeypatch)
+    scapy_result = _run_engine(analysis_pcap, params, "scapy", monkeypatch)
+    assert tshark_result["total"] == scapy_result["total"] == len(expected), (
+        f"total parity broken for {case_id}: "
+        f"tshark={tshark_result['total']} scapy={scapy_result['total']} "
+        f"expected={len(expected)}"
+    )
+    assert _row_identity(tshark_result) == _row_identity(scapy_result), (
+        f"row identity diverges for {case_id}"
+    )
+
+
+@pytest.mark.skipif(not _TSHARK_AVAILABLE, reason="tshark not installed")
+def test_tshark_analysis_oracle_matches_shared_detector(analysis_pcap, monkeypatch):
+    """tshark's tcp.analysis.retransmission is the oracle for the shared
+    detector on this well-formed fixture: its frame set must equal the
+    analysis=retransmissions set produced by BOTH engines."""
+    oracle = tshark_filter(
+        analysis_pcap, display_filter="tcp.analysis.retransmission"
+    )
+    oracle_frames = {row["packetIndex"] for row in oracle["packets"]}
+    assert oracle_frames == _RETRANS_FRAMES
+
+    tshark_result = _run_engine(
+        analysis_pcap, {"analysis": "retransmissions"}, "tshark", monkeypatch
+    )
+    scapy_result = _run_engine(
+        analysis_pcap, {"analysis": "retransmissions"}, "scapy", monkeypatch
+    )
+    assert {row["packetIndex"] for row in tshark_result["packets"]} == oracle_frames
+    assert {row["packetIndex"] for row in scapy_result["packets"]} == oracle_frames
+
+    # The oracle classifies the excluded edge cases under OTHER flags,
+    # proving the fixture exercises those branches and they are not
+    # retransmissions: keep-alive probe (12), duplicate ACK (9),
+    # out-of-order gap fill (11).
+    keepalive = tshark_filter(analysis_pcap, display_filter="tcp.analysis.keep_alive")
+    assert 12 not in oracle_frames
+    assert 12 in {row["packetIndex"] for row in keepalive["packets"]}
+    dup = tshark_filter(analysis_pcap, display_filter="tcp.analysis.duplicate_ack")
+    assert 9 in {row["packetIndex"] for row in dup["packets"]}
+    ooo = tshark_filter(analysis_pcap, display_filter="tcp.analysis.out_of_order")
+    assert 11 in {row["packetIndex"] for row in ooo["packets"]}
+
+
+@pytest.mark.skipif(not _TSHARK_AVAILABLE, reason="tshark not installed")
+def test_engine_parity_analysis_endpoints(analysis_pcap, monkeypatch):
+    """/packets/endpoints must reflect the analysis-filtered frame set
+    identically on both engines (count and endpoint IPs)."""
+    tshark_result = _run_endpoints(
+        analysis_pcap, {"analysis": "retransmissions"}, "tshark", monkeypatch
+    )
+    scapy_result = _run_endpoints(
+        analysis_pcap, {"analysis": "retransmissions"}, "scapy", monkeypatch
+    )
+    assert tshark_result["packetCount"] == scapy_result["packetCount"] == 6
+    assert tshark_result["ips"] == scapy_result["ips"] == [
+        "10.20.0.1", "10.20.0.2", "10.20.0.3", "10.20.0.4"
+    ]
 
 
 # ── real-fixture extras (fixture-dependent: skip in CI, value on dev) ────

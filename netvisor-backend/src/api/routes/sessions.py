@@ -24,6 +24,7 @@ from src.services.packet_source import (
     get_stream_endpoints,
 )
 from src.services.pcap_store import release_pcap_reference
+from src.services.tcp_analysis import parse_analysis_filter
 from src.services.topology import load_topology, update_topology_filename
 from src.services.tshark import check_tshark_available, parse_flag_filter
 
@@ -339,6 +340,14 @@ def get_packets(
         None,
         description="Capture-time upper bound in epoch seconds (inclusive); null = off",
     ),
+    analysis: str | None = Query(
+        None,
+        description=(
+            "Computed TCP analysis filter (comma-separated, OR within): "
+            "retransmissions — TCP segments repeating an earlier sequence "
+            "range in the same stream direction"
+        ),
+    ),
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=500),
     db: DbSession = Depends(get_db),
@@ -348,10 +357,11 @@ def get_packets(
     Supports protocol, port, IP filtering — all processed by tshark
     directly from the PCAP file. No packets stored in DB.
     """
-    # Validate the flag list up front (shared classifier) — unknown
-    # names are a client error (400), not a silent no-op.
+    # Validate the flag and analysis lists up front (shared classifiers) —
+    # unknown names are a client error (400), not a silent no-op.
     try:
         parse_flag_filter(flags)
+        parse_analysis_filter(analysis)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from None
 
@@ -395,6 +405,7 @@ def get_packets(
             flags=flags,
             time_from=time_from,
             time_to=time_to,
+            analysis=analysis,
             page=page,
             page_size=page_size,
         )
@@ -483,14 +494,23 @@ def get_filtered_endpoints(
         None,
         description="Capture-time upper bound in epoch seconds (inclusive); null = off",
     ),
+    analysis: str | None = Query(
+        None,
+        description=(
+            "Computed TCP analysis filter (comma-separated, OR within): "
+            "retransmissions — TCP segments repeating an earlier sequence "
+            "range in the same stream direction"
+        ),
+    ),
     db: DbSession = Depends(get_db),
 ):
     """Unique endpoint IPs of the packets matching the current filters —
     used to prune the graph to nodes that actually have matching packets."""
-    # Validate the flag list up front (shared classifier) — unknown
-    # names are a client error (400), not a silent no-op.
+    # Validate the flag and analysis lists up front (shared classifiers) —
+    # unknown names are a client error (400), not a silent no-op.
     try:
         parse_flag_filter(flags)
+        parse_analysis_filter(analysis)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from None
 
@@ -523,6 +543,7 @@ def get_filtered_endpoints(
             flags=flags,
             time_from=time_from,
             time_to=time_to,
+            analysis=analysis,
         )
     except TimeoutError:
         raise HTTPException(status_code=504, detail="tshark timed out") from None

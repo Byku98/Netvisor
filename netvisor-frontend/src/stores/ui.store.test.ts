@@ -35,6 +35,18 @@ describe("ui store", () => {
     expect(useUiStore.getState().sidebarWidth).toBe(460);
   });
 
+  it("keeps analysis filters empty by default and clears them on reset", () => {
+    const store = useUiStore.getState();
+    expect(store.filters.analysis).toEqual([]);
+
+    store.setFilters({ analysis: ["retransmissions"] });
+    expect(useUiStore.getState().filters.analysis).toEqual(["retransmissions"]);
+    expect(useUiStore.getState().filters.flags).toEqual([]);
+
+    useUiStore.getState().reset();
+    expect(useUiStore.getState().filters.analysis).toEqual([]);
+  });
+
   it("selecting a node clears edge and packet selection; unfollow clears stream focus", () => {
     useUiStore.getState().setSelectedEdge("e1");
     useUiStore.getState().setSelectedPacket(7, 2);

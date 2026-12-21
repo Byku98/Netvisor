@@ -18,6 +18,7 @@ import {
   Brain,
   Clock,
   Flag,
+  RefreshCw,
 } from "lucide-react";
 import { useUiStore } from "@/stores/ui.store";
 import { useConfigStore } from "@/stores/config.store";
@@ -209,6 +210,7 @@ export function TopologyFilters({
     filters.synOnly ||
     filters.rstOnly ||
     filters.flags.length > 0 ||
+    filters.analysis.length > 0 ||
     filters.timeFrom != null ||
     filters.timeTo != null;
 
@@ -465,8 +467,9 @@ export function TopologyFilters({
 
   // Quick-filters section: active when any preset-applied filter kind is set.
   // Its trashcan clears exactly what the presets can apply (not IP/port/search).
+  const analysisActive = filters.analysis.length > 0;
   const qfActive =
-    protocolsActive || filters.synOnly || filters.rstOnly || flagsActive;
+    protocolsActive || filters.synOnly || filters.rstOnly || flagsActive || analysisActive;
   const clearQuickFilters = () => {
     setFilters({
       protocols: [],
@@ -474,6 +477,7 @@ export function TopologyFilters({
       synOnly: false,
       rstOnly: false,
       flags: [],
+      analysis: [],
     });
     setProtoMode("all");
   };
@@ -617,6 +621,22 @@ export function TopologyFilters({
         });
       },
     },
+    {
+      label: t("presetRetransmissions"),
+      description: t("presetRetransmissionsDesc"),
+      expression: "analysis == retransmissions",
+      icon: RefreshCw,
+      disabled: !hasAnyProto("TCP"),
+      active: filters.analysis.includes("retransmissions"),
+      apply: () => {
+        const isOn = filters.analysis.includes("retransmissions");
+        setFilters({
+          analysis: isOn
+            ? filters.analysis.filter((a) => a !== "retransmissions")
+            : [...filters.analysis, "retransmissions"],
+        });
+      },
+    },
   ];
 
   // Empty state: no protocols — presets can't match anything pre-PCAP,
@@ -655,6 +675,7 @@ export function TopologyFilters({
                 (filters.synOnly ? 1 : 0) +
                 (filters.rstOnly ? 1 : 0) +
                 (filters.flags.length > 0 ? 1 : 0) +
+                (filters.analysis.length > 0 ? 1 : 0) +
                 (filters.timeFrom != null || filters.timeTo != null ? 1 : 0)
               )}
             </span>
@@ -1106,6 +1127,7 @@ export function TopologyFilters({
                 synOnly: false,
                 rstOnly: false,
                 flags: [],
+                analysis: [],
                 timeFrom: null,
                 timeTo: null,
               });

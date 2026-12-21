@@ -125,6 +125,9 @@ const dict = {
     presetWebBrowsing: "Web browsing",
     presetWebBrowsingDesc:
       "Shows DNS lookups, HTTP requests and TLS connections — the everyday traffic behind opening a website. Everything else drops away.",
+    presetRetransmissions: "Errors / retransmissions",
+    presetRetransmissionsDesc:
+      "Shows TCP segments retransmitted in the same stream direction — resent data, duplicate payloads, repeated SYN or FIN. Usually a sign of packet loss or network trouble.",
 
     applyFilters: "Apply Filters",
     filtersApplied: "Filters Applied",
@@ -564,6 +567,9 @@ const dict = {
     presetWebBrowsing: "Przeglądanie WWW",
     presetWebBrowsingDesc:
       "Pokazuje zapytania DNS, ruch HTTP i połączenia TLS — codzienny ruch towarzyszący otwieraniu stron. Wszystko inne znika.",
+    presetRetransmissions: "Błędy / retransmisje",
+    presetRetransmissionsDesc:
+      "Pokazuje segmenty TCP przesyłane ponownie w tym samym kierunku strumienia — powtórzone dane, duplikaty, powtórzone pakiety SYN lub FIN. Zwykle oznacza utratę pakietów lub problemy w sieci.",
 
     applyFilters: "Zastosuj filtry",
     filtersApplied: "Filtry zastosowane",
