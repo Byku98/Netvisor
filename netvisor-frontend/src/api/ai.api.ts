@@ -16,7 +16,7 @@
  *   POST   /ai/list-models      — models available at the provider (saves nothing)
  *   POST   /ai/models           — models via the STORED key (no body; saves nothing)
  *   POST   /sessions/{id}/analyze              — one-click AI briefing of the
- *                                                whole capture (stateless)
+ *                                                whole capture (a chat turn)
  *   POST   /sessions/{id}/streams/{n}/analyze  — one-click briefing of one stream
  *   POST   /sessions/{id}/nodes/{ip}/analyze   — one-click briefing of one node
  *   POST   /sessions/{id}/packets/{index}/explain — plain-English packet explanation
@@ -214,46 +214,66 @@ export async function askQuestion(sessionId: string, body: AskRequest): Promise<
   return response.json() as Promise<AskResponse>;
 }
 
-/**
- * POST /sessions/{id}/analyze — one-click AI briefing of the whole capture.
- * Stateless: no chat is created and no chat_id is returned.
- */
-export async function analyzeSession(sessionId: string): Promise<AnalyzeResponse> {
-  const url = `${API_BASE}/sessions/${sessionId}/analyze`;
-  logger.info("ai-api", `POST ${url}`);
-  const response = await fetch(url, { method: "POST", credentials: "include" });
+/** Optional target chat for the analyze endpoints (issue #99). */
+export interface AnalyzeOptions {
+  /** Append to this chat; null/omitted starts a new chat on success. */
+  chatId?: string | null;
+}
+
+/** POST an analyze call as a chat turn (optional `{chat_id}` JSON body). */
+async function postAnalyze(url: string, options?: AnalyzeOptions): Promise<AnalyzeResponse> {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify({ chat_id: options?.chatId ?? null }),
+  });
   if (!response.ok) throw await parseError(response);
   return response.json() as Promise<AnalyzeResponse>;
+}
+
+/**
+ * POST /sessions/{id}/analyze — one-click AI briefing of the whole capture.
+ * A chat turn (issue #99): appends to `options.chatId` or lazily creates a
+ * new chat; the response carries the resulting chat_id.
+ */
+export async function analyzeSession(
+  sessionId: string,
+  options?: AnalyzeOptions,
+): Promise<AnalyzeResponse> {
+  const url = `${API_BASE}/sessions/${sessionId}/analyze`;
+  logger.info("ai-api", `POST ${url}`);
+  return postAnalyze(url, options);
 }
 
 /**
  * POST /sessions/{id}/streams/{streamId}/analyze — one-click briefing of one
  * TCP stream (streamId is the tcp.stream index from the packet table).
+ * Same chat-turn semantics as analyzeSession.
  */
 export async function analyzeStream(
   sessionId: string,
   streamId: number,
+  options?: AnalyzeOptions,
 ): Promise<AnalyzeResponse> {
   const url = `${API_BASE}/sessions/${sessionId}/streams/${streamId}/analyze`;
   logger.info("ai-api", `POST ${url}`, { streamId });
-  const response = await fetch(url, { method: "POST", credentials: "include" });
-  if (!response.ok) throw await parseError(response);
-  return response.json() as Promise<AnalyzeResponse>;
+  return postAnalyze(url, options);
 }
 
 /**
  * POST /sessions/{id}/nodes/{nodeIp}/analyze — one-click briefing of one node.
  * nodeIp is the raw topology node id (an IP address) — URI-encoded verbatim.
+ * Same chat-turn semantics as analyzeSession.
  */
 export async function analyzeNode(
   sessionId: string,
   nodeIp: string,
+  options?: AnalyzeOptions,
 ): Promise<AnalyzeResponse> {
   const url = `${API_BASE}/sessions/${sessionId}/nodes/${encodeURIComponent(nodeIp)}/analyze`;
   logger.info("ai-api", `POST ${url}`, { nodeIp });
-  const response = await fetch(url, { method: "POST", credentials: "include" });
-  if (!response.ok) throw await parseError(response);
-  return response.json() as Promise<AnalyzeResponse>;
+  return postAnalyze(url, options);
 }
 
 /**

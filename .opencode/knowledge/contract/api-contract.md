@@ -108,7 +108,7 @@ belong to their session alone. Topology JSON stays per-session
   any DB access — no email-less Google accounts are created.
 - `GET  /api/users/me/sessions` — auth-required session list
 
-## AI assistant — one-click analyze + explain (issue #45)
+## AI assistant — one-click analyze + explain (issue #45, #99)
 
 Four `POST` endpoints sharing the /ask AI stack (key resolution:
 personal encrypted key, else enterprise key; AiUsage recording; the
@@ -118,32 +118,59 @@ endpoints: enterprise-key spend cannot be metered without a user).
 Session lookups are UNSCOPED exactly like the packet-read endpoints
 (the strict no-existence-leak 404 is decision #21, rename/delete/export
 only): unknown ids answer 404 identically to the packet reads; any
-EXISTING session is readable — foreign sessions are NOT hidden. The
-analyze endpoints are STATELESS: no chat is created, nothing is
-persisted beyond the AiUsage row.
+EXISTING session is readable — foreign sessions are NOT hidden.
+
+Analyze endpoints are CHAT TURNS (issue #99 — same behavior as /ask):
+- Optional JSON request body `{chat_id?: string | null}` (the body is
+  optional; a body-less POST still works). Omitted/empty/blank
+  `chat_id` starts a new chat. A supplied `chat_id` is validated with
+  the /ask semantics before any LLM call: unknown id OR chat belonging
+  to another session -> 404 "Chat not found"; chat owned by another
+  user -> 403 "You do not have access to this chat".
+- On LLM success the exchange is persisted into the chat (lazily
+  created when no `chat_id` was given — a failed LLM call creates no
+  chat and persists nothing): two `AiChatMessage` rows in order —
+  `role="user"` with the deterministic action line, then
+  `role="assistant"` with the cleaned answer markdown (fenced Insight
+  block stripped). The new chat's title = the action line (capped at
+  50 chars). The AiUsage row is tagged with the chat id.
+- Deterministic user message wording (FE renders the same optimistic
+  bubble; documented contract):
+  - session analyze: `Analyze captured traffic`
+  - stream analyze: `Analyze stream {n}` (n = tcp.stream index)
+  - node analyze: `Analyze node {ip}`
+- Response adds `chat_id` (the existing or newly created chat). The
+  returned chat_id continues as a normal chat: the user keeps chatting
+  via POST /sessions/{id}/ask with `chat_id`, and the exchange shows up
+  in GET /api/ai/chats (message_count + tokens include it) and
+  GET /api/ai/chats/{chat_id}/export.
+- 200 `{answer_md, insights|null, usage: {prompt_tokens,
+  completion_tokens}, rate_limit: {limit, remaining}|null, chat_id}` —
+  `insights` is the existing Insight payload (Graph Highlight + Filter
+  Intents); `rate_limit` is the post-call enterprise-window state, null
+  in personal mode.
 
 - `POST /api/sessions/{id}/analyze` — one-click AI briefing of the whole
-  capture. 200 `{answer_md, insights|null, usage: {prompt_tokens,
-  completion_tokens}, rate_limit: {limit, remaining}|null}` — `insights`
-  is the existing Insight payload (Graph Highlight + Filter Intents);
-  `rate_limit` is the post-call enterprise-window state, null in
-  personal mode. 400 "No capture content for this session" when the
-  PCAP is gone or the session has zero packets; 403 no key / AI
-  disabled; 429 enterprise rate limit (+ Retry-After); provider errors
-  surface mapped (e.g. 502).
-- `POST /api/sessions/{id}/streams/{n}/analyze` — same shape; the prompt
-  context carries a stream-scoped packet sample. 404 "Stream N not
-  found in this capture" for unknown stream numbers; 504 tshark
-  timeout; 500 tshark failure.
-- `POST /api/sessions/{id}/nodes/{ip}/analyze` — same shape; `{ip}` =
-  topology node id; the prompt context carries a node-scoped packet
-  sample (node edges from the cached topology). 404 "Node X not found
-  in this capture" for ids absent from the topology.
+  capture; user line `Analyze captured traffic`. 400 "No capture content
+  for this session" when the PCAP is gone or the session has zero
+  packets; 403 no key / AI disabled; 429 enterprise rate limit
+  (+ Retry-After); provider errors surface mapped (e.g. 502).
+- `POST /api/sessions/{id}/streams/{n}/analyze` — same shape + body;
+  the prompt context carries a stream-scoped packet sample; user line
+  `Analyze stream {n}`. 404 "Stream N not found in this capture" for
+  unknown stream numbers; 504 tshark timeout; 500 tshark failure.
+- `POST /api/sessions/{id}/nodes/{ip}/analyze` — same shape + body;
+  `{ip}` = topology node id; the prompt context carries a node-scoped
+  packet sample (node edges from the cached topology); user line
+  `Analyze node {ip}`. 404 "Node X not found in this capture" for ids
+  absent from the topology.
 - `POST /api/sessions/{id}/packets/{index}/explain` — plain-English
   explanation of one packet built from its dissection (tshark -V raw
   text; scapy layer-tree serialization fallback — both engines, scapy
-  must never 500). 200 `{packet_index, source: "tshark"|"scapy",
-  explanation_md, usage, rate_limit}`. Packet-engine semantics mirror
+  must never 500). UNCHANGED by #99: no request body, STATELESS — no
+  chat is created, nothing persisted beyond the AiUsage row. 200
+  `{packet_index, source: "tshark"|"scapy", explanation_md, usage,
+  rate_limit}`. Packet-engine semantics mirror
   GET /sessions/{id}/packets/{index}/detail: 410 PCAP gone, 404
   unknown packet, 504 tshark timeout, 500 tshark failure; key errors
   keep the /ask semantics (403/429, provider-mapped statuses).

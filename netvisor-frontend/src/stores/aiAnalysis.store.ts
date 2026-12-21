@@ -1,12 +1,13 @@
 /**
- * One-click AI analysis store (issue #45) — stateless briefings of the
- * whole capture, one stream or one node.
+ * One-click AI analysis store (issue #45) — briefings of the whole capture,
+ * one stream or one node.
  *
- * POST /sessions/{id}/analyze (and the stream/node variants) create NO
- * chat and return no chat_id — the responses live here, never in the
- * chat store. A successful briefing auto-applies its Graph Highlight
- * exactly like a chat answer and refreshes the enterprise rate-limit
- * counter from rate_limit.
+ * Since issue #99 the analyze endpoints are chat turns: every action is
+ * routed through the chat store's runAnalysisTurn(), which opens the chat
+ * panel, appends the optimistic user action line + the answer there and
+ * adopts the returned chat_id so the user can keep chatting. This store
+ * only keeps the trigger lifecycle (in-flight `loading` + target metadata)
+ * and the #98 aiReady gate.
  */
 
 import { create } from "zustand";
@@ -15,133 +16,84 @@ import {
   analyzeSession as analyzeSessionApi,
   analyzeStream as analyzeStreamApi,
   analyzeNode as analyzeNodeApi,
-  ApiError,
   type AnalyzeResponse,
 } from "@/api/ai.api";
-import { useAiStore, normalizeEdgePair, selectAiReady } from "@/stores/ai.store";
-import { useUiStore } from "@/stores/ui.store";
+import { useAiStore, selectAiReady } from "@/stores/ai.store";
 import { logger } from "@/utils/logger";
 
-/** Target of the analysis the panel is showing. */
+/** Target of the analysis. */
 type AnalysisKind = "session" | "stream" | "node";
 
+// Deterministic user action lines — mirror the backend contract (issue #99);
+// the persisted user message and the optimistic chat bubble use the same text.
+const ANALYZE_SESSION_LINE = "Analyze captured traffic";
+
 interface AiAnalysisState {
-  /** Slide-in panel visibility. */
-  panelOpen: boolean;
-  /** What the panel currently shows (drives the title/target line). */
+  /** Last started analysis kind (drives the trigger lifecycle). */
   kind: AnalysisKind;
   /** Stream target (tcp.stream index) when kind === "stream". */
   streamId: number | null;
   /** Node target (topology node id — an IP) when kind === "node". */
   nodeIp: string | null;
-  /** Last successful briefing, or null before the first one / after an error. */
-  response: AnalyzeResponse | null;
-  /** True while a briefing is in flight. */
+  /** True while a briefing is in flight (trigger buttons' spinner/disabled). */
   loading: boolean;
-  /** Last analysis error detail (banner; the 429 countdown replaces it). */
-  error: string | null;
-  /** Retry-After seconds from a 429, or null. */
-  retryAfterSeconds: number | null;
-  /** True when the last call answered 401 (not signed in). */
-  signedOut: boolean;
 
-  closePanel: () => void;
-  /** One-click briefing of the whole capture (opens the panel). */
+  /** One-click briefing of the whole capture (appended to the chat). */
   analyzeSession: (sessionId: string) => Promise<void>;
-  /** One-click briefing of one TCP stream (opens the panel). */
+  /** One-click briefing of one TCP stream (appended to the chat). */
   analyzeStream: (sessionId: string, streamId: number) => Promise<void>;
-  /** One-click briefing of one node (opens the panel). */
+  /** One-click briefing of one node (appended to the chat). */
   analyzeNode: (sessionId: string, nodeIp: string) => Promise<void>;
 }
 
 export const useAiAnalysisStore = create<AiAnalysisState>()(
   devtools((set, get) => {
-    /** Shared runner: open the panel, call one analyze endpoint, land the response. */
+    /** Shared runner: gate, mark loading, hand the call to the chat store. */
     const run = async (
       kind: AnalysisKind,
       target: { streamId?: number; nodeIp?: string },
-      call: () => Promise<AnalyzeResponse>,
+      userLine: string,
+      call: (chatId: string | null) => Promise<AnalyzeResponse>,
     ) => {
       if (get().loading) return; // one briefing at a time
+      const chatState = useAiStore.getState();
       // AI actions are frozen until a key (personal or enterprise) is ready.
-      if (!selectAiReady(useAiStore.getState())) return;
-      // The analysis panel owns the slide-in slot: opening it closes the chat.
-      useAiStore.getState().setPanelOpen(false);
+      if (!selectAiReady(chatState)) return;
+      if (chatState.sending) return; // a chat turn / analysis is already in flight
       set({
-        panelOpen: true,
         kind,
         streamId: target.streamId ?? null,
         nodeIp: target.nodeIp ?? null,
-        response: null,
         loading: true,
-        error: null,
-        retryAfterSeconds: null,
-        signedOut: false,
       });
+      logger.info("ai-analysis-store", "Analyze start", { kind });
       try {
-        const response = await call();
-        logger.info("ai-analysis-store", "Analyze done", {
-          kind,
-          insights: response.insights != null,
-        });
-        set({ response, loading: false });
-        // Auto-apply the Graph Highlight — same normalization and
-        // replace-on-next semantics as a chat answer.
-        const highlight = response.insights?.highlight;
-        if (highlight) {
-          const nodes = highlight.nodes ?? [];
-          const edges = (highlight.edges ?? []).map(normalizeEdgePair);
-          useUiStore
-            .getState()
-            .setAiHighlight(nodes.length > 0 || edges.length > 0 ? { nodes, edges } : null);
-        }
-        // Refresh the enterprise rate-limit counter shared with the chat panel.
-        if (response.rate_limit) {
-          const chatState = useAiStore.getState();
-          if (chatState.aiConfig) {
-            useAiStore.setState({
-              aiConfig: { ...chatState.aiConfig, rateLimit: response.rate_limit },
-            });
-          }
-        }
-      } catch (e) {
-        if (e instanceof ApiError && e.status === 401) {
-          logger.info("ai-analysis-store", "Analyze: not signed in");
-          set({ loading: false, signedOut: true });
-          return;
-        }
-        const detail =
-          e instanceof ApiError ? e.detail : ((e as Error).message ?? "Request failed");
-        logger.error("ai-analysis-store", "Analyze failed", { detail });
-        set({
-          loading: false,
-          error: detail,
-          retryAfterSeconds: e instanceof ApiError ? e.retryAfterSeconds : null,
-        });
+        await useAiStore.getState().runAnalysisTurn(userLine, call);
+      } finally {
+        set({ loading: false });
       }
     };
 
     return {
-      panelOpen: false,
       kind: "session",
       streamId: null,
       nodeIp: null,
-      response: null,
       loading: false,
-      error: null,
-      retryAfterSeconds: null,
-      signedOut: false,
-
-      closePanel: () => set({ panelOpen: false }),
 
       analyzeSession: (sessionId) =>
-        run("session", {}, () => analyzeSessionApi(sessionId)),
+        run("session", {}, ANALYZE_SESSION_LINE, (chatId) =>
+          analyzeSessionApi(sessionId, { chatId }),
+        ),
 
       analyzeStream: (sessionId, streamId) =>
-        run("stream", { streamId }, () => analyzeStreamApi(sessionId, streamId)),
+        run("stream", { streamId }, `Analyze stream ${streamId}`, (chatId) =>
+          analyzeStreamApi(sessionId, streamId, { chatId }),
+        ),
 
       analyzeNode: (sessionId, nodeIp) =>
-        run("node", { nodeIp }, () => analyzeNodeApi(sessionId, nodeIp)),
+        run("node", { nodeIp }, `Analyze node ${nodeIp}`, (chatId) =>
+          analyzeNodeApi(sessionId, nodeIp, { chatId }),
+        ),
     };
   }),
 );

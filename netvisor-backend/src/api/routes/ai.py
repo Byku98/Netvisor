@@ -5,7 +5,10 @@ One-click analysis (issue #45): /sessions/{id}/analyze (whole capture),
 briefing via the same key resolution, Insight machinery and usage
 accounting as /ask; /packets/{index}/explain turns one packet's protocol
 dissection into plain English. All four are authenticated (LLM key
-resolution + per-user usage accounting need an identity). Session lookups
+resolution + per-user usage accounting need an identity). Since issue
+#99 the three analyze endpoints behave like /ask chat turns: an optional
+`chat_id` body field appends the exchange to that chat, or a new chat is
+lazily created on success; /explain stays stateless. Session lookups
 are UNSCOPED exactly like the packet-read endpoints (the strict
 404-no-leak rule is decision #21 for rename/delete/export only): unknown
 ids answer 404 identically to the packet reads; any EXISTING session is
@@ -84,18 +87,26 @@ class AskResponse(BaseModel):
     insights: Insights | None = None
 
 
+class AnalyzeRequest(BaseModel):
+    # Optional: append the analysis exchange to an existing chat; omit
+    # (or blank) to start a new chat on success (issue #99).
+    chat_id: str | None = None
+
+
 class AnalyzeResponse(BaseModel):
     """One-click AI insight (whole session, one stream, or one node).
 
-    No chat is created and nothing is persisted beyond the usage row —
-    one-click analysis is stateless. `insights` carries the same
-    Graph Highlight / Filter Intent payload as /ask so the FE can
+    Since issue #99 an analyze call is a chat turn: the user action line
+    + assistant answer are persisted in `chat_id` (existing or newly
+    created) and the usage row is tagged with it. `insights` carries the
+    same Graph Highlight / Filter Intent payload as /ask so the FE can
     reuse the Apply card + highlight machinery."""
 
     answer_md: str
     insights: Insights | None = None
     usage: dict
     rate_limit: dict | None
+    chat_id: str | None = None
 
 
 class ExplainResponse(BaseModel):
@@ -136,6 +147,70 @@ class ConfigResponse(BaseModel):
 
 # ── POST /api/sessions/{id}/ask ─────────────────────────────────────────
 
+def _resolve_chat_for_session(
+    chat_id: str | None,
+    session_id: str,
+    db: DbSession,
+    user: User,
+) -> AiChat | None:
+    """Validate an optional target chat for a session-scoped AI call.
+
+    None/empty = start a new chat (returns None). An existing chat must
+    belong to this session (404 otherwise — also for unknown ids) and to
+    the caller (403). Shared by /ask and the analyze routes."""
+    if not chat_id:
+        return None
+    chat = db.query(AiChat).filter(AiChat.id == chat_id).first()
+    if not chat or chat.session_id != session_id:
+        raise HTTPException(status_code=404, detail="Chat not found")
+    if chat.user_id != user.id:
+        raise HTTPException(status_code=403, detail="You do not have access to this chat")
+    return chat
+
+
+def _persist_exchange(
+    db: DbSession,
+    user: User,
+    session_id: str,
+    resolved,
+    result: dict,
+    chat: AiChat | None,
+    user_content: str,
+    answer_md: str,
+    new_chat_title: str,
+) -> AiChat:
+    """Persist one successful AI chat turn (shared by /ask + analyze).
+
+    Lazily creates the chat with `new_chat_title` (capped at 50 chars)
+    when `chat` is None, records usage tagged with the chat id and adds
+    the user line + assistant answer in order. The caller commits."""
+    if chat is None:
+        chat = AiChat(
+            user_id=user.id,
+            session_id=session_id,
+            title=new_chat_title[:CHAT_TITLE_MAX_LEN],
+        )
+        db.add(chat)
+        db.flush()  # assign chat.id before usage/messages reference it
+
+    _record_usage(db, user, resolved, result, chat_id=chat.id)
+
+    db.add_all(
+        [
+            AiChatMessage(
+                user_id=user.id, session_id=session_id, chat_id=chat.id,
+                role="user", content=user_content,
+            ),
+            # Persist the cleaned prose — what the user actually saw.
+            AiChatMessage(
+                user_id=user.id, session_id=session_id, chat_id=chat.id,
+                role="assistant", content=answer_md,
+            ),
+        ]
+    )
+    return chat
+
+
 @router.post("/sessions/{session_id}/ask", response_model=AskResponse)
 def ask(
     session_id: str,
@@ -148,13 +223,7 @@ def ask(
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
 
-    chat: AiChat | None = None
-    if body.chat_id:
-        chat = db.query(AiChat).filter(AiChat.id == body.chat_id).first()
-        if not chat or chat.session_id != session_id:
-            raise HTTPException(status_code=404, detail="Chat not found")
-        if chat.user_id != user.id:
-            raise HTTPException(status_code=403, detail="You do not have access to this chat")
+    chat = _resolve_chat_for_session(body.chat_id, session_id, db, user)
 
     pcap_path = Path(session.pcap_path)
     if not pcap_path.exists() or session.total_packets == 0:
@@ -189,29 +258,9 @@ def ask(
     )
 
     # Persist the conversation (only successful calls reach this point).
-    if chat is None:
-        chat = AiChat(
-            user_id=user.id,
-            session_id=session_id,
-            title=body.question[:CHAT_TITLE_MAX_LEN],
-        )
-        db.add(chat)
-        db.flush()  # assign chat.id before usage/messages reference it
-
-    _record_usage(db, user, resolved, result, chat_id=chat.id)
-
-    db.add_all(
-        [
-            AiChatMessage(
-                user_id=user.id, session_id=session_id, chat_id=chat.id,
-                role="user", content=body.question,
-            ),
-            # Persist the cleaned prose — what the user actually saw.
-            AiChatMessage(
-                user_id=user.id, session_id=session_id, chat_id=chat.id,
-                role="assistant", content=answer_md,
-            ),
-        ]
+    chat = _persist_exchange(
+        db, user, session_id, resolved, result, chat,
+        body.question, answer_md, body.question,
     )
     db.commit()
 
@@ -321,16 +370,42 @@ def _record_usage(
     )
 
 
+# User chat-line wording for analyze turns (issue #99) — the persisted
+# user message and the new-chat title derive from these deterministic
+# labels; the FE renders the same wording for its optimistic bubble.
+ANALYZE_SESSION_USER_LINE = "Analyze captured traffic"
+
+
+def _analyze_stream_user_line(stream_id: int) -> str:
+    return f"Analyze stream {stream_id}"
+
+
+def _analyze_node_user_line(node_ip: str) -> str:
+    return f"Analyze node {node_ip}"
+
+
+def _requested_chat_id(body: AnalyzeRequest | None) -> str | None:
+    """Optional analyze body chat_id — blank/whitespace means new chat."""
+    if body is None or not body.chat_id:
+        return None
+    return body.chat_id.strip() or None
+
+
 def _analyze(
     db: DbSession,
     user: User,
+    session_id: str,
     context_text: str,
     vocabulary: ContextVocabulary,
     task: str,
+    chat: AiChat | None,
+    user_line: str,
 ) -> AnalyzeResponse:
     """Run one analyze LLM call: build the prompt (system persona +
     context/vocabulary + Task line), call the provider, extract the
-    fenced Insight block and record usage — no chat persisted."""
+    fenced Insight block, then persist the exchange (user action line +
+    answer) into `chat` — lazily creating it after a successful call —
+    and record usage tagged with the chat id (issue #99)."""
     resolved = key_resolution.resolve(db, user.id)
     messages = [
         {"role": "system", "content": ANALYZE_SYSTEM_PROMPT},
@@ -344,7 +419,11 @@ def _analyze(
         capture_range=(vocabulary.capture_start, vocabulary.capture_end),
     )
 
-    _record_usage(db, user, resolved, result)
+    chat = _persist_exchange(
+        db, user, session_id, resolved, result, chat,
+        user_line, answer_md, user_line,
+    )
+    db.commit()
 
     return AnalyzeResponse(
         answer_md=answer_md,
@@ -354,31 +433,45 @@ def _analyze(
             "completion_tokens": result["completion_tokens"],
         },
         rate_limit=_enterprise_rate_limit(db, resolved, user.id),
+        chat_id=chat.id,
     )
 
 
 @router.post("/sessions/{session_id}/analyze", response_model=AnalyzeResponse)
 def analyze_session(
     session_id: str,
+    body: AnalyzeRequest | None = None,
     db: DbSession = Depends(get_db),
     user: User = Depends(require_auth),
 ):
-    """One-click AI briefing of the WHOLE session capture."""
+    """One-click AI briefing of the WHOLE session capture, appended to
+    the chat in `body.chat_id` (or a new chat when omitted)."""
     pcap_path = _analyzable_session(session_id, db)
+    chat = _resolve_chat_for_session(
+        _requested_chat_id(body), session_id, db, user
+    )
     context_text, vocabulary = _analysis_context(session_id, pcap_path)
-    return _analyze(db, user, context_text, vocabulary, ANALYZE_SESSION_TASK)
+    return _analyze(
+        db, user, session_id, context_text, vocabulary, ANALYZE_SESSION_TASK,
+        chat, ANALYZE_SESSION_USER_LINE,
+    )
 
 
 @router.post("/sessions/{session_id}/streams/{stream_id}/analyze", response_model=AnalyzeResponse)
 def analyze_stream(
     session_id: str,
     stream_id: int,
+    body: AnalyzeRequest | None = None,
     db: DbSession = Depends(get_db),
     user: User = Depends(require_auth),
 ):
     """One-click AI briefing of one TCP stream (`stream_id` is the
-    tcp.stream / Follow TCP Stream index from the packet table)."""
+    tcp.stream / Follow TCP Stream index from the packet table),
+    appended to the chat in `body.chat_id` (or a new chat when omitted)."""
     pcap_path = _analyzable_session(session_id, db)
+    chat = _resolve_chat_for_session(
+        _requested_chat_id(body), session_id, db, user
+    )
 
     # Stream existence: an unknown stream number is a client error,
     # not an empty briefing. get_stream_endpoints is the cheapest
@@ -399,7 +492,9 @@ def analyze_stream(
         session_id, pcap_path, focus_stream_id=stream_id
     )
     return _analyze(
-        db, user, context_text, vocabulary, analyze_stream_task(stream_id)
+        db, user, session_id, context_text, vocabulary,
+        analyze_stream_task(stream_id), chat,
+        _analyze_stream_user_line(stream_id),
     )
 
 
@@ -407,12 +502,17 @@ def analyze_stream(
 def analyze_node(
     session_id: str,
     node_ip: str,
+    body: AnalyzeRequest | None = None,
     db: DbSession = Depends(get_db),
     user: User = Depends(require_auth),
 ):
     """One-click AI briefing of one node (`node_ip` is the topology
-    node id — an IP address)."""
+    node id — an IP address), appended to the chat in `body.chat_id`
+    (or a new chat when omitted)."""
     pcap_path = _analyzable_session(session_id, db)
+    chat = _resolve_chat_for_session(
+        _requested_chat_id(body), session_id, db, user
+    )
 
     # Node existence: validated against the CACHED TOPOLOGY (the same
     # node list the graph renders) — an unknown IP is a client error.
@@ -430,7 +530,10 @@ def analyze_node(
     context_text, vocabulary = _analysis_context(
         session_id, pcap_path, focus_node_id=node_ip
     )
-    return _analyze(db, user, context_text, vocabulary, analyze_node_task(node_ip))
+    return _analyze(
+        db, user, session_id, context_text, vocabulary,
+        analyze_node_task(node_ip), chat, _analyze_node_user_line(node_ip),
+    )
 
 
 @router.post(

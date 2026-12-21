@@ -15,7 +15,6 @@ import { SessionRenameInput } from "@/components/sessions/SessionRenameInput";
 import { PacketTable } from "@/components/packets/PacketTable";
 import { PacketDetails } from "@/components/packets/PacketDetails";
 import { AIAssistantPanel } from "@/components/ai/AIAssistantPanel";
-import { AIAnalysisPanel } from "@/components/ai/AIAnalysisPanel";
 import { AISettingsPage } from "@/components/ai/AISettingsPage";
 import { DebugLogPanel } from "@/components/DebugLogPanel";
 import { useAiStore } from "@/stores/ai.store";
@@ -428,9 +427,8 @@ function GraphView({ topology, onHome, onMySessions, onNewSession, onAISettings,
             </>
           )}
 
-          {/* AI assistant — right slide-in overlay (chat + one-click analysis) */}
+          {/* AI assistant — right slide-in chat overlay (analyses land here too) */}
           <AIAssistantPanel sessionId={topology.sessionId} onOpenSettings={onAISettings} />
-          <AIAnalysisPanel />
         </main>
 
         {/* Right sidebar — Details (resizable) */}

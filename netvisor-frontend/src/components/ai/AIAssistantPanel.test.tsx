@@ -1,11 +1,18 @@
-import { beforeEach, describe, expect, it } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import type { AnalyzeResponse, AiConfig } from "@/api/ai.api";
+
+const analyzeSessionMock = vi.hoisted(() => vi.fn());
+vi.mock("@/api/ai.api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/api/ai.api")>();
+  return { ...actual, analyzeSession: analyzeSessionMock };
+});
+
 import { AIAssistantPanel } from "@/components/ai/AIAssistantPanel";
 import { useI18n } from "@/i18n";
 import { useUiStore } from "@/stores/ui.store";
 import { useAiStore } from "@/stores/ai.store";
 import { useAiAnalysisStore } from "@/stores/aiAnalysis.store";
-import type { AiConfig } from "@/api/ai.api";
 
 function makeConfig(mode: AiConfig["mode"]): AiConfig {
   return {
@@ -27,6 +34,7 @@ describe("AIAssistantPanel analyze capture gating", () => {
     useUiStore.setState(useUiStore.getInitialState(), true);
     useAiStore.setState(useAiStore.getInitialState(), true);
     useAiAnalysisStore.setState(useAiAnalysisStore.getInitialState(), true);
+    analyzeSessionMock.mockReset();
   });
 
   it("disables Analyze capture with a hint until an AI key is ready", () => {
@@ -69,4 +77,66 @@ describe("AIAssistantPanel analyze capture gating", () => {
       expect(screen.queryByTitle(HINT)).not.toBeInTheDocument();
     },
   );
+});
+
+describe("AIAssistantPanel analyze turn rendering (#99)", () => {
+  function makeAnalyze(overrides: Partial<AnalyzeResponse> = {}): AnalyzeResponse {
+    return {
+      answer_md: "**Briefing**",
+      insights: null,
+      usage: { prompt_tokens: 10, completion_tokens: 5 },
+      rate_limit: null,
+      chat_id: "chat-1",
+      ...overrides,
+    };
+  }
+
+  beforeEach(() => {
+    localStorage.clear();
+    useI18n.setState({ lang: "en" });
+    useUiStore.setState(useUiStore.getInitialState(), true);
+    useAiStore.setState(useAiStore.getInitialState(), true);
+    useAiAnalysisStore.setState(useAiAnalysisStore.getInitialState(), true);
+    analyzeSessionMock.mockReset();
+    useAiStore.setState({
+      panelOpen: true,
+      aiConfig: makeConfig("personal"),
+      configStatus: "loaded",
+      signedOut: false,
+    });
+  });
+
+  it("renders an analysis exchange as normal user + assistant chat bubbles", async () => {
+    analyzeSessionMock.mockResolvedValue(makeAnalyze());
+    render(<AIAssistantPanel sessionId="s1" onOpenSettings={() => {}} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Analyze capture" }));
+
+    expect(await screen.findByText("Analyze captured traffic")).toBeInTheDocument();
+    expect(await screen.findByText("Briefing")).toBeInTheDocument();
+    expect(analyzeSessionMock).toHaveBeenCalledWith("s1", { chatId: null });
+    expect(useAiStore.getState().currentChatId).toBe("chat-1");
+    expect(useAiStore.getState().panelOpen).toBe(true);
+  });
+
+  it("shows the Thinking spinner while an analysis is in flight", async () => {
+    let resolveRequest!: (value: AnalyzeResponse) => void;
+    analyzeSessionMock.mockReturnValue(
+      new Promise<AnalyzeResponse>((resolve) => {
+        resolveRequest = resolve;
+      }),
+    );
+    render(<AIAssistantPanel sessionId="s1" onOpenSettings={() => {}} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Analyze capture" }));
+
+    expect(await screen.findByText("Thinking...")).toBeInTheDocument();
+    expect(screen.getByText("Analyze captured traffic")).toBeInTheDocument();
+
+    await act(async () => {
+      resolveRequest(makeAnalyze());
+    });
+    expect(screen.queryByText("Thinking...")).not.toBeInTheDocument();
+    expect(screen.getByText("Briefing")).toBeInTheDocument();
+  });
 });

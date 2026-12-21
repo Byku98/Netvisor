@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { FilteredPacket } from "@/api/sessions.api";
 import type { NetworkNode } from "@/types/network.types";
 
@@ -7,6 +7,12 @@ const fetchPacketsMock = vi.hoisted(() => vi.fn());
 vi.mock("@/api/sessions.api", () => ({
   fetchPackets: fetchPacketsMock,
 }));
+
+const analyzeNodeMock = vi.hoisted(() => vi.fn());
+vi.mock("@/api/ai.api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/api/ai.api")>();
+  return { ...actual, analyzeNode: analyzeNodeMock };
+});
 
 import { NodeDetails } from "@/components/details/NodeDetails";
 import { useI18n } from "@/i18n";
@@ -61,6 +67,7 @@ describe("NodeDetails packet list", () => {
     useUiStore.setState(useUiStore.getInitialState(), true);
     useAiStore.setState(useAiStore.getInitialState(), true);
     useAiAnalysisStore.setState(useAiAnalysisStore.getInitialState(), true);
+    analyzeNodeMock.mockReset();
     fetchPacketsMock.mockReset();
     fetchPacketsMock.mockResolvedValue({
       packets: [],
@@ -146,5 +153,39 @@ describe("NodeDetails packet list", () => {
       ).not.toBeInTheDocument();
     },
   );
+
+  it("runs Analyze node as a chat turn and opens the chat panel", async () => {
+    useAiStore.setState({
+      aiConfig: makeConfig("enterprise"),
+      configStatus: "loaded",
+      signedOut: false,
+    });
+    analyzeNodeMock.mockResolvedValue({
+      answer_md: "Node briefing",
+      insights: null,
+      usage: { prompt_tokens: 3, completion_tokens: 4 },
+      rate_limit: null,
+      chat_id: "chat-9",
+    });
+    render(<NodeDetails node={makeNode()} sessionId="s1" />);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /Analyze node 10\.0\.0\.5/i }),
+    );
+
+    await waitFor(() => expect(useAiStore.getState().messages).toHaveLength(2));
+    expect(analyzeNodeMock).toHaveBeenCalledWith("s1", "10.0.0.5", { chatId: null });
+    const ai = useAiStore.getState();
+    expect(ai.panelOpen).toBe(true);
+    expect(ai.currentChatId).toBe("chat-9");
+    expect(ai.messages[0]).toMatchObject({
+      role: "user",
+      content: "Analyze node 10.0.0.5",
+    });
+    expect(ai.messages[1]).toMatchObject({
+      role: "assistant",
+      content: "Node briefing",
+    });
+  });
 });
 

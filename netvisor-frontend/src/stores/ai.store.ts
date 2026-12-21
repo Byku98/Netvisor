@@ -2,7 +2,9 @@
  * AI assistant store — chat panel state, AI config, personal key management.
  *
  * Chat is non-streaming: sendQuestion() posts the question (+ focus hints from
- * ui.store) and appends the whole answer when it arrives.
+ * ui.store) and appends the whole answer when it arrives. One-click analyze
+ * actions (issue #99) run through runAnalysisTurn() so their exchanges land in
+ * the same chat.
  */
 
 import { create } from "zustand";
@@ -16,6 +18,7 @@ import {
   savePersonalKey,
   ApiError,
   type AiConfig,
+  type AnalyzeResponse,
   type AskResponse,
   type ContextBlock,
   type FocusHints,
@@ -23,7 +26,6 @@ import {
   type KeyPayload,
 } from "@/api/ai.api";
 import { useUiStore } from "@/stores/ui.store";
-import { useAiAnalysisStore } from "@/stores/aiAnalysis.store";
 import { logger } from "@/utils/logger";
 
 /** One chat message. AI answers carry the context manifest + token usage. */
@@ -82,6 +84,16 @@ interface AiState {
   resetConfig: () => void;
   /** Send a question about the session's capture. */
   sendQuestion: (sessionId: string, question: string, focus: FocusHints | null) => Promise<void>;
+  /**
+   * Run a one-click analysis as a normal chat turn (issue #99): opens the
+   * chat panel, appends the optimistic user action line, calls the analyze
+   * endpoint with the current chat id (null = new chat), appends the answer
+   * and adopts the returned chat_id for continued chatting.
+   */
+  runAnalysisTurn: (
+    userLine: string,
+    call: (chatId: string | null) => Promise<AnalyzeResponse>,
+  ) => Promise<void>;
   /** Save the personal key; returns true on success. */
   saveKey: (payload: KeyPayload) => Promise<boolean>;
   /** Remove the personal key; returns true on success. */
@@ -121,13 +133,30 @@ export function normalizeEdgePair(pair: [string, string]): [string, string] {
 }
 
 /**
- * Hide the one-click analysis panel when the chat panel takes the same
- * slide-in slot. The two stores import each other statically — safe because
- * each module references the other only inside action bodies (never during
- * module evaluation), so ESM resolves both bindings before any action runs.
+ * Apply an answer's side effects: auto-apply its Graph Highlight (replaces
+ * any previous one — design: highlights are automatic, filters are not) and
+ * refresh the enterprise rate-limit counter from the response.
  */
-function hideAnalysisPanel(): void {
-  useAiAnalysisStore.getState().closePanel();
+function applyAnswerEffects(
+  insights: Insights | null | undefined,
+  rateLimit: { limit: number; remaining: number } | null | undefined,
+  get: () => AiState,
+  set: (partial: Partial<AiState>) => void,
+): void {
+  // Edge pairs are normalized FE-side to the "min-max" edge id form;
+  // unknown ids are skipped later, in the graph layer.
+  const highlight = insights?.highlight;
+  if (highlight) {
+    const nodes = highlight.nodes ?? [];
+    const edges = (highlight.edges ?? []).map(normalizeEdgePair);
+    useUiStore
+      .getState()
+      .setAiHighlight(nodes.length > 0 || edges.length > 0 ? { nodes, edges } : null);
+  }
+  if (rateLimit) {
+    const config = get().aiConfig;
+    if (config) set({ aiConfig: { ...config, rateLimit } });
+  }
 }
 
 export const useAiStore = create<AiState>()(
@@ -150,9 +179,6 @@ export const useAiStore = create<AiState>()(
     togglePanel: () => {
       const open = !get().panelOpen;
       set({ panelOpen: open });
-      // Opening the chat hides the one-click analysis panel (same slide-in
-      // slot); closing the chat never reopens the other panel.
-      if (open) hideAnalysisPanel();
       // Load the config on first open (and refresh on re-open).
       if (open && get().configStatus !== "loading") {
         void get().loadConfig();
@@ -161,7 +187,6 @@ export const useAiStore = create<AiState>()(
 
     setPanelOpen: (open) => {
       set({ panelOpen: open });
-      if (open) hideAnalysisPanel();
       if (open && get().configStatus !== "loading") {
         void get().loadConfig();
       }
@@ -264,31 +289,61 @@ export const useAiStore = create<AiState>()(
           sending: false,
           currentChatId: response.chat_id,
         }));
-        // Auto-apply the Graph Highlight from this answer — replaces any
-        // previous one (design: highlights are automatic, filters are not).
-        // Edge pairs are normalized FE-side to the "min-max" edge id form;
-        // unknown ids are skipped later, in the graph layer.
-        const highlight = response.insights?.highlight;
-        if (highlight) {
-          const nodes = highlight.nodes ?? [];
-          const edges = (highlight.edges ?? []).map(normalizeEdgePair);
-          useUiStore
-            .getState()
-            .setAiHighlight(nodes.length > 0 || edges.length > 0 ? { nodes, edges } : null);
-        }
-        // Refresh the enterprise rate-limit counter from the response.
-        if (response.rate_limit) {
-          const config = get().aiConfig;
-          if (config) {
-            set({
-              aiConfig: { ...config, rateLimit: response.rate_limit },
-            });
-          }
-        }
+        applyAnswerEffects(response.insights, response.rate_limit, get, set);
       } catch (e) {
         const detail =
           e instanceof ApiError ? e.detail : (e as Error).message ?? "Request failed";
         logger.error("ai-store", "Ask failed", { detail });
+        set({
+          sending: false,
+          error: detail,
+          retryAfterSeconds: e instanceof ApiError ? e.retryAfterSeconds : null,
+        });
+      }
+    },
+
+    runAnalysisTurn: async (userLine, call) => {
+      const trimmed = userLine.trim();
+      if (!trimmed || get().sending) return;
+      const userMessage: AiMessage = {
+        id: nextMessageId(),
+        role: "user",
+        content: trimmed,
+        ts: Date.now(),
+      };
+      // Open the chat panel directly (no loadConfig refresh: the gate already
+      // guarantees a loaded, ready config, and reloading would flash a spinner).
+      set((state) => ({
+        panelOpen: true,
+        messages: [...state.messages, userMessage],
+        sending: true,
+        error: null,
+        retryAfterSeconds: null,
+      }));
+      try {
+        const chatId = get().currentChatId;
+        const response = await call(chatId);
+        const assistantMessage: AiMessage = {
+          id: nextMessageId(),
+          role: "assistant",
+          content: response.answer_md,
+          usage: {
+            promptTokens: response.usage.prompt_tokens,
+            completionTokens: response.usage.completion_tokens,
+          },
+          insights: response.insights ?? null,
+          ts: Date.now(),
+        };
+        set((state) => ({
+          messages: [...state.messages, assistantMessage],
+          sending: false,
+          currentChatId: response.chat_id ?? state.currentChatId,
+        }));
+        applyAnswerEffects(response.insights, response.rate_limit, get, set);
+      } catch (e) {
+        const detail =
+          e instanceof ApiError ? e.detail : (e as Error).message ?? "Request failed";
+        logger.error("ai-store", "Analysis failed", { detail });
         set({
           sending: false,
           error: detail,

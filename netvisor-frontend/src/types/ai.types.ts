@@ -60,15 +60,18 @@ export interface AiRateLimitState {
 
 /**
  * One-click AI briefing of the whole capture, one TCP stream, or one node
- * (issue #45). Stateless — no chat is created and nothing is persisted
- * beyond the usage row; `insights` carries the same Graph Highlight /
- * Filter Intent payload as /ask.
+ * (issue #45). Since issue #99 an analyze call is a chat turn: the user
+ * action line + assistant answer are persisted in `chat_id` (existing or
+ * newly created); `insights` carries the same Graph Highlight / Filter
+ * Intent payload as /ask.
  */
 export interface AnalyzeResponse {
   answer_md: string;
   insights: Insights | null;
   usage: AiTokenUsage;
   rate_limit: AiRateLimitState | null;
+  /** Chat the exchange was appended to (created on the fly when omitted). */
+  chat_id?: string | null;
 }
 
 /**

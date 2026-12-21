@@ -6,8 +6,9 @@
  * Non-streaming: the answer arrives whole.
  * Key/settings management lives on the AISettingsPage — the panel is
  * chat-only; its no-key empty state links there. The panel header's AI button
- * runs the stateless one-click analysis of the whole capture (#45) —
- * its response renders in the dedicated analysis panel, never the chat.
+ * runs the one-click analysis of the whole capture (#45) — since #99 every
+ * analyze action (capture/stream/node) is a chat turn rendered here as
+ * normal user + assistant bubbles and continues as the current chat.
  */
 
 import { useEffect, useRef, useState } from "react";

@@ -1,6 +1,6 @@
 /**
  * One-click Apply card for the Filter Intents of a single AI answer.
- * Shared by the chat panel and the one-click analysis panel.
+ * Rendered for every chat answer (including one-click analyze turns, #99).
  * Graph Highlights are NOT applied here — they apply automatically.
  */
 import { useState } from "react";

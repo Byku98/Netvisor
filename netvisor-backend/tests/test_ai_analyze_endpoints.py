@@ -19,7 +19,7 @@ import pytest
 from scapy.all import ARP, DNS, DNSQR, IP, TCP, UDP, Ether, wrpcap
 
 from src.config import settings
-from src.db.models import AiUsage
+from src.db.models import AiChat, AiChatMessage, AiUsage
 from src.db.models import Session as SessionModel
 from src.services.llm import key_resolution
 from src.services.tshark import check_tshark_available
@@ -157,8 +157,11 @@ def synthetic_session(db, user, tmp_path):
     return s, pcap_path
 
 
-def _post(client, url, token=None):
-    return client.post(url, cookies=auth_cookie(token) if token else None)
+def _post(client, url, token=None, body=None):
+    cookies = auth_cookie(token) if token else None
+    if body is None:
+        return client.post(url, cookies=cookies)
+    return client.post(url, json=body, cookies=cookies)
 
 
 def _with_engine(monkeypatch, mode):
@@ -184,11 +187,16 @@ class TestAnalyzeSession:
         assert data["insights"] is None
         assert data["usage"] == {"prompt_tokens": 100, "completion_tokens": 20}
         assert data["rate_limit"] == {"limit": 20, "remaining": 19}
-        # usage row recorded for rate-limit accounting (no chat attached)
+        # issue #99: a chat is auto-created and the usage row is tagged
+        chat = db.get(AiChat, data["chat_id"])
+        assert chat is not None
+        assert chat.user_id == u.id
+        assert chat.session_id == session.id
+        assert chat.title == "Analyze captured traffic"
         rows = db.query(AiUsage).filter(AiUsage.user_id == u.id).all()
         assert len(rows) == 1
         assert rows[0].tokens == 120
-        assert rows[0].chat_id is None
+        assert rows[0].chat_id == chat.id
 
     def test_task_line_and_context(
         self, client, user, synthetic_session, mock_adapter, monkeypatch
@@ -384,6 +392,313 @@ class TestAnalyzeNode:
         session, _ = synthetic_session
         resp = _post(client, f"/api/sessions/{session.id}/nodes/10.0.0.5/analyze")
         assert resp.status_code == 401
+
+
+# ── analyze appended to chat (issue #99) ─────────────────────────────────
+
+
+def _other_user(db):
+    from src.auth.jwt import create_access_token
+    from src.db.models import User as UserModel
+
+    suffix = uuid.uuid4().hex[:8]
+    other = UserModel(
+        username=f"other-{suffix}", email=f"other-{suffix}@example.com"
+    )
+    db.add(other)
+    db.commit()
+    return other, create_access_token(other.id)
+
+
+def _chat_rows(db, chat_id):
+    return (
+        db.query(AiChatMessage)
+        .filter(AiChatMessage.chat_id == chat_id)
+        .order_by(AiChatMessage.created_at.asc(), AiChatMessage.id.asc())
+        .all()
+    )
+
+
+class TestAnalyzeChatPersistence:
+    def _new_chat(self, db, user_id, session_id, title="existing"):
+        chat = AiChat(user_id=user_id, session_id=session_id, title=title)
+        db.add(chat)
+        db.commit()
+        return chat
+
+    @pytest.mark.parametrize(
+        "path, user_line, title",
+        [
+            ("", "Analyze captured traffic", "Analyze captured traffic"),
+            ("streams/0/analyze", "Analyze stream 0", "Analyze stream 0"),
+            (
+                "nodes/93.184.216.34/analyze",
+                "Analyze node 93.184.216.34",
+                "Analyze node 93.184.216.34",
+            ),
+        ],
+    )
+    def test_without_chat_id_creates_chat_with_two_messages(
+        self, client, user, synthetic_session, mock_adapter, monkeypatch, db,
+        path, user_line, title,
+    ):
+        u, token = user
+        session, _ = synthetic_session
+        _with_engine(monkeypatch, "scapy")
+        monkeypatch.setattr(settings, "llm_api_key", "sk-enterprise")
+        url = f"/api/sessions/{session.id}/analyze" if not path else (
+            f"/api/sessions/{session.id}/{path}"
+        )
+
+        resp = _post(client, url, token)
+        assert resp.status_code == 200
+        data = resp.json()
+        chat_id = data["chat_id"]
+        assert chat_id
+
+        chat = db.get(AiChat, chat_id)
+        assert chat is not None
+        assert chat.user_id == u.id
+        assert chat.session_id == session.id
+        assert chat.title == title
+
+        rows = _chat_rows(db, chat_id)
+        assert [(r.role, r.content) for r in rows] == [
+            ("user", user_line),
+            ("assistant", "**Briefing**"),
+        ]
+        assert all(r.user_id == u.id and r.session_id == session.id for r in rows)
+
+        usage = db.query(AiUsage).filter(AiUsage.user_id == u.id).all()
+        assert len(usage) == 1
+        assert usage[0].chat_id == chat_id
+
+    def test_with_existing_chat_id_appends_in_order(
+        self, client, user, synthetic_session, mock_adapter, monkeypatch, db
+    ):
+        from datetime import UTC, datetime, timedelta
+
+        u, token = user
+        session, _ = synthetic_session
+        _with_engine(monkeypatch, "scapy")
+        monkeypatch.setattr(settings, "llm_api_key", "sk-enterprise")
+
+        chat = self._new_chat(db, u.id, session.id, title="My chat")
+        other_chat = self._new_chat(db, u.id, session.id, title="Other chat")
+        base = datetime.now(UTC) - timedelta(minutes=5)
+        db.add_all(
+            [
+                AiChatMessage(
+                    user_id=u.id, session_id=session.id, chat_id=chat.id,
+                    role="user", content="earlier question", created_at=base,
+                ),
+                AiChatMessage(
+                    user_id=u.id, session_id=session.id, chat_id=chat.id,
+                    role="assistant", content="earlier answer",
+                    created_at=base + timedelta(seconds=1),
+                ),
+                AiChatMessage(
+                    user_id=u.id, session_id=session.id, chat_id=other_chat.id,
+                    role="user", content="untouched", created_at=base,
+                ),
+            ]
+        )
+        db.commit()
+
+        resp = _post(
+            client,
+            f"/api/sessions/{session.id}/nodes/93.184.216.34/analyze",
+            token,
+            body={"chat_id": chat.id},
+        )
+        assert resp.status_code == 200
+        assert resp.json()["chat_id"] == chat.id
+
+        db.expire_all()
+        assert db.get(AiChat, chat.id).title == "My chat"  # title kept
+        rows = _chat_rows(db, chat.id)
+        assert [(r.role, r.content) for r in rows] == [
+            ("user", "earlier question"),
+            ("assistant", "earlier answer"),
+            ("user", "Analyze node 93.184.216.34"),
+            ("assistant", "**Briefing**"),
+        ]
+        assert [r.content for r in _chat_rows(db, other_chat.id)] == ["untouched"]
+        assert db.query(AiChat).filter(AiChat.session_id == session.id).count() == 2
+        usage = db.query(AiUsage).filter(AiUsage.user_id == u.id).one()
+        assert usage.chat_id == chat.id
+
+    def test_stream_and_session_append_to_same_chat(
+        self, client, user, synthetic_session, mock_adapter, monkeypatch, db
+    ):
+        u, token = user
+        session, _ = synthetic_session
+        _with_engine(monkeypatch, "scapy")
+        monkeypatch.setattr(settings, "llm_api_key", "sk-enterprise")
+
+        first = _post(client, f"/api/sessions/{session.id}/analyze", token)
+        assert first.status_code == 200
+        chat_id = first.json()["chat_id"]
+
+        second = _post(
+            client,
+            f"/api/sessions/{session.id}/streams/0/analyze",
+            token,
+            body={"chat_id": chat_id},
+        )
+        assert second.status_code == 200
+        assert second.json()["chat_id"] == chat_id
+
+        rows = _chat_rows(db, chat_id)
+        assert [(r.role, r.content) for r in rows] == [
+            ("user", "Analyze captured traffic"),
+            ("assistant", "**Briefing**"),
+            ("user", "Analyze stream 0"),
+            ("assistant", "**Briefing**"),
+        ]
+        usage = (
+            db.query(AiUsage)
+            .filter(AiUsage.user_id == u.id)
+            .order_by(AiUsage.id.asc())
+            .all()
+        )
+        assert [r.chat_id for r in usage] == [chat_id, chat_id]
+
+    def test_blank_chat_id_starts_new_chat(
+        self, client, user, synthetic_session, mock_adapter, monkeypatch, db
+    ):
+        u, token = user
+        session, _ = synthetic_session
+        _with_engine(monkeypatch, "scapy")
+        monkeypatch.setattr(settings, "llm_api_key", "sk-enterprise")
+
+        existing = self._new_chat(db, u.id, session.id)
+        resp = _post(
+            client,
+            f"/api/sessions/{session.id}/analyze",
+            token,
+            body={"chat_id": "   "},
+        )
+        assert resp.status_code == 200
+        assert resp.json()["chat_id"] != existing.id
+        assert _chat_rows(db, existing.id) == []
+
+    def test_foreign_chat_403_and_no_llm_call(
+        self, client, user, synthetic_session, monkeypatch, db
+    ):
+        _, token = user
+        session, _ = synthetic_session
+        _with_engine(monkeypatch, "scapy")
+        monkeypatch.setattr(settings, "llm_api_key", "sk-enterprise")
+        other, _ = _other_user(db)
+        foreign = self._new_chat(db, other.id, session.id, title="theirs")
+
+        calls = []
+
+        def fake(resolved, messages):
+            calls.append(messages)
+            return {"text": "should not run", "prompt_tokens": 1, "completion_tokens": 1}
+
+        monkeypatch.setattr(key_resolution, "call_provider", fake)
+        resp = _post(
+            client,
+            f"/api/sessions/{session.id}/analyze",
+            token,
+            body={"chat_id": foreign.id},
+        )
+        assert resp.status_code == 403
+        assert calls == []
+        assert _chat_rows(db, foreign.id) == []
+
+    def test_chat_from_other_session_404(self, client, user, synthetic_session, monkeypatch, db):
+        u, token = user
+        session, _ = synthetic_session
+        _with_engine(monkeypatch, "scapy")
+        monkeypatch.setattr(settings, "llm_api_key", "sk-enterprise")
+        other_session = SessionModel(
+            id=f"other-{uuid.uuid4().hex[:8]}",
+            user_id=u.id,
+            filename="other.pcapng",
+            pcap_path="nonexistent.pcapng",
+            topology_json_path="",
+        )
+        db.add(other_session)
+        db.commit()
+        chat = self._new_chat(db, u.id, other_session.id)
+        resp = _post(
+            client,
+            f"/api/sessions/{session.id}/analyze",
+            token,
+            body={"chat_id": chat.id},
+        )
+        assert resp.status_code == 404
+
+    def test_unknown_chat_404(self, client, user, synthetic_session, mock_adapter, monkeypatch):
+        _, token = user
+        session, _ = synthetic_session
+        _with_engine(monkeypatch, "scapy")
+        monkeypatch.setattr(settings, "llm_api_key", "sk-enterprise")
+        resp = _post(
+            client,
+            f"/api/sessions/{session.id}/nodes/93.184.216.34/analyze",
+            token,
+            body={"chat_id": "nope"},
+        )
+        assert resp.status_code == 404
+
+    def test_llm_failure_creates_no_chat(self, client, user, synthetic_session, monkeypatch, db):
+        from fastapi import HTTPException
+
+        _, token = user
+        session, _ = synthetic_session
+        _with_engine(monkeypatch, "scapy")
+        monkeypatch.setattr(settings, "llm_api_key", "sk-enterprise")
+
+        def boom(resolved, messages):
+            raise HTTPException(status_code=502, detail="Provider returned HTTP 500")
+
+        monkeypatch.setattr(key_resolution, "call_provider", boom)
+        resp = _post(client, f"/api/sessions/{session.id}/analyze", token)
+        assert resp.status_code == 502
+        assert db.query(AiChat).filter(AiChat.session_id == session.id).count() == 0
+        assert (
+            db.query(AiChatMessage)
+            .filter(AiChatMessage.session_id == session.id)
+            .count()
+            == 0
+        )
+        assert db.query(AiUsage).filter(AiUsage.user_id == user[0].id).count() == 0
+
+    def test_chat_list_and_export_include_analysis(
+        self, client, user, synthetic_session, mock_adapter, monkeypatch, db
+    ):
+        u, token = user
+        session, _ = synthetic_session
+        _with_engine(monkeypatch, "scapy")
+        monkeypatch.setattr(settings, "llm_api_key", "sk-enterprise")
+
+        resp = _post(
+            client, f"/api/sessions/{session.id}/nodes/93.184.216.34/analyze", token
+        )
+        assert resp.status_code == 200
+        chat_id = resp.json()["chat_id"]
+
+        listing = client.get("/api/ai/chats", cookies=auth_cookie(token))
+        assert listing.status_code == 200
+        chats = listing.json()["chats"]
+        mine = [c for c in chats if c["id"] == chat_id]
+        assert len(mine) == 1
+        assert mine[0]["title"] == "Analyze node 93.184.216.34"
+        assert mine[0]["message_count"] == 2
+        assert mine[0]["tokens"] == 120
+
+        export = client.get(
+            f"/api/ai/chats/{chat_id}/export", cookies=auth_cookie(token)
+        )
+        assert export.status_code == 200
+        assert "# Analyze node 93.184.216.34" in export.text
+        assert "Analyze node 93.184.216.34" in export.text
+        assert "**Briefing**" in export.text
 
 
 # ── explain packet ───────────────────────────────────────────────────────
