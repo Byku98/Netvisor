@@ -16,8 +16,11 @@ from sqlalchemy.orm import Session as DbSession
 
 from src.config import settings
 from src.db.models import AiUsage, UserLlmKey
+from src.logging import get_logger
 from src.services import crypto
 from src.services.llm.exceptions import LLMError
+
+log = get_logger("key_resolution")
 
 WINDOW_MINUTES = 15
 
@@ -167,6 +170,12 @@ def call_provider(resolved: ResolvedKey, messages: list[dict[str, str]]) -> dict
         )
     except LLMError as e:
         raise HTTPException(status_code=e.status_code, detail=e.message) from e
+    if result.finish_reason in ("length", "max_tokens"):
+        log.warning(
+            "LLM reply truncated at max_tokens (finish_reason=%s); "
+            "the Insight JSON block may be incomplete",
+            result.finish_reason,
+        )
     return {
         "text": result.text,
         "prompt_tokens": result.prompt_tokens,

@@ -71,6 +71,7 @@ def ask(
             text=text,
             prompt_tokens=int(usage.get("input_tokens", 0) or 0),
             completion_tokens=int(usage.get("output_tokens", 0) or 0),
+            finish_reason=data.get("stop_reason"),
         )
     except (KeyError, TypeError, ValueError) as e:
         raise LLMError("Unexpected response shape from provider") from e

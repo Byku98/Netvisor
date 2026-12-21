@@ -110,6 +110,16 @@ belong to their session alone. Topology JSON stays per-session
 
 ## AI assistant — one-click analyze + explain (issue #45, #99)
 
+Insight parsing (issue #100, shared by /ask + analyze): the reply's Insight
+block is extracted leniently — fences with 3+ backticks (optional spaces
+before the tag, any tag case, missing newline after the fence), trailing
+commas, and bare/unfenced JSON (the LAST qualifying object wins) are
+accepted. A malformed or truncated Insight block (e.g. max_tokens cut the
+JSON) is STRIPPED from `answer_md` and yields `insights: null` (light
+repair may salvage a valid truncated prefix) — raw Insight JSON never leaks
+into the visible answer. Unrelated code fences/prose stay untouched. The
+prompt caps highlight lists at ~10-15 of the most salient nodes/edges.
+
 Four `POST` endpoints sharing the /ask AI stack (key resolution:
 personal encrypted key, else enterprise key; AiUsage recording; the
 fenced-JSON Insight machinery per ADR-0001). All are AUTHENTICATED

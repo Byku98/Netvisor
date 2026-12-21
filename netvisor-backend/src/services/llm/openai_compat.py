@@ -59,12 +59,14 @@ def ask(
 
     try:
         data = resp.json()
-        text = data["choices"][0]["message"]["content"] or ""
+        choice = data["choices"][0]
+        text = choice["message"]["content"] or ""
         usage = data.get("usage", {})
         return LLMResult(
             text=text,
             prompt_tokens=int(usage.get("prompt_tokens", 0) or 0),
             completion_tokens=int(usage.get("completion_tokens", 0) or 0),
+            finish_reason=choice.get("finish_reason"),
         )
     except (KeyError, IndexError, TypeError, ValueError) as e:
         raise LLMError("Unexpected response shape from provider") from e

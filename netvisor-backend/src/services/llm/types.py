@@ -10,3 +10,5 @@ class LLMResult:
     text: str
     prompt_tokens: int
     completion_tokens: int
+    # Provider stop signal ("length"/"max_tokens" = reply hit max_tokens).
+    finish_reason: str | None = None

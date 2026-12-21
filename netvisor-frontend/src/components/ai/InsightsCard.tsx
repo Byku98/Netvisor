@@ -11,6 +11,17 @@ import type { DroppedIntent, FilterIntent } from "@/api/ai.api";
 import { formatIsoClock } from "@/lib/time-filter";
 import { cn } from "@/lib/utils";
 
+/** Compact display label for a dropped raw intent (object echoed by the backend). */
+export function droppedIntentLabel(intent: unknown): string {
+  if (typeof intent === "string") return intent;
+  try {
+    const json = JSON.stringify(intent);
+    return json ?? String(intent);
+  } catch {
+    return String(intent);
+  }
+}
+
 /** Human-readable "what will change" line for one Filter Intent. */
 export function intentLine(intent: FilterIntent, t: (key: TKey) => string): string {
   switch (intent.type) {
@@ -99,7 +110,9 @@ export function InsightsCard({
   // (matching the filter semantics), the exclude half is surfaced below.
   const hasProtoConflict = includeNames.length > 0 && excludeNames.length > 0;
 
-  const droppedNames = dropped.map((d) => `'${d.intent}'`).join(", ");
+  const droppedNames = dropped
+    .map((d) => `'${droppedIntentLabel(d.intent)}'`)
+    .join(", ");
   const total = intents.length + dropped.length;
 
   const handleApply = () => {

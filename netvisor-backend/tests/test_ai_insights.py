@@ -40,6 +40,137 @@ class TestExtractInsights:
     def test_unterminated_block(self):
         text = 'Prose.\n\n```json\n{"filter_intents": []}'
         answer, insights = extract_insights(text, VOCAB)
+        assert answer == "Prose."  # broken block stripped, never echoed raw
+        assert insights is None
+
+    def test_truncated_block_stripped_without_leak(self):
+        text = (
+            'Prose.\n\n```json\n'
+            '{"highlight": {"nodes": ["10.0.0.5"], "filter_inten'
+        )
+        answer, insights = extract_insights(text, VOCAB)
+        assert answer == "Prose."
+        assert insights is None
+
+    def test_truncated_block_light_repair_salvages_prefix(self):
+        text = (
+            'Prose.\n\n```json\n'
+            '{"highlight": {"nodes": ["10.0.0.5"]}, "filter_intents": '
+            '[{"type": "port", "value": 53'
+        )
+        answer, insights = extract_insights(text, VOCAB)
+        assert answer == "Prose."
+        assert insights is not None
+        assert insights.highlight.nodes == ["10.0.0.5"]
+        assert insights.filter_intents[0].type == "port"
+        assert insights.filter_intents[0].value == "53"
+
+    def test_malformed_insight_block_stripped(self):
+        text = 'Prose.\n\n```json\n{"highlight": [broken\n```'
+        answer, insights = extract_insights(text, VOCAB)
+        assert answer == "Prose."
+        assert insights is None
+
+    def test_prose_malformed_block_left_alone(self):
+        text = "Prose.\n\n```python\ndef f():\n    return {broken\n```\n\nDone."
+        answer, insights = extract_insights(text, VOCAB)
+        assert answer == text
+        assert insights is None
+
+    def test_screenshot_shaped_payload(self):
+        nodes = [f"10.0.0.{i}" for i in range(1, 16)]
+        edges = [[f"10.0.0.{i}", f"10.0.0.{i + 1}"] for i in range(1, 10)]
+        payload = json.dumps({
+            "highlight": {"nodes": nodes, "edges": edges},
+            "filter_intents": [
+                {"type": "ip", "side": "either", "value": "10.0.0.1"},
+                {"type": "ip", "side": "src", "value": "10.0.0.2"},
+            ],
+        })
+        text = "Summary of the capture.\n\n" + _block(payload)
+        answer, insights = extract_insights(text, VOCAB)
+        assert answer == "Summary of the capture."
+        assert insights is not None
+        assert insights.highlight.nodes == nodes
+        assert insights.highlight.edges == edges
+        assert [i.side for i in insights.filter_intents] == ["either", "src"]
+
+    def test_spaced_uppercase_fence(self):
+        text = 'Prose\n\n``` JSON\n{"filter_intents": [{"type": "rst_only"}]}\n```'
+        answer, insights = extract_insights(text, VOCAB)
+        assert answer == "Prose"
+        assert insights is not None
+        assert insights.filter_intents[0].type == "rst_only"
+
+    def test_fence_without_newline(self):
+        text = 'Prose\n\n```json{"filter_intents": [{"type": "syn_only"}]}```'
+        answer, insights = extract_insights(text, VOCAB)
+        assert answer == "Prose"
+        assert insights is not None
+        assert insights.filter_intents[0].type == "syn_only"
+
+    def test_four_backtick_fence(self):
+        text = (
+            "Prose\n\n````json\n"
+            '{"filter_intents": [{"type": "scope", "value": "external"}]}\n'
+            "````"
+        )
+        answer, insights = extract_insights(text, VOCAB)
+        assert answer == "Prose"
+        assert insights is not None
+        assert insights.filter_intents[0].value == "external"
+
+    def test_trailing_commas_tolerated(self):
+        payload = (
+            '{"highlight": {"nodes": ["10.0.0.5",], "edges": '
+            '[["10.0.0.5", "8.8.8.8"],],}, '
+            '"filter_intents": [{"type": "search", "value": "err,]"},],}'
+        )
+        text = "Prose.\n\n" + _block(payload)
+        answer, insights = extract_insights(text, VOCAB)
+        assert answer == "Prose."
+        assert insights is not None
+        assert insights.highlight.nodes == ["10.0.0.5"]
+        assert insights.highlight.edges == [["10.0.0.5", "8.8.8.8"]]
+        assert insights.filter_intents[0].value == "err,]"
+
+    def test_bare_json_without_fence(self):
+        text = (
+            "Host 10.0.0.5 is chatty.\n\n"
+            '{"highlight": {"nodes": ["10.0.0.5"]}, '
+            '"filter_intents": [{"type": "ip", "side": "either", '
+            '"value": "10.0.0.5"}]}'
+        )
+        answer, insights = extract_insights(text, VOCAB)
+        assert answer == "Host 10.0.0.5 is chatty."
+        assert insights is not None
+        assert insights.highlight.nodes == ["10.0.0.5"]
+        assert insights.filter_intents[0].type == "ip"
+
+    def test_bare_json_last_object_wins(self):
+        first = '{"highlight": {"nodes": ["1.1.1.1"]}}'
+        second = '{"highlight": {"nodes": ["2.2.2.2"]}}'
+        text = f"Prose {first} then {second}"
+        answer, insights = extract_insights(text, VOCAB)
+        assert "2.2.2.2" not in answer
+        assert insights is not None
+        assert insights.highlight.nodes == ["2.2.2.2"]
+
+    def test_bare_truncated_json_stripped(self):
+        text = (
+            "Prose.\n\n"
+            '{"highlight": {"nodes": ["10.0.0.5"], "filter_inten'
+        )
+        answer, insights = extract_insights(text, VOCAB)
+        assert answer == "Prose."
+        assert insights is None
+
+    def test_unrelated_code_fence_untouched(self):
+        text = (
+            "Example:\n\n```python\nprint({'answer': 42})\n```\n\n"
+            "Done with **markdown**."
+        )
+        answer, insights = extract_insights(text, VOCAB)
         assert answer == text
         assert insights is None
 
@@ -407,3 +538,24 @@ class TestCallProviderHeadroom:
         )
         key_resolution.call_provider(resolved, [{"role": "user", "content": "hi"}])
         assert captured["max_tokens"] == 1500
+
+    def test_length_finish_reason_logged(self, monkeypatch, caplog):
+        from src.services.llm import openai_compat
+        from src.services.llm.types import LLMResult
+
+        def fake_ask(**kwargs):
+            return LLMResult(
+                text="ok", prompt_tokens=1, completion_tokens=1,
+                finish_reason="length",
+            )
+
+        monkeypatch.setattr(openai_compat, "ask", fake_ask)
+        resolved = key_resolution.ResolvedKey(
+            mode="enterprise", provider="openai", model="m", api_key="k"
+        )
+        with caplog.at_level("WARNING", logger="netvisor.key_resolution"):
+            result = key_resolution.call_provider(
+                resolved, [{"role": "user", "content": "hi"}]
+            )
+        assert result["text"] == "ok"
+        assert any("truncated" in r.message for r in caplog.records)

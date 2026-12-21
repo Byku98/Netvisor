@@ -35,7 +35,8 @@ export interface InsightsHighlight {
 
 /** One intent the backend could not map — surfaced to the user, never fatal. */
 export interface DroppedIntent {
-  intent: string;
+  /** Raw intent as emitted by the model (usually an object, echoed by the backend). */
+  intent: unknown;
   reason: string;
 }
 

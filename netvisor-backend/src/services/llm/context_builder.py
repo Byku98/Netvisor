@@ -68,8 +68,10 @@ INSIGHTS_PROMPT = (
     "vocabulary listed in the capture context; never invent names. Never "
     "force claims that no intent can express (anomalies, behavior patterns "
     "such as beaconing) into the block - keep them in the prose. Omit the "
-    "block entirely when nothing applies. The block must be strictly valid "
-    "JSON on its own."
+    "block entirely when nothing applies. Keep the block compact and place "
+    "it last: list at most 10-15 of the most salient nodes/edges and "
+    "intents (a shorter list is always preferred over a longer one). The "
+    "block must be complete and strictly valid JSON on its own."
 )
 
 SYSTEM_PROMPT = _BASE_PROMPT + INSIGHTS_PROMPT

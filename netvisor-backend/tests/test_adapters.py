@@ -59,6 +59,27 @@ class TestAdapters:
         assert result.text == "hello"
         assert result.prompt_tokens == 10
         assert result.completion_tokens == 5
+        assert result.finish_reason is None
+
+    def test_finish_reason_captured(self, adapter, monkeypatch):
+        if adapter is openai_compat:
+            body = {
+                "choices": [
+                    {"message": {"content": "cut"}, "finish_reason": "length"}
+                ],
+                "usage": {},
+            }
+            expected = "length"
+        else:
+            body = {
+                "content": [{"type": "text", "text": "cut"}],
+                "usage": {},
+                "stop_reason": "max_tokens",
+            }
+            expected = "max_tokens"
+        monkeypatch.setattr(adapter.httpx, "post", _mock_post(_json_response(200, body)))
+        result = adapter.ask(MESSAGES, model="m", api_key="k")
+        assert result.finish_reason == expected
 
     def test_invalid_key(self, adapter, monkeypatch):
         monkeypatch.setattr(

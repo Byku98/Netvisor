@@ -5,7 +5,17 @@ The model is prompt-instructed to end its reply with one fenced JSON block
 Graph Highlight (nodes/edges) plus proposed Filter Intents. Parsing is
 tolerant and best-effort per item:
 
-- absent or malformed block -> (text unchanged, None)
+- the fence is matched leniently (3+ backticks, optional spaces before the
+  tag, any tag case, missing newline after the fence) and trailing commas
+  in the JSON are tolerated;
+- bare/unfenced Insight JSON is found by a balanced, string-aware brace
+  scan (the LAST qualifying object wins);
+- a malformed or truncated Insight block (e.g. the model hit max_tokens
+  mid-JSON) is STRIPPED from the visible answer and yields insights=None;
+  a truncated object gets a light repair attempt (close an open string
+  and unbalanced brackets) before giving up. Raw JSON never leaks into
+  the answer;
+- absent block or unrelated code fences -> (text unchanged, None);
 - valid block -> the block is stripped from the prose and the structured
   Insight is returned; invalid intents are dropped and reported with a
   short reason so the UI can show partial success.
@@ -172,7 +182,21 @@ class Insights(BaseModel):
 
 # ── Fenced-block extraction ─────────────────────────────────────────────
 
-_FENCE_RE = re.compile(r"```(?:json)?[ \t]*\r?\n?(.*?)```", re.DOTALL | re.IGNORECASE)
+# Lenient fence: 3+ backticks (the closing fence must match the opening
+# count so a 4-backtick fence can wrap triple-backtick content), an optional
+# 'json' tag in any case with optional spaces/tabs around it, and an
+# optional newline before the body (models sometimes omit it). The \Z
+# alternative lets an UNTERMINATED fence (truncated reply) match the rest
+# of the text so the broken block can be stripped from the answer.
+_FENCE_RE = re.compile(
+    r"(?P<fence>`{3,})[ \t]*(?:json)?[ \t]*\r?\n?(?P<body>.*?)(?:(?P=fence)|\Z)",
+    re.DOTALL | re.IGNORECASE,
+)
+
+# A broken block only counts as an Insight block when it names one of the
+# Insight keys — unrelated malformed code fences (generic JSON examples,
+# python snippets) must stay untouched.
+_INSIGHT_KEY_RE = re.compile(r'"(?:highlight|filter_intents|insights)"\s*:')
 
 
 def extract_insights(
@@ -180,39 +204,246 @@ def extract_insights(
     protocol_vocab: Iterable[str] = (),
     capture_range: tuple[float | None, float | None] | None = None,
 ) -> tuple[str, Insights | None]:
-    """Parse the fenced Insight block from an LLM reply (ADR-0001).
+    """Parse the Insight block from an LLM reply (ADR-0001).
 
-    Returns (answer_md, insights). Tolerant by design: when no fenced
-    block parses to a recognizable Insight object, the text is returned
-    UNCHANGED with insights=None. On success the block is stripped from
-    the prose; an Insight with nothing actionable collapses to None.
+    Returns (answer_md, insights). Tolerant and best-effort by design:
+
+    - closed/truncated fenced blocks are tried last-first (relaxed fence);
+    - bare/unfenced Insight JSON is found by a balanced-brace scan (the
+      last qualifying object wins);
+    - a malformed or truncated Insight block is stripped from the visible
+      answer and yields insights=None — raw JSON never leaks into prose;
+    - when no Insight block is present the text is returned UNCHANGED
+      with insights=None; an Insight with nothing actionable collapses to
+      (cleaned, None).
 
     capture_range is the capture's (start, end) in epoch seconds (either
     side may be None = unknown) — used to validate time-intent anchors.
     """
     vocab = {v.casefold(): v for v in protocol_vocab}
-    for match in reversed(list(_FENCE_RE.finditer(text))):
-        try:
-            obj = json.loads(match.group(1).strip())
-        except ValueError:  # includes json.JSONDecodeError — malformed block
-            continue
-        if not isinstance(obj, dict):
-            continue
-        inner = obj.get("insights")
-        if isinstance(inner, dict):  # tolerate an {"insights": {...}} wrapper
-            obj = inner
-        if "highlight" not in obj and "filter_intents" not in obj:
-            continue  # some other JSON block — leave the prose alone
-        try:
-            insights = _parse_insight_object(obj, vocab, capture_range)
-        except Exception as e:  # noqa: BLE001 — parsing must never be fatal
-            log.warning("Insight block parse failed: %s", e)
+    fence_matches = list(_FENCE_RE.finditer(text))
+
+    for match in reversed(fence_matches):
+        kind, obj = _decode_insight_body(match.group("body"))
+        if kind == "ignore":
             continue
         cleaned = _strip_span(text, match.start(), match.end())
-        if _is_empty(insights):
-            return cleaned, None
-        return cleaned, insights
+        return _finish(cleaned, kind, obj, vocab, capture_range)
+
+    # No fenced Insight block: look for bare/unfenced JSON objects. Spans
+    # inside any fenced block are skipped so unrelated code fences stay
+    # intact (e.g. an example snippet inside ```python ... ```).
+    fence_spans = [(m.start(), m.end()) for m in fence_matches]
+    for start, end in reversed(_iter_json_objects(text)):
+        if any(s <= start < e for s, e in fence_spans):
+            continue
+        kind, obj = _decode_insight_body(text[start:end])
+        if kind == "ignore":
+            continue
+        cleaned = _strip_span(text, start, end)
+        return _finish(cleaned, kind, obj, vocab, capture_range)
+
     return text, None
+
+
+def _finish(
+    cleaned: str,
+    kind: str,
+    obj: dict | None,
+    vocab: dict[str, str],
+    capture_range: tuple[float | None, float | None] | None,
+) -> tuple[str, Insights | None]:
+    """Validate a decoded Insight object (or drop a broken block's payload)."""
+    if kind == "malformed" or obj is None:
+        log.warning("Stripped malformed/truncated Insight JSON from LLM reply")
+        return cleaned, None
+    try:
+        insights = _parse_insight_object(obj, vocab, capture_range)
+    except Exception as e:  # noqa: BLE001 — parsing must never be fatal
+        log.warning("Insight block parse failed: %s", e)
+        return cleaned, None
+    if _is_empty(insights):
+        return cleaned, None
+    return cleaned, insights
+
+
+def _decode_insight_body(body: str) -> tuple[str, dict | None]:
+    """Classify a candidate block body as ('ignore'|'ok'|'malformed', obj).
+
+    'ok' is a recognized Insight object (trailing commas and light
+    truncation repair tolerated). 'malformed' is clearly an Insight JSON
+    block that could not be salvaged and must be stripped from the prose.
+    'ignore' is anything else — leave the prose untouched.
+    """
+    stripped = body.strip()
+    if not stripped.startswith("{"):
+        return "ignore", None
+    parsed = _loads_tolerant(stripped)
+    if parsed is not None:
+        obj = _unwrap_insight(parsed)
+        return ("ok", obj) if obj is not None else ("ignore", None)
+    if not _INSIGHT_KEY_RE.search(stripped):
+        return "ignore", None
+    repaired = _repair_truncated_json(stripped)
+    if repaired is not None:
+        parsed = _loads_tolerant(repaired)
+        obj = _unwrap_insight(parsed) if parsed is not None else None
+        if obj is not None:
+            return "ok", obj
+    return "malformed", None
+
+
+def _unwrap_insight(obj: dict | None) -> dict | None:
+    """Unwrap {"insights": {...}} and require a recognizable Insight object."""
+    if not isinstance(obj, dict):
+        return None
+    inner = obj.get("insights")
+    if isinstance(inner, dict):  # tolerate an {"insights": {...}} wrapper
+        obj = inner
+    if "highlight" not in obj and "filter_intents" not in obj:
+        return None
+    return obj
+
+
+def _loads_tolerant(text: str) -> dict | None:
+    """json.loads with trailing-comma tolerance; None when unparseable."""
+    for candidate in (text, _remove_trailing_commas(text)):
+        try:
+            obj = json.loads(candidate)
+        except ValueError:  # includes json.JSONDecodeError
+            continue
+        return obj if isinstance(obj, dict) else None
+    return None
+
+
+def _remove_trailing_commas(text: str) -> str:
+    """Drop commas directly before '}' or ']' outside JSON strings."""
+    out: list[str] = []
+    in_string = False
+    escape = False
+    n = len(text)
+    for i, ch in enumerate(text):
+        if in_string:
+            out.append(ch)
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+            out.append(ch)
+        elif ch == ",":
+            j = i + 1
+            while j < n and text[j] in " \t\r\n":
+                j += 1
+            if j < n and text[j] in "}]":
+                continue  # trailing comma — drop it
+            out.append(ch)
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _repair_truncated_json(text: str) -> str | None:
+    """Light repair for JSON cut off mid-value (e.g. max_tokens truncation).
+
+    Closes an open string, appends the missing closing brackets in reverse
+    order, and strips trailing commas. Returns None when the text is not
+    unbalanced in a repairable way (the caller still json.loads the result,
+    so a failed repair can never produce invalid data).
+    """
+    if not text.startswith("{"):
+        return None
+    out: list[str] = []
+    stack: list[str] = []
+    in_string = False
+    escape = False
+    for ch in text:
+        out.append(ch)
+        if in_string:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_string = False
+        elif ch == '"':
+            in_string = True
+        elif ch == "{":
+            stack.append("}")
+        elif ch == "[":
+            stack.append("]")
+        elif ch in "}]" and stack:
+            stack.pop()
+    if not stack and not in_string:
+        return None
+    if in_string:
+        if escape:
+            out.pop()  # drop the dangling escape backslash
+        out.append('"')
+    out.extend(reversed(stack))
+    return _remove_trailing_commas("".join(out))
+
+
+def _iter_json_objects(text: str) -> list[tuple[int, int]]:
+    """Balanced, string-aware top-level JSON object spans in free text.
+
+    An unterminated trailing object (truncated reply) yields the span from
+    its opening brace to the end of the text when Insight keys appear in
+    it; prose braces that never close are skipped.
+    """
+    spans: list[tuple[int, int]] = []
+    n = len(text)
+    i = 0
+    while i < n:
+        start = text.find("{", i)
+        if start == -1:
+            break
+        # A JSON object starts with '{' then optional whitespace then '"'
+        # (a key) or '}' (an empty object).
+        k = start + 1
+        while k < n and text[k] in " \t\r\n":
+            k += 1
+        if k >= n or text[k] not in ('"', "}"):
+            i = start + 1
+            continue
+        depth = 0
+        in_string = False
+        escape = False
+        j = start
+        closed = False
+        while j < n:
+            ch = text[j]
+            if in_string:
+                if escape:
+                    escape = False
+                elif ch == "\\":
+                    escape = True
+                elif ch == '"':
+                    in_string = False
+            elif ch == '"':
+                in_string = True
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    closed = True
+                    j += 1
+                    break
+            j += 1
+        if closed:
+            spans.append((start, j))
+            i = j
+        elif _INSIGHT_KEY_RE.search(text, start):
+            spans.append((start, n))
+            break
+        else:
+            i = start + 1
+    return spans
 
 
 def _parse_insight_object(

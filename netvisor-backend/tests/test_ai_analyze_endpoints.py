@@ -242,6 +242,26 @@ class TestAnalyzeSession:
             {"type": "ip", "side": "src", "value": "10.0.0.5"}
         ]
 
+    def test_truncated_insight_block_stripped(self, client, user, synthetic_session, monkeypatch):
+        _, token = user
+        session, _ = synthetic_session
+        _with_engine(monkeypatch, "scapy")
+        monkeypatch.setattr(settings, "llm_api_key", "sk-enterprise")
+        text = (
+            "**Findings**\n\n```json\n"
+            '{"highlight": {"nodes": ["10.0.0.5"], "filter_inten'
+        )
+
+        def fake(resolved, messages):
+            return {"text": text, "prompt_tokens": 10, "completion_tokens": 5}
+
+        monkeypatch.setattr(key_resolution, "call_provider", fake)
+        resp = _post(client, f"/api/sessions/{session.id}/analyze", token)
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["answer_md"] == "**Findings**"
+        assert data["insights"] is None
+
     def test_unauthenticated_401(self, client, synthetic_session):
         session, _ = synthetic_session
         resp = _post(client, f"/api/sessions/{session.id}/analyze")
