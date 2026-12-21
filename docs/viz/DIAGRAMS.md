@@ -37,7 +37,7 @@ Edit the JSON, then regenerate with this project's `project-viz` renderer.
 
 ## 1. Scope &amp; implementation
 
-*v1.18.0: AI analysis (#45) and external database (#2-#4) shipped — all scope items implemented; hardening round (#59 #64 #77 #78 #82 #84) landed; #43 shipped 2026-12-21 (Sanding the Edges): analysis=retransmissions filter + Errors / retransmissions preset; remaining work parked in the 2027 milestone*
+*v1.18.0: AI analysis (#45) and external database (#2-#4) shipped — all scope items implemented; hardening round (#59 #64 #77 #78 #82 #84) landed; #43 shipped 2026-12-21 (Sanding the Edges): analysis=retransmissions filter + Errors / retransmissions preset; #91 shipped 2026-12-21: new_hosts_window_s computed frame-set filter + New hosts preset (30 s window); remaining work parked in the 2027 milestone*
 
 ![Scope &amp; implementation](svg/01-scope-implementation.svg)
 <details><summary>Mermaid source</summary>
@@ -59,7 +59,7 @@ flowchart TB
     TOP["Topology graph"]
     PKT["Packet table<br/>search · drill-down · streams"]
     EXP["Session export<br/>owner-only pcap download"]
-    FIL["Filter stack<br/>scope · IP · port · protocols · flags · time · analysis (retransmissions)"]
+    FIL["Filter stack<br/>scope · IP · port · protocols · flags · time · analysis (retransmissions) · new hosts"]
   end
   subgraph S3["AI layer"]
     direction LR
@@ -197,7 +197,7 @@ flowchart TB
 
 ## 5. Process: packet filtering &amp; search
 
-*both engines must stay identical — protocol= labels are port-table-based on both engines (#82); unknown labels match nothing; #43: analysis= is one shared computed TCP retransmission frame-set detector (tshark frame.number clause, scapy precomputed set); quick-filter preset Errors / retransmissions*
+*both engines must stay identical — protocol= labels are port-table-based on both engines (#82); unknown labels match nothing; #43: analysis= is one shared computed TCP retransmission frame-set detector (tshark frame.number clause, scapy precomputed set); quick-filter preset Errors / retransmissions; #91: shared computed frame-set layer also serves new_hosts_window_s (first-seen window; different computed filters AND/intersect; wired to tshark frame.number set clause and scapy precomputed frame set); quick-filter preset New hosts (30 s window)*
 
 ![Process: packet filtering &amp; search](svg/05-packet-filtering-search.svg)
 <details><summary>Mermaid source</summary>
@@ -210,7 +210,7 @@ flowchart TB
   API --> SAN["search_terms sanitizer<br/>strip quotes caret whitespace"]
   API --> FLAGS["parse_flag_filter — AND semantics"]
   API --> IPF["parse_ip_filter — octet prefix"]
-  API --> ANALYSIS["analysis= validator<br/>shared TCP retransmission detector"]
+  API --> ANALYSIS["computed frame-set filters<br/>analysis= TCP retransmission detector · new_hosts_window_s first-seen window (AND/intersect)"]
   API --> DISP{"Engine dispatch<br/>NETVISOR_PACKET_SOURCE"}
   DISP -->|"tshark available"| TS["Build display filter<br/>version-aware WSRE<br/>protocol= labels from shared port table"]
   DISP -->|"fallback"| SC["Python filtering<br/>scapy packets"]

@@ -50,7 +50,8 @@ Work on `fix/`, `ux/`, `feat/` or `refactor/` branches — one logical change pe
 
 Cross-references tracked in the backend index:
 #41 (formatBytes consolidation + CapturePage split), #45 (analyze/explain-packet
-endpoints + FE counterparts). #43 (retransmissions quick filter) is done.
+endpoints + FE counterparts). #43 (retransmissions) and #91 (New hosts quick
+filter, merged 3152a12) are done.
 
 ## Done (shipped — full stories in session logs + CHANGELOG)
 

@@ -3,6 +3,27 @@
 Running log of work sessions for the NetVisor backend.
 Read this file at the start of every session for context.
 
+## 2026-12-21 (addendum) — #91 new-hosts filter shipped; Sanding the Edges now only #56
+
+- **#91** merged `3152a12` after gate PASS (full backend 1117 passed,
+  ruff clean, FE 41 tests): `new_hosts_window_s` positive float seconds on
+  `/packets` + `/packets/endpoints` — a host is new for W s after its first
+  packet (inclusive `<=`), matches packets with at least one endpoint still
+  in its window (catches late joiners anywhere). Shared computed frame-set
+  layer `computed_frames.py` + `new_hosts.py` (AND/intersection with
+  `analysis=`), cached per-host first-seen map, tshark frame.number clause
+  + scapy precomputed set; tshark packet/endpoints rows now also carry
+  IPv6 addresses for parity. 400 on invalid; contract/README synced; FE
+  "New hosts" recipe (30 s) through api/store/App/PacketTable/PacketList/
+  filter count + EN/PL i18n + vitest.
+- **Provider hiccup:** subagent runs failed twice with upstream
+  "Endpoint is unavailable" — the second run had completed the backend
+  work+tests before dropping mid-report; verified (full suite 1117 passed,
+  ruff) and committed by orchestrator instead of re-running.
+- **Sanding the Edges remaining:** #56 only (FE UX polish cluster — needs
+  scoping). Diagrams 01/05 refreshed for #91. Unreleased since v1.18.0:
+  #37 #31 #40 #43a #91 #92.
+
 ## 2026-12-21 — Sanding the Edges batch: #37 #31 #40 #43a #92 shipped; #91 split; #43b/#56 remain
 
 - **Session constraint (user):** on another network — **NO local k3s cluster

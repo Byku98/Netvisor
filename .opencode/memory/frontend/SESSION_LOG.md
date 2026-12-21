@@ -13,6 +13,22 @@ and never interpret a "disappeared feature" as lost work before checking
 `git branch --show-current`.
 ---
 
+## 2026-12-21 (addendum) — #91 FE: "New hosts" quick filter (30 s window)
+
+> Backend-owned orchestration session; full story in the BE session log.
+
+- **Done.** #91 `3152a12`: `newHostsWindowS` in `filters` (default null),
+  threaded through `fetchPackets`/`fetchPacketEndpoints` (`new_hosts_window_s`),
+  App graph pruning, PacketTable, PacketList, `activeFilterCount`; "New
+  hosts" recipe (UserPlus, toggles 30 <-> null, expression
+  `new_hosts_window_s == 30`, trashcan/clear-all/badge); EN/PL
+  `presetNewHosts*` copy polished; TopologyFilters/ui-store/use-graph-state
+  vitest extended (41 tests total).
+- **Verification.** tsc 0, vitest 41 passed (10 files), vite build clean;
+  reviewer PASS/PASS-WITH-NOTES; backend 1117 passed.
+- **Next.** Sanding the Edges remaining: #56 (FE UX polish cluster — needs
+  scoping).
+
 ## 2026-12-21 — Sanding the Edges FE: #40 + #43a filter UI + #92 P1 node packet list fixed
 
 > Backend-owned orchestration session; the full batch story (5 issues, gates,
