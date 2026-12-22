@@ -2,6 +2,27 @@
 
 All notable changes to NetVisor. Format: keep-a-changelog; semver tags.
 
+## v1.19.1 — 2026-12-22
+
+> **DATABASE MIGRATIONS**: none.
+>
+> **VERSION COUPLING**: unchanged — no capture-agent changes (existing agents
+> pair cleanly).
+>
+> **RELEASE STATUS**: bugfix — failed single-file PCAP uploads no longer
+> leave orphaned files in the content-addressed store.
+
+### Fixed
+
+- **Failed single-file PCAP uploads leave orphaned blobs in pcapstore (#101)**:
+  single-file uploads now parse the uploaded bytes from memory before writing
+  the content-addressed blob, so corrupt, empty or zero-packet captures return
+  the same 400 errors without leaving an orphaned blob behind (on Windows the
+  previous write-then-parse path could not unlink the blob because scapy's
+  failed `PcapReader` held the file handle). Regression tests cover corrupt,
+  empty and zero-IP-packet uploads; no session row, cookie or topology file is
+  created on failure.
+
 ## v1.19.0 — 2026-12-21
 
 > **DATABASE MIGRATIONS**: none.
