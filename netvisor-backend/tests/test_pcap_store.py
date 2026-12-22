@@ -11,7 +11,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from scapy.all import IP, UDP, Ether, PcapWriter, Raw
+from scapy.all import IP, UDP, Ether, PcapNgWriter, PcapWriter, Raw
 
 from src.auth.jwt import create_access_token
 from src.config import settings
@@ -322,6 +322,62 @@ class TestSingleFileBlob:
         row = _db_row(db, resp.json()["sessionId"])
         assert Path(row.pcap_path).name == f"{pcap_store.blob_key(_sha(data))}.pcap"
         assert Path(row.pcap_path).read_bytes() == data
+
+
+class TestFailedSingleFileUploadNoOrphan:
+    """Failed single-file uploads leave NO blob/session/topology (issue #101).
+
+    The single-file path parses the upload from memory before writing the
+    content-addressed blob, so corrupt / empty / zero-IP uploads never
+    touch the store (on Windows a failed PcapReader also leaks its file
+    handle and would block unlinking an already-written blob).
+    """
+
+    def _assert_clean_400(self, client, user, db, filename, data, detail_part):
+        _, token = user
+        ck = _sha(data)
+        blob = pcap_store.blob_path(ck, Path(filename).suffix.lower())
+        topo_before = (
+            set(settings.topology_dir.iterdir()) if settings.topology_dir.exists() else set()
+        )
+        resp = _upload(client, [(filename, data)], cookies=auth_cookie(token))
+        assert resp.status_code == 400
+        assert detail_part in resp.json()["detail"]
+        assert not blob.exists()
+        if settings.pcapstore_dir.exists():
+            assert _blobs_for(ck) == []
+        row = db.query(SessionModel).filter(SessionModel.file_checksum == ck).first()
+        assert row is None
+        topo_after = (
+            set(settings.topology_dir.iterdir()) if settings.topology_dir.exists() else set()
+        )
+        assert topo_after == topo_before
+
+    def test_corrupt_bytes_no_blob_left(self, client, user, db):
+        self._assert_clean_400(
+            client, user, db, "corrupt.pcap", b"not a pcap at all", "Failed to parse PCAP"
+        )
+
+    def test_empty_file_no_blob_left(self, client, user, db):
+        self._assert_clean_400(
+            client, user, db, "empty.pcap", b"", "Failed to parse PCAP"
+        )
+
+    def test_zero_ip_packets_no_blob_left(self, client, user, db, tmp_path):
+        p = tmp_path / "nonip.pcapng"
+        writer = PcapNgWriter(str(p))
+        try:
+            writer.write(Ether() / Raw(b"no-ip-frame"))
+        finally:
+            writer.close()
+        self._assert_clean_400(
+            client,
+            user,
+            db,
+            "nonip.pcapng",
+            p.read_bytes(),
+            "No IP packets found in capture file",
+        )
 
 
 class TestAnonExpiryGC:

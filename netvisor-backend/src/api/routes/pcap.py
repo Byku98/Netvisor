@@ -231,34 +231,30 @@ async def upload_pcap(
             # Blob miss (or corrupt-blob fallback): run the full pipeline and
             # write the result to the blob path.
             if len(files) == 1:
-                # Single file: original bytes saved as-is, no merge pass
+                # Single file: parse FROM MEMORY before writing the blob —
+                # a failed parse (corrupt/empty file) must never leave a blob
+                # on disk. On Windows a failed PcapReader also leaks its file
+                # handle, so a written-then-failed blob could not be unlinked.
                 try:
-                    pcap_store.write_blob(file_checksum, contents[0], ext=blob_ext)
-                except Exception as e:
-                    raise HTTPException(
-                        status_code=500, detail=f"Failed to save file: {e}"
-                    ) from None
+                    try:
+                        raw_packets = parse_pcap_bytes(contents[0])
+                    except Exception as e:
+                        raise HTTPException(
+                            status_code=400, detail=f"Failed to parse PCAP: {e}"
+                        ) from None
+                    if not raw_packets:
+                        raise HTTPException(
+                            status_code=400, detail="No IP packets found in capture file"
+                        )
+
+                    try:
+                        pcap_store.write_blob(file_checksum, contents[0], ext=blob_ext)
+                    except Exception as e:
+                        raise HTTPException(
+                            status_code=500, detail=f"Failed to save file: {e}"
+                        ) from None
                 finally:
                     files[0].file.close()
-
-                try:
-                    raw_packets = parse_pcap(blob_path)
-                except Exception as e:
-                    # scapy's PcapReader leaks the file handle when __enter__ fails
-                    # ("Not a supported capture file"). On Windows the open handle
-                    # makes unlink raise PermissionError (WinError 32); suppress it
-                    # so the original 400 always survives.
-                    with contextlib.suppress(OSError):
-                        blob_path.unlink(missing_ok=True)
-                    raise HTTPException(
-                        status_code=400, detail=f"Failed to parse PCAP: {e}"
-                    ) from None
-
-                if not raw_packets:
-                    blob_path.unlink(missing_ok=True)
-                    raise HTTPException(
-                        status_code=400, detail="No IP packets found in capture file"
-                    )
             else:
                 # Multi-file: deep-parse each file FROM MEMORY first (all-or-
                 # nothing, 400 names the failing file — nothing is written to
