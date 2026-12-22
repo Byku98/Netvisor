@@ -13,6 +13,25 @@ and never interpret a "disappeared feature" as lost work before checking
 `git branch --show-current`.
 ---
 
+## 2026-12-22 — Branch cleanup: 103 merged remote refs deleted; remote branches now deleted at squash-merge
+
+- **Cleanup.** Audited all 103 `origin/*` work branches: every one was
+  already merged into `main` (90 by ancestry / exact squash patch-id; 13
+  patch mismatches confirmed merged under issue commits because the squash
+  included review fixes; 3 partials merged too). Zero unmerged parked
+  branches existed on origin (#58 `feature/packet-decryption` was already
+  reset to main tip, 0 ahead). Deleted all 103 remote refs + pruned; origin
+  now holds only `main` (verified via `git branch -r` and GitHub branches API).
+- **Convention updated (2026-12-22).** After squash-merge delete the branch
+  locally AND on origin (`git push origin --delete <name>`); origin holds
+  only `main` + intentionally parked branches under `parked/<name>`.
+  Docs synced: `AGENTS.md`, `.opencode/knowledge/workflows/workflows-gotchas.md`,
+  `.opencode/agents/netvisor.md`, frontend TODO operational rule,
+  `.opencode/command/release.md` bookkeeping. Supersedes the legacy
+  `archive/<category>/<name>` / "never delete merged branches" rules.
+- **Branch state.** Docs-only branch `docs/branch-lifecycle-prune`
+  squash-merged to `main`; local + remote branch deleted after merge.
+
 ## 2026-12-21 (addendum 5) — #100 insight parsing FE fix + v1.19.0 SHIPPED on demo
 
 > Backend-owned orchestration session; full story in the BE session log.

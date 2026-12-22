@@ -49,15 +49,25 @@ The backend exposes `POST /api/pcap/upload` which returns Cytoscape-compatible J
   - `refactor/` — code restructuring without behavior change
   - `docs/` — documentation-only work
   - One logical change per branch. Squash-merge to `main`.
-- **Push work branches to origin at creation** — cheap backup, keeps the
-  branch reachable on GitHub (it is the permanent record for multi-commit
-  branches), and keeps work continuous across machines.
-- **After a squash-merge, DELETE the local branch** (2026-12-13, replaces
-  the old archive-renaming convention). A squash-merge carries the
-  branch's full content into the single main commit — the branch has no
-  residual value. The permanent records are: main's history, the pushed
-  branch refs on origin, GitHub issues, and the session logs. Remote
-  branches are never force-pushed or deleted behind a running review.
+- **Push work branches to origin at creation** — cheap backup and keeps work
+  continuous across machines while it is in flight.
+- **After a squash-merge, DELETE the branch — local AND remote**
+  (2026-12-22, supersedes "keep remote refs as permanent record"). A
+  squash-merge carries the branch's full content into the single main
+  commit — the branch has no residual value. Run
+  `git push origin --delete <name>` right after pushing the squash commit,
+  so origin holds only `main` (plus `parked/*`, below). The permanent
+  records are: main's history, GitHub issues, and the session logs.
+  Remote branches are never force-pushed and never deleted while a PR or
+  review is in flight.
+- **Parked (unmerged) work** stays on origin under a tidy `parked/`
+  namespace (`parked/<original-name>`), never under a normal work prefix;
+  move it back to its original prefix when work resumes. Parked branches
+  hold the only copy of unmerged content — delete only on the user's OK.
+- **Stale-branch audit before pruning:** squash-merges are not
+  ancestry-merged, so `git branch --merged` under-reports. Confirm each
+  branch's cumulative diff patch appears on `main` (or that its commits
+  are accounted for by merged issue work) before deleting.
 - **Pre-merge review gate:** every squash-merge to `main` runs the `code-review` skill on the branch diff first (per-project reviewer subagent — the skill is shared, the reviewer is per-repo). Findings are addressed or explicitly waived by the user. Docs-only commits are exempt. Details: `.opencode/knowledge/workflows/workflows-gotchas.md`.
 - Test data (`data/`, `*.pcapng`, cookies) must never be committed.
 

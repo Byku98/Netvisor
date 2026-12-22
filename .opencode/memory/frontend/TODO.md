@@ -18,7 +18,9 @@ Work on `fix/`, `ux/`, `feat/` or `refactor/` branches — one logical change pe
   (applies to the v1.16.0 push/release carrying the rebuilt agent binary).
 - Branch naming prefixes (`fix/`, `ux/`, `feat/`, `refactor/`, `docs/`),
   one logical change per branch, squash-merge to `main`, push work branches
-  at creation, delete local branch after squash-merge (AGENTS.md).
+  at creation, delete local AND remote branch after squash-merge
+  (`git push origin --delete <name>`); parked unmerged work lives under
+  `parked/<name>` on origin (AGENTS.md, 2026-12-22).
 - **DEMO-ONLY analytics (user decision 2026-11-27):** GA4 tracking runs ONLY
   on the public demo (netvisor.tomaszbyczek.pl); self-hosted/Docker
   deployments get NO tracking — no ID or variable mention in the repo,

@@ -2,8 +2,14 @@
 
 ## Git workflow
 - Branch prefixes: fix/ ux/ feat/ refactor/ docs/ — one logical change per branch
-- Squash-merge to main; NEVER delete merged branches (local or remote)
-- Finished work: rename local branch to `archive/<category>/<name>`; remotes untouched
+- Squash-merge to main; push work branches at creation
+- After squash-merge: delete the branch locally AND on origin
+  (`git push origin --delete <name>`) — origin keeps only main + parked/*
+  (2026-12-22, supersedes the archive/<category>/<name> convention)
+- Parked unmerged work: keep on origin under `parked/<original-name>`;
+  it is the only copy of that work — delete only on the user's OK
+- Stale-branch audit: squash-merges are not ancestry-merged — verify the
+  cumulative diff patch is on main before deleting stale refs
 - Commit style: conventional (feat/fix/chore/docs/refactor)
 - Pre-merge code-review gate (mandatory, since 2026-12-03): NO squash-merge to
   main without running the `code-review` skill (mattpolloc: Standards + Spec

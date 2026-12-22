@@ -87,8 +87,9 @@ Before committing the approved changelog, do these two checks on the same
   present = new backend confirmed live).
 - GitHub Release URL (gh release view vX.Y.Z --json url).
 - Remind: eyeball the site (upload badge should show the real limit).
-- Bookkeeping: list branches eligible for `archive/<category>/<name>` rename
-  (merged, not yet archived) — rename them after user confirms prod looks good.
+- Bookkeeping: check origin has no leftover merged work branches
+  (`git branch -r` shows only `main` plus intentionally `parked/*` refs);
+  merged branches are deleted at squash-merge - no archive rename.
 
 ## 6. Report (on failure)
 

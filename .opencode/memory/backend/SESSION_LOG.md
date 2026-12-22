@@ -3,6 +3,35 @@
 Running log of work sessions for the NetVisor backend.
 Read this file at the start of every session for context.
 
+## 2026-12-22 — Branch cleanup: 103 merged remote refs deleted; remote branches now deleted at squash-merge
+
+- **Cleanup.** Audited all 103 `origin/*` work branches: every one was
+  already merged into `main` (90 by ancestry / exact squash patch-id; 13
+  patch mismatches confirmed merged under issue commits because the squash
+  included review fixes: `feat/capture-agent` `873bdff`,
+  `feat/capture-mission-service` `63c62fe`, `feat/ai-analyze-ui` `cbea7fe`,
+  `feat/env-parametrization` `f13fa65`, `feat/host-classification-m1-m2`
+  `241f500`, `feat/traffic-weight-view` `5e60903`, `fix/loopback-self-edge`
+  `c294f89`, `fix/mission-stop-reliability` `8e0023a`,
+  `fix/offer-never-dispatched-detail` `0bbffba`, `ux/filters-apply-mode`
+  `12643e1`, `ux/node-collision-spacing` `159e133`,
+  `ux/zoom-smooth-center` `7eaecd1`, `feat/capture-live-ui` `46de066`;
+  partials `archive/fix/bpf-ja-offset` `8f5cf05`, `refactor/pytest-speed`
+  `9878a9d`, `feature/graph-ux-tcp-stream` `ad27f0e`). Zero unmerged
+  parked branches existed on origin (#58 `feature/packet-decryption` was
+  already reset to main tip, 0 ahead). Deleted all 103 remote refs +
+  pruned; origin now holds only `main` (verified via GitHub branches API).
+- **Convention updated (2026-12-22).** After squash-merge delete the branch
+  locally AND on origin (`git push origin --delete <name>`); origin holds
+  only `main` + intentionally parked branches under `parked/<name>`;
+  stale-branch audits compare cumulative diff patch-ids against `main`.
+  Docs synced: `AGENTS.md`, `.opencode/knowledge/workflows/workflows-gotchas.md`,
+  `.opencode/agents/netvisor.md`, frontend TODO operational rule,
+  `.opencode/command/release.md` bookkeeping. Supersedes the legacy
+  `archive/<category>/<name>` / "never delete merged branches" rules.
+- **Branch state.** Docs-only branch `docs/branch-lifecycle-prune`
+  squash-merged to `main`; local + remote branch deleted after merge.
+
 ## 2026-12-21 (addendum 5) — v1.19.0 SHIPPED + live on demo; #100 highlight parsing fix; close-out
 
 - **#100** merged `9387376` after gate PASS/PASS-WITH-NOTES: robust

@@ -21,7 +21,8 @@ yourself — delegate to the specialist subagents.
    `explorer` (read-only research BEFORE implementing — saves implementer context),
    `reviewer` (independent quality check AFTER implementing).
 4. **Conventions**: branch prefixes (fix/ux/feat/refactor/docs), squash-merge to
-   main, never delete merged branches, archive/<category>/<name> when done.
+   main, delete the branch locally and on origin after squash-merge; parked
+   unmerged work lives under `parked/<name>` on origin.
    Full rules: AGENTS.md + .opencode/knowledge/workflows/workflows-gotchas.md.
 5. **Memory**: at session end, append a session-log entry (newest first) and update
    the TODO.md files. Cross-session state lives there — not in your head.
