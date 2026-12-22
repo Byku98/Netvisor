@@ -13,6 +13,21 @@ and never interpret a "disappeared feature" as lost work before checking
 `git branch --show-current`.
 ---
 
+## 2026-12-22 (addendum) — v1.19.1 released (#101 backend-only fix), demo serves 1.19.1
+
+> Backend-owned orchestration session; full story in the BE session log.
+
+- **Done.** Release commit `2cc908a` (`CHANGELOG.md` v1.19.1 +
+  `APP_VERSION = "1.19.1"`), tag `v1.19.1` pushed after user OK. Run
+  51153164814: Gates ✓ (FE tsc + vitest included), Build ✓, GitHub
+  Release ✓, FTP deploy ✓, Docker push ✓; Smoke test still in progress
+  at close (direct `/backend/api/config` probe returned `1.19.1` after
+  the panel restart). No frontend code changes; frontend rebuilt and
+  redeployed. No migrations, no agent binary change.
+- **Branch state.** `main` @ `2cc908a`, pushed; origin holds `main` + tags.
+- **Next.** Confirm Smoke green on run 51153164814; #62 GA4 Realtime
+  check; boot `/config` retry candidate needs priority.
+
 ## 2026-12-22 — Triage/demo QA; #55 QA complete + closed; #101 backend blob fix; #58 narrowed to TLS keylog
 
 > Backend-owned orchestration session; full story in the BE session log.

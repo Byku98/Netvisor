@@ -36,6 +36,14 @@
 
 ## Release status
 
+- **v1.19.1 SHIPPED 2026-12-22** — tag `v1.19.1` on release commit `2cc908a`
+  (`chore(release): v1.19.1 - #101 orphaned upload blob fix`). Content:
+  #101 only (single-file PCAP uploads parse from memory before
+  `write_blob`, no orphaned blobs on Windows). No migrations, no agent
+  binary change, no FE code change. Pipeline run 51153164814: Gates/Build/
+  GitHub Release/FTP/Docker ✓; Smoke (health + config) was still running at
+  session close — direct probe returned `version: "1.19.1"` on prod after
+  the manual panel restart. DockerHub `latest` pushed 1.19.1.
 - **v1.19.0 SHIPPED 2026-12-21** — tag on `7699dfe` (release commit `cd8402a` + CI-compat parity test fix); run 50837925342 ALL GREEN (Gates/Build/GitHub Release/Docker/FTP/Smoke); prod confirmed `1.19.0` after the manual panel restart. Content: Sanding the Edges + AI chat/analysis UX + capture UX — #31 #37 #39 #40 #43 #53 #91 #92 #93 #94 #95 #96 #98 #99 #100 + README/CHANGELOG/contract/diagram refreshes. No migrations. **VERSION COUPLING:** capture-agent binary changed (#39 hello hostname, additive/backward compatible) — ship updated agents alongside NetVisor. DockerHub `latest` pushed 1.19.0. First tag run failed Gates on a tshark-version-dependent oracle assertion; fixed in `7699dfe` and tag re-pointed. Epics #68/#69 closed; #56/#97 closed per user; #58/#55 confirmed 2027.
 - **v1.16.4 SHIPPED 2026-12-16/17** — content: #32 per-host stop,
   #52 read-only manifest UI, capture page UX rounds. Release had TWO
@@ -121,7 +129,7 @@
 - [x] #49 — Host classification M1 hostname evidence + M2 trust tooltips — BACKEND+SCHEMA Done (merged 241f500 2026-12-17 after gate: 721 passed/91 skipped, tsc clean; delta-fingerprint correctness fix in gate round; evidence fold capped at fold site). FE '?' tooltip slice in flight (ux/host-tooltips)
 - [x] #50 — MCP cleanup backlog: rotate bearer token + bridge startup task (Closed as NOT PLANNED 2026-12-17 — replaced by a credential audit: NO prod credentials in git history verified — only .env.example ever tracked, 10-secret.yaml REPLACE_ME placeholders in all revisions, no PAT/private-key patterns in any diff)
 - [x] #51 — Supergateway bridge resilience + minipc network stability (Closed as NOT PLANNED 2026-12-17 — dropped from The Attic by user)
-- [ ] #62 — User actions pending on prod/demo (umbrella: encryption key, Docker pull-run, prod verifications, demo triage 2026-12-22 — GA4/config 200/adblock/Realtime; follow-up candidates not filed: boot `/config` retry on 429/5xx/network errors, #101 reviewer notes) (needs-triage)
+- [ ] #62 — User actions pending on prod/demo (umbrella: encryption key, Docker pull-run, prod verifications, demo triage 2026-12-22 — GA4/config 200/adblock/Realtime; v1.19.1 shipped 2026-12-22, confirm release-run 51153164814 Smoke job green; follow-up candidates not filed: boot `/config` retry on 429/5xx/network errors, #101 reviewer notes) (needs-triage)
 - [x] #5 — DELETE /api/sessions/{id} had no auth (Done — merged d3f1502, closed 2026-12-14)
 
 ### Vendor PoC package 2026-12-14 (v1.15.0 acceptance test — 7 new issues, sub-issues of epic #68)

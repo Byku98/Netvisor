@@ -65,6 +65,7 @@ filter, merged 3152a12) are done.
 
 ## Done (shipped — full stories in session logs + CHANGELOG)
 
+- [x] v1.19.1 SHIPPED 2026-12-22 (`2cc908a`, tag `v1.19.1`) — backend-only bugfix release for #101 (orphaned upload blobs); frontend rebuilt/redeployed with no FE code change; no migrations; demo serves 1.19.1 after manual panel restart. Run 51153164814: Gates/Build/Release/FTP/Docker ✓, Smoke still running at session close.
 - [x] #5 FE counterpart — sessions-API calls send credentials (d3f1502, 2026-12-14); style unification deferred until packet endpoints get authz
 - [x] Live Capture UI (capture page, missions list, stop controls, live SSE graph, i18n EN/PL) — v1.14.1 (46de066) + dropdown rework 102b873; Wave-2 UI (#28/#29) shipped with 6fc19fb (v1.16.0 content, push pending user OK)
 - [x] GA4 analytics — v1.13.0 implementation + v1.13.1 CI-secret delivery; only the Realtime verification remains (→ #62)

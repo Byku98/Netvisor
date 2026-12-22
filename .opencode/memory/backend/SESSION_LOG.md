@@ -3,6 +3,41 @@
 Running log of work sessions for the NetVisor backend.
 Read this file at the start of every session for context.
 
+## 2026-12-22 (addendum) — v1.19.1 released (#101 orphaned-blob fix) and live on demo
+
+- **Release commit.** `2cc908a` `chore(release): v1.19.1 - #101 orphaned
+  upload blob fix` — `CHANGELOG.md` v1.19.1 section (no migrations,
+  version coupling unchanged, existing agents pair cleanly) +
+  `netvisor-backend/src/config.py` `APP_VERSION = "1.19.1"`. Tag
+  `v1.19.1` created on `2cc908a` and pushed to origin after the user's
+  release OK.
+- **Release pipeline run 51153164814** (tag push):
+  - Gates (version + ruff + pytest + tsc + vitest) ✓
+  - Build frontend + package backend ✓
+  - Create GitHub Release ✓ — `v1.19.1` published
+  - Deploy to production (FTP) ✓ (incl. GA4 fragment + manual-restart
+    signal)
+  - Docker (build + smoke + push) ✓ — `tbyczek/netvisor:latest` pushed
+    1.19.1
+  - Smoke test (health + config) — still in progress at session close
+    (after the user's manual panel restart; direct probe during close
+    already returned `version: "1.19.1"`). Verify the job lands green and
+    if it reports RATE_LIMITED/INCONCLUSIVE re-run the probe.
+- **Content.** v1.19.1 is the single #101 bugfix (failed single-file PCAP
+  uploads no longer orphan blobs on Windows — parse from memory before
+  `write_blob`); no frontend changes, no migrations, no agent binary
+  change.
+- **Gotchas.** `git rev-parse v1.19.1^{commit}` needs quoting in
+  PowerShell (`"v1.19.1^{commit}"`) or the shell eats/mangles the caret;
+  `gh run list --json tagName` is not a valid field (use `headBranch`);
+  `gh run view` needs an explicit run id when not interactive.
+- **Branch state.** `main` @ `2cc908a`, pushed; origin holds `main` + tags
+  (`v1.19.1`); no work branches were created this session (release commit
+  made directly on `main` per the release command).
+- **Next.** Confirm the Smoke job result for run 51153164814; remaining
+  #62 user actions (GA4 Realtime check); boot `/config` retry candidate
+  still needs a priority decision; #101 reviewer follow-ups unfiled.
+
 ## 2026-12-22 — Triage/demo QA; #55 QA complete + closed; #101 orphaned-blob fix; #58 narrowed to TLS keylog
 
 - **Demo QA (scripted browser).** User confirmed demo AI actions OK;
