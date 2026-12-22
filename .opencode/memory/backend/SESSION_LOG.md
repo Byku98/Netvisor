@@ -3,6 +3,75 @@
 Running log of work sessions for the NetVisor backend.
 Read this file at the start of every session for context.
 
+## 2026-12-22 — Triage/demo QA; #55 QA complete + closed; #101 orphaned-blob fix; #58 narrowed to TLS keylog
+
+- **Demo QA (scripted browser).** User confirmed demo AI actions OK;
+  `/backend/api/config` serves `1.19.0`; demo runs Scapy mode. Verified:
+  PCAP upload, Errors/retransmissions (analysis total=1, graph 3->2
+  nodes), New hosts 30 s (total=34), node click #92 (`30 of 37` both
+  directions, Load more -> `37 of 37`), raw frame bytes `951 B`, graph
+  resize #93/#94 (cy matches container 845x906 then 585x786). Packet
+  detail Show-all verified by unit tests (live click blocked by one demo
+  timeout).
+- **GA4 finding (follow-up candidate, NOT filed — needs priority).**
+  Clean normal-UA browser `/config` 200 -> gtag.js `G-QNBSB1C238` loaded,
+  dataLayer/gtag initialized. The shared demo host intermittently returns
+  LiteSpeed 429 / hangs API requests; `boot()` fetches `/config` with no
+  retry, so analytics/google config can silently fail on such loads.
+  Candidate: retry boot `/config` on 429/5xx/network errors. User should
+  still verify config 200 / adblock / GA4 Realtime.
+- **Tracker.** #62 refreshed with the full triage comment (link comment id
+  7963641879); #70 closed completed (child #54 remains parked in 2027);
+  #58 scope narrowed per user 2026-12-22 — **TLS keylog file only**
+  (RSA/WPA/IPsec/SNMP methods dropped), stays in 2027 milestone,
+  milestone description updated, comment posted, title now
+  `Packet decryption: TLS keylog file (parked, 2027 nice-to-have)`.
+- **#55 manual QA — completed and closed Done.** All four checklist items
+  executed and evidenced in a results comment (7964383598; closing
+  comment 7964893848 links #101):
+  - anonymous cookie `netvisor_session=<uuid>; HttpOnly; Max-Age=86400;
+    Path=/; SameSite=lax`, DB cookie_id match, user_id NULL, ~24 h expiry,
+    HttpOnly verified in the visible browser;
+  - logged-in UI upload (registered `qa55user`, label `QA Logged-in
+    Upload`, DB user_id set / cookie_id NULL / expires_at NULL);
+  - invalid-file HTTP (wrong ext / zero-IP clean; corrupt/empty pcap
+    exposed the #101 bug);
+  - anonymous cleanup (startup log `Cleaned up 1 expired anonymous
+    sessions` + `Startup cleanup: removed 1 expired sessions`; expired row
+    + blob + topology removed, keeper intact).
+- **#101 — failed single-file PCAP uploads orphaned blobs on Windows
+  (`bug`, P2, filed from #55 QA).** Fixed and merged `bf35ed2` after gate
+  PASS-WITH-NOTES: parse uploaded bytes via `parse_pcap_bytes` from memory
+  BEFORE `write_blob` (scapy PcapReader leaked the handle on Windows and
+  the suppressed OSError swallowed unlink); regression tests
+  `TestFailedSingleFileUploadNoOrphan` in `test_pcap_store.py` (corrupt,
+  empty, zero-IP). Backend full suite 1057 passed / 93 skipped; targeted
+  on main 41 passed; ruff clean. #101 closed Done, branch
+  `fix/failed-upload-orphaned-blob` deleted local + remote.
+- **Reviewer notes (non-blocking, follow-up candidates — NOT filed):**
+  pre-existing corrupt blob from older versions is not reclaimed on the
+  blob-hit fallback; new tests are fail-before/pass-after on Windows only
+  (a `write_blob` spy would make them platform-independent); no regression
+  test locks "no Set-Cookie on anonymous failed upload".
+- **Gotchas.** Use the T3 Code tracker tools (`read_issue`,
+  `create_issue`, `comment_on_issue`, `link_issue`, `set_issue_state`) for
+  roadmap board status — `gh project` still fails on `user.projectV2`
+  (PAT scope), `gh issue` works. The visible user browser is the T3
+  preview browser (`preview_status/preview_open/preview_act/
+  preview_snapshot`); OpenCode `browser.*` is a different browser and can
+  be `not_attached`. Do not run QA/work on the main checkout — create a
+  worktree/branch first (`chore/qa-55-upload-flows` was used temporarily
+  for QA then removed; fix went on `fix/...`). Worktree testing needs the
+  shared venv with `PYTHONPATH=<worktree>\netvisor-backend` and a frontend
+  `node_modules` junction (remove the junction before `git worktree
+  remove`). Delegate per `netvisor.md` roles (explorer, backend,
+  reviewer, session-log).
+- **Branch state.** `main` @ `bf35ed2` (`fix(upload): parse single-file
+  PCAPs from memory before writing blob (#101)`), pushed; origin holds
+  only `main`; QA/fix worktrees removed. No release tag or deploy.
+- **Next.** Decide priority for the boot `/config` retry candidate and the
+  #101 reviewer follow-ups; #54 stays parked in 2027; #62 user actions.
+
 ## 2026-12-22 — Branch cleanup: 103 merged remote refs deleted; remote branches now deleted at squash-merge
 
 - **Cleanup.** Audited all 103 `origin/*` work branches: every one was

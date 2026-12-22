@@ -13,6 +13,39 @@ and never interpret a "disappeared feature" as lost work before checking
 `git branch --show-current`.
 ---
 
+## 2026-12-22 — Triage/demo QA; #55 QA complete + closed; #101 backend blob fix; #58 narrowed to TLS keylog
+
+> Backend-owned orchestration session; full story in the BE session log.
+
+- **Done.** Demo QA verified via scripted browser on `1.19.0` (Scapy
+  mode): upload, Errors/retransmissions, New hosts 30 s, node click #92
+  (`30 of 37` -> Load more `37 of 37`), raw frame bytes `951 B`, graph
+  resize #93/#94 (cy matches container 845x906 then 585x786); packet
+  detail Show-all covered by unit tests. #55 manual QA completed and
+  closed Done (anonymous cookie HttpOnly, logged-in upload, invalid-file
+  HTTP, anonymous startup cleanup). #101 (`bf35ed2`) merged from the #55
+  QA finding; backend full suite 1057 passed / 93 skipped, ruff clean.
+  #62 refreshed with the triage comment; #70 closed completed (#54 stays
+  2027); #58 narrowed to TLS keylog file only, 2027.
+- **GA4 finding (follow-up candidate, NOT filed — needs priority).** Clean
+  normal-UA `/config` 200 loads gtag.js `G-QNBSB1C238`; the shared demo
+  host intermittently throws LiteSpeed 429 / hangs API requests and
+  `boot()` fetches `/config` with no retry, so analytics can silently fail.
+  Candidate: retry boot `/config` on 429/5xx/network errors. User still to
+  verify config 200 / adblock / GA4 Realtime.
+- **Reviewer notes (non-blocking, not filed).** Corrupt blob from older
+  versions not reclaimed on blob-hit fallback; #101 tests Windows-only
+  fail-before/pass-after; no test locking no Set-Cookie on anonymous
+  failed upload.
+- **Gotchas.** Visible user browser = T3 preview browser
+  (`preview_*` tools), not OpenCode `browser.*`; board status via T3
+  tracker tools (`gh project` PAT-blocked); never QA on the main checkout
+  (worktree + branch first).
+- **Branch state.** `main` @ `bf35ed2`, pushed; origin holds only `main`;
+  QA/fix worktrees removed. No release tag or deploy.
+- **Next.** Boot `/config` retry candidate (needs priority), #101
+  reviewer follow-ups, #54 2027, #62 user actions.
+
 ## 2026-12-22 — Branch cleanup: 103 merged remote refs deleted; remote branches now deleted at squash-merge
 
 - **Cleanup.** Audited all 103 `origin/*` work branches: every one was

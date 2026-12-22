@@ -36,7 +36,7 @@ Work on `fix/`, `ux/`, `feat/` or `refactor/` branches — one logical change pe
 - [x] #52 — Manifest-approval UI affordance (Done — merged 5a04318, 2026-12-16)
 - [x] #53 — Post-completion mission flow (Done 2026-12-21 — merged `8be3cab` after gate PASS: terminal MissionDetail shows capture summary (session, hosts, duration, packets, bytes, dropped) + Show captured traffic / Export (session export anchor) / Start new capture (resets composer); EN/PL copy + 5 tests; post-v1.18.0, unreleased; board Done)
 - [ ] #54 — Manual QA pass: enterprise / personal AI key modes (🔮 2027 — Ask Again Next Year milestone — moved)
-- [ ] #55 — Manual QA: upload flows + legacy checklist remainder (cookie header, logged-in upload, invalid file, anonymous cleanup) (🔮 2027 — Ask Again Next Year milestone — moved)
+- [x] #55 — Manual QA: upload flows + legacy checklist remainder (cookie header, logged-in upload, invalid file, anonymous cleanup) (Done 2026-12-22 — all four checklist items executed and evidenced on the issue; anonymous cookie HttpOnly + DB match, logged-in upload `QA Logged-in Upload`, invalid-file HTTP, startup anonymous cleanup; finding fixed as #101; closed Done)
 - [x] #40 — Agent status UX: show idle / last-seen hint instead of flat offline badge (Done 2026-12-21 — merged `1dceb3a` after gate PASS: FE-only; `relativeTimeParts` buckets + EN/PL i18n templates incl. singular day, localized datetime tooltip, AgentCard + format vitest; post-v1.18.0, unreleased; board Done)
 - [x] #56 — FE UX polish cluster: readability pass, packet-info formatting, sidebar/packet-detail appearance, drill-down UX, graph resize, tshark dump sections (Done 2026-12-21 — split into #93 #94 #95 #96 (merged `948b240`) + #97 visual pass; user accepted the visual pass, closed Done; shipped in v1.19.0)
 - [x] #93 — Graph resize: ResizeObserver-driven cy.resize on container changes (Done 2026-12-21 — merged `948b240`: rAF-debounced hook + window fallback + guards, 4 tests; post-v1.18.0, unreleased; board Done)
@@ -49,14 +49,14 @@ Work on `fix/`, `ux/`, `feat/` or `refactor/` branches — one logical change pe
 - [x] #99 — AI analyze actions append into the current chat (Done 2026-12-21 — merged `90d8f4b` after gate PASS: analyze node/capture/stream route into chat (optional chat_id body, backend lazy chat + persisted messages/usage + chat_id response), runAnalysisTurn bubbles/loading/error continuation; AIAnalysisPanel retired; explain packet stays inline; FE 100 tests; post-v1.18.0, unreleased; board Done)
 - [x] #92 — Large capture: node click shows "N of 1300 visible" but only ~5 packets render, no show-more works (Done 2026-12-21 — merged `7d674ea` after re-review PASS: NodeDetails ip + ip_direction=any; PacketList owns flex scroll container + localized Load more button/counts + explicit page state/guards; EdgeDetails wrapper fix; contract ip_direction documented; locale-safe vitest assertions; post-v1.18.0, unreleased; board Done)
 - [x] #57 — Graph export to PNG / SVG (Closed as NOT PLANNED 2026-12-17 — dropped from The Attic by user)
-- [ ] #58 — Packet decryption, multi-method (parked branch `feat/packet-decryption`) (🔮 2027 — Ask Again Next Year milestone — parked to the 2027 topic)
+- [ ] #58 — Packet decryption: TLS keylog file only (RSA/WPA/IPsec/SNMP methods dropped per user 2026-12-22) (🔮 2027 — Ask Again Next Year milestone — parked to the 2027 topic)
 - [x] #59 — FE test framework: vitest + testing-library (+ decide optional eslint) (Done 2026-12-17 — merged `770142f` after gate: vitest 4.0.18 jsdom + RTL + jest-dom, 17 starter tests in 5 files, Gates job now runs `npx vitest run`; ESLint skipped — optional; post-v1.17.1, unreleased)
 - [x] #90 — Time filter: `resolveAnchorEpoch` adds seconds-of-day to Date.UTC() ms (Done 2026-12-17 — merged `80a0cb8` after gate: returns midnight/1000 + clockSec epoch seconds; tests updated incl. 12:00 + fractional; post-v1.17.1, unreleased)
 - [x] #60 — Cleanup: stray gitignored `docs/viz/diagrams.html` + stale bb worktrees `thr_ajmmnr2qb9-1` / `thr_dp3hwb58ua-1` (Done — cleaned & closed 2026-12-15)
 - [x] #61 — FE deferred: responsive layout + routing (Closed as NOT PLANNED 2026-12-17 — desktop/enterprise tool, no mobile needed)
 - [ ] #63 — `ux/capture-host-selection` implemented but unmerged — review gate + squash-merge + cluster image state (needs-triage)
 - [x] #64 — Cytoscape bundle size warning (772 KB) — code splitting (Done 2026-12-17 — merged `d490d77` after gate: React.lazy + Suspense around NetworkGraph in both importers + EN/PL loadingGraph fallback; Vite 8/rolldown codeSplitting groups vendor-react + cytoscape-core; initial JS 1.26 MB → ~645 kB; lazy 617 kB; warning gone; post-v1.17.1, unreleased)
-- [ ] #62 — User actions pending on prod/demo (umbrella: GA4 verification, prod verifications) (needs-triage)
+- [ ] #62 — User actions pending on prod/demo (umbrella; refreshed 2026-12-22 with the demo triage comment — GA4/config 200/adblock/Realtime verification, prod checks) (needs-triage)
 
 Cross-references tracked in the backend index:
 #41 (formatBytes consolidation + CapturePage split), #45 (analyze/explain-packet

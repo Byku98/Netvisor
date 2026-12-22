@@ -88,6 +88,7 @@
 
 > Newest first — closed issues stay as `[x]` lines for history.
 
+- [x] #101 — Failed single-file PCAP uploads leave orphaned blobs in pcapstore on Windows (Done 2026-12-22 — filed from #55 QA, `bug` P2; merged `bf35ed2` after gate PASS-WITH-NOTES: parse uploaded bytes via `parse_pcap_bytes` from memory BEFORE `write_blob` (scapy PcapReader leaked the handle on Windows, suppressed OSError swallowed unlink); `TestFailedSingleFileUploadNoOrphan` in `test_pcap_store.py` (corrupt, empty, zero-IP); backend full 1057 passed/93 skipped, ruff clean; branch deleted local+remote; board Done)
 - [x] #100 — AI highlights sometimes fail: truncated/unfenced insights JSON leaks into the answer, highlight not applied (Done 2026-12-21 — merged `9387376` after gate PASS/PASS-WITH-NOTES: robust `extract_insights` (relaxed fences, trailing commas, bare/truncated JSON repair + fail-safe stripping), prompt highlight cap, `LLMResult.finish_reason` + truncation warning; 1147 backend / 105 FE tests at gate; contract synced; shipped in v1.19.0; board Done)
 
 > Epic grouping (2026-12-14 EOD): open issues are native sub-issues of
@@ -120,7 +121,7 @@
 - [x] #49 — Host classification M1 hostname evidence + M2 trust tooltips — BACKEND+SCHEMA Done (merged 241f500 2026-12-17 after gate: 721 passed/91 skipped, tsc clean; delta-fingerprint correctness fix in gate round; evidence fold capped at fold site). FE '?' tooltip slice in flight (ux/host-tooltips)
 - [x] #50 — MCP cleanup backlog: rotate bearer token + bridge startup task (Closed as NOT PLANNED 2026-12-17 — replaced by a credential audit: NO prod credentials in git history verified — only .env.example ever tracked, 10-secret.yaml REPLACE_ME placeholders in all revisions, no PAT/private-key patterns in any diff)
 - [x] #51 — Supergateway bridge resilience + minipc network stability (Closed as NOT PLANNED 2026-12-17 — dropped from The Attic by user)
-- [ ] #62 — User actions pending on prod/demo (umbrella: encryption key, Docker pull-run, prod verifications, deploy-target deliberation) (needs-triage)
+- [ ] #62 — User actions pending on prod/demo (umbrella: encryption key, Docker pull-run, prod verifications, demo triage 2026-12-22 — GA4/config 200/adblock/Realtime; follow-up candidates not filed: boot `/config` retry on 429/5xx/network errors, #101 reviewer notes) (needs-triage)
 - [x] #5 — DELETE /api/sessions/{id} had no auth (Done — merged d3f1502, closed 2026-12-14)
 
 ### Vendor PoC package 2026-12-14 (v1.15.0 acceptance test — 7 new issues, sub-issues of epic #68)
