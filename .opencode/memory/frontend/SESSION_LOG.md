@@ -13,6 +13,27 @@ and never interpret a "disappeared feature" as lost work before checking
 `git branch --show-current`.
 ---
 
+## 2026-12-30 — #102 GA4 fixed (Arguments queue + static /ga4.json + non-blocking boot); v1.19.2 shipped
+
+> Backend-owned orchestration session; full story in the BE session log.
+
+- **#102 (`8271d58` + review fixes `ca89cbc`, merged; board Done).**
+  Root cause: gtag bootstrap pushed plain Arrays — gtag.js ignores them and
+  sent zero collect hits since v1.13.0; fixed to push `arguments` object with
+  a regression test. Boot no longer awaits `/config` (renders immediately;
+  fetch has 5 s timeout + one bounded retry; `Root` no longer remounts —
+  `GoogleOAuthProvider` lives inside `LoginModal`). Demo GA4 initializes from
+  static `/public_html/ga4.json` (uploaded by FTP deploy from the CI secret,
+  offline-capable during backend throttle); `/config` `ga4MeasurementId`
+  remains fallback; unset/malformed secret uploads OFF config.
+- **Tests/verification.** New `analytics.test.ts` (16) + `boot-config.test.ts`
+  (10); FE full suite 131 passed, tsc clean, `build:prod` OK; headless E2E
+  with hung config emits GA4 collect 204. Contract, README, deployment docs,
+  gotchas and TODO operational rule synced.
+- **Release.** v1.19.2 tag `b812b37`, run 52764124797 ALL GREEN; user
+  confirmed GA4 Realtime active user after release. Docs-only release commit
+  on main; no FE code change beyond #102.
+
 ## 2026-12-22 (addendum) — v1.19.1 released (#101 backend-only fix), demo serves 1.19.1
 
 > Backend-owned orchestration session; full story in the BE session log.

@@ -3,6 +3,45 @@
 Running log of work sessions for the NetVisor backend.
 Read this file at the start of every session for context.
 
+## 2026-12-30 — #102 GA4 zero-data root cause fixed + v1.19.2 shipped (demo serves 1.19.2)
+
+- **#102 filed, fixed, closed** (`8271d58`, `bug` P2; branch
+  `fix/ga4-static-analytics-config` pushed, gate run, deleted local+remote;
+  board Done). Root cause was **two bugs**:
+  1. `src/lib/analytics.ts` queued plain Arrays in `dataLayer`
+     (`(...args) => dataLayer.push(args)`). gtag.js loads and fires GTM
+     events but **ignores Array commands and sends zero collect hits**
+     (broken silently since v1.13.0; the earlier check only confirmed
+     gtag.js loaded). Fixed by queuing the `arguments` object (standard
+     snippet); regression test asserts `[object Arguments]` not Array.
+  2. `main.tsx` boot awaited `/api/config` with no timeout/retry; on
+     LiteSpeed throttling/hang the app stayed blank and analytics never
+     initialized. Fixed: static demo `/ga4.json` (uploaded by FTP deploy from
+     the same `GA4_MEASUREMENT_ID` secret, parallel to `/backend/.env.ga4`)
+     initializes GA4 independently of the backend; boot renders immediately;
+     `/config` gets a 5 s timeout + one bounded retry (network/5xx; short 429
+     Retry-After honoured, long 429 gives up without hammering). Unset or
+     malformed secret uploads OFF files (`{}` + empty env fragment) so
+     revoking actually disables analytics.
+- **Review.** Standards PASS-WITH-NOTES / Spec PASS-WITH-NOTES; all
+  actionable findings fixed in `ca89cbc` (no provider remount — moved
+  `GoogleOAuthProvider` into `LoginModal`; OFF uploads on secret revoke;
+  static precedence over `/config` fallback; single-line secret validation;
+  smoke summary reports static `/ga4.json`). Literal demo measurement ID
+  redacted from historical session logs (policy: no ID in repo).
+- **Verification.** ruff clean; backend full pytest **1150 passed**; FE
+  `tsc` clean + **131/131 tests**; `build:prod` OK; headless-Chrome E2E on the
+  built bundle with hung `/backend/api/config` + static `/ga4.json`: app
+  renders, Arguments queued, GA4 `page_view` collect → HTTP 204. User
+  confirmed GA4 Realtime shows an active user (Poland) after release.
+- **v1.19.2 SHIPPED.** Release commit/tag `b812b37` (`v1.19.2`), pipeline
+  run **52764124797 ALL GREEN** (Gates/Build/Release/FTP/Docker/Smoke ✓);
+  demo serves 1.19.2 after manual DirectAdmin restart. No migrations, no
+  agent changes. `gh secret list` still PAT-blocked (known limitation).
+- **Note.** User asked whether an LDAP integration issue existed for 2027 —
+  searched all issues open+closed, PRs and tracked files: **none exists**;
+  awaiting user decision on priority if they want it filed in 2027.
+
 ## 2026-12-22 (addendum) — v1.19.1 released (#101 orphaned-blob fix) and live on demo
 
 - **Release commit.** `2cc908a` `chore(release): v1.19.1 - #101 orphaned

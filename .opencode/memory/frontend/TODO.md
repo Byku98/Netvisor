@@ -33,6 +33,7 @@ Work on `fix/`, `ux/`, `feat/` or `refactor/` branches — one logical change pe
 
 ## Open items (indexed by issue)
 
+- [x] #102 — GA4 never reports data: gtag Array queue bug + analytics dependent on throttled /config boot (Done 2026-12-30 — merged `8271d58` + review fixes `ca89cbc`; `analytics.ts` queues `arguments` (16 tests), static `/ga4.json` first + `/config` fallback, boot-config timeout/bounded retry (10 tests), LoginModal owns GoogleOAuthProvider (no remount); FE 131 passed, tsc/build clean; shipped in v1.19.2; board Done)
 - [x] #45 FE — AI analyze/Explain UI (Done — merged cbea7fe, 2026-12-17; AIAnalysisPanel + panelShared extraction + four triggers + EN/PL)
 - [x] #49 FE — Host classification '?' tooltips (Done — merged 6b2b88c, 2026-12-17; hover overlay + NodeDetails evidence section + host-evidence lib + EN/PL)
 - [x] #52 — Manifest-approval UI affordance (Done — merged 5a04318, 2026-12-16)

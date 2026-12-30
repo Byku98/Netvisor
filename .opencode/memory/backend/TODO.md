@@ -30,12 +30,21 @@
   local import, rollback = rebuild from the git tag (`deploy/kubernetes/DEV-FLOW.md`).
 - Panel env vars do NOT reach the Passenger process on the prod shared host —
   `/backend/.env` is the real prod config surface; CI delivers prod env
-  fragments outside the panel (GA4 via `/backend/.env.ga4` pattern, v1.13.1).
+  fragments outside the panel (GA4 via `/backend/.env.ga4` + static
+  `/public_html/ga4.json` pattern, v1.13.1/v1.19.2).
 - Live-capture design spec is FROZEN (main @ 26ae594): implementation must not
   re-litigate settled decisions (`plans/2026-12-02-live-capture-design.md`).
 
 ## Release status
 
+- **v1.19.2 SHIPPED 2026-12-30** — tag `v1.19.2` on release commit `b812b37`
+  (`chore(release): v1.19.2 - #102 GA4 tracking + boot resilience`). Content:
+  #102 GA4 fix (queue `arguments` not Array in gtag → collect hits actually
+  sent; static `/public_html/ga4.json` + 5 s timeout/bounded-retry boot
+  `/config` + no provider remount) + review fixes. No migrations; no agent
+  changes. Pipeline run 52764124797 ALL GREEN (Gates/Build/Release/FTP/
+  Docker/Smoke ✓); demo serves 1.19.2 after manual panel restart; user
+  confirmed GA4 Realtime active user. DockerHub `latest` pushed 1.19.2.
 - **v1.19.1 SHIPPED 2026-12-22** — tag `v1.19.1` on release commit `2cc908a`
   (`chore(release): v1.19.1 - #101 orphaned upload blob fix`). Content:
   #101 only (single-file PCAP uploads parse from memory before
@@ -96,6 +105,7 @@
 
 > Newest first — closed issues stay as `[x]` lines for history.
 
+- [x] #102 — GA4 never reports data: gtag queued plain Arrays (gtag.js ignores them) + boot blocked analytics on throttled /config (Done 2026-12-30 — merged `8271d58` + review fixes `ca89cbc` after gate PASS-WITH-NOTES both axes; Arguments queue + regression test, static demo `/ga4.json` + fallback `/config` ga4MeasurementId, immediate render + timeout/bounded `/config` retry, provider moved into LoginModal; backend 1150 passed / FE 131 passed / build OK / E2E collect 204; shipped in v1.19.2, GA4 Realtime confirmed; board Done)
 - [x] #101 — Failed single-file PCAP uploads leave orphaned blobs in pcapstore on Windows (Done 2026-12-22 — filed from #55 QA, `bug` P2; merged `bf35ed2` after gate PASS-WITH-NOTES: parse uploaded bytes via `parse_pcap_bytes` from memory BEFORE `write_blob` (scapy PcapReader leaked the handle on Windows, suppressed OSError swallowed unlink); `TestFailedSingleFileUploadNoOrphan` in `test_pcap_store.py` (corrupt, empty, zero-IP); backend full 1057 passed/93 skipped, ruff clean; branch deleted local+remote; board Done)
 - [x] #100 — AI highlights sometimes fail: truncated/unfenced insights JSON leaks into the answer, highlight not applied (Done 2026-12-21 — merged `9387376` after gate PASS/PASS-WITH-NOTES: robust `extract_insights` (relaxed fences, trailing commas, bare/truncated JSON repair + fail-safe stripping), prompt highlight cap, `LLMResult.finish_reason` + truncation warning; 1147 backend / 105 FE tests at gate; contract synced; shipped in v1.19.0; board Done)
 
