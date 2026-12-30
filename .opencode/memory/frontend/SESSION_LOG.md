@@ -43,7 +43,7 @@ and never interpret a "disappeared feature" as lost work before checking
   #62 refreshed with the triage comment; #70 closed completed (#54 stays
   2027); #58 narrowed to TLS keylog file only, 2027.
 - **GA4 finding (follow-up candidate, NOT filed — needs priority).** Clean
-  normal-UA `/config` 200 loads gtag.js `G-QNBSB1C238`; the shared demo
+  normal-UA `/config` 200 loads gtag.js `G-XXXXXX`; the shared demo
   host intermittently throws LiteSpeed 429 / hangs API requests and
   `boot()` fetches `/config` with no retry, so analytics can silently fail.
   Candidate: retry boot `/config` on 429/5xx/network errors. User still to
@@ -722,10 +722,10 @@ No FE branches in flight; parked: `feat/packet-decryption`,
 ## 2026-11-29 — ADDENDUM (post-close): v1.13.1 re-run ALL GREEN — prod serves the GA4 ID, tracking LIVE
 
 - Corrected v1.13.1 re-run all 6 jobs ✅; orchestrator curl verified
-  `/api/config` → `version 1.13.1` + `ga4MeasurementId G-QNBSB1C238`
+  `/api/config` → `version 1.13.1` + `ga4MeasurementId G-XXXXXX`
   (restart caught during the smoke window). FE `analytics.ts` defensive
   layers now see a valid ID on prod → gtag.js loads. Remaining user
-  eyeball (whenever): DevTools `gtag/js?id=G-QNBSB1C238` + GA4 Realtime.
+  eyeball (whenever): DevTools `gtag/js?id=G-XXXXXX` + GA4 Realtime.
 
 ---
 

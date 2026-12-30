@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useAuthStore } from "@/stores/auth.store";
 import { useConfigStore } from "@/stores/config.store";
-import { GoogleLogin } from "@react-oauth/google";
+import { GoogleLogin, GoogleOAuthProvider } from "@react-oauth/google";
 import { X, Mail, Lock, User } from "lucide-react";
 
 interface LoginModalProps {
@@ -102,21 +102,24 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
         )}
 
         {/* Google login — only when this deployment configured Google OAuth.
-            GoogleLogin throws outside GoogleOAuthProvider, which main.tsx
-            mounts only when the backend served a client ID. */}
+            The provider wraps just this button so the app tree never remounts
+            when config hydrates after boot, and self-hosted deployments never
+            load the Google script. */}
         {googleClientId && (
-          <div className="flex justify-center mb-6">
-            <GoogleLogin
-              onSuccess={(resp) => {
-                if (resp.credential) handleGoogleSuccess(resp.credential);
-              }}
-              onError={() => {}}
-              theme="filled_black"
-              size="large"
-              width="300"
-              text={mode === "login" ? "signin_with" : "signup_with"}
-            />
-          </div>
+          <GoogleOAuthProvider clientId={googleClientId}>
+            <div className="flex justify-center mb-6">
+              <GoogleLogin
+                onSuccess={(resp) => {
+                  if (resp.credential) handleGoogleSuccess(resp.credential);
+                }}
+                onError={() => {}}
+                theme="filled_black"
+                size="large"
+                width="300"
+                text={mode === "login" ? "signin_with" : "signup_with"}
+              />
+            </div>
+          </GoogleOAuthProvider>
         )}
 
         {/* Divider — only between the Google button and the form */}

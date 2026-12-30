@@ -55,7 +55,12 @@
 - Session dedup (SHA256) serves CACHED topology JSON — code fixes don't retro-apply
   to already-uploaded sessions until re-upload (or load-time normalization)
 - LiteSpeed rate-limits the prod API (429, Retry-After: 300 after 2-3 rapid calls) —
-  probe gently, never hammer prod from scripts
+  probe gently, never hammer prod from scripts. Boot must not block on `/config`
+  (timeout + bounded retry) and GA4 fetches static `/ga4.json` independently of
+  `/config` (#102)
+- gtag.js ignores plain-Array commands in `dataLayer` (loads fine, fires GTM
+  events, sends ZERO collect hits) — always queue the `arguments` object like
+  the standard snippet (#102, broke GA4 silently from v1.13.0)
 - tshark 4.x display filters: strict escaping (`\\.` in filter text for regex dot);
   address-typed fields can't use `matches` — use byte indexing (ip.dst[3]==n)
 - Memory protocol: cross-session state lives in `.opencode/memory/` —

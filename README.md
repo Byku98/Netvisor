@@ -603,7 +603,8 @@ practice):
 > [docs/DEPLOY_SHARED_HOSTING.md](docs/DEPLOY_SHARED_HOSTING.md) §4). The
 > same out-of-band pattern is available for any future prod-only value: the
 > release pipeline already delivers such fragments outside the panel (GA4
-> via `/backend/.env.ga4`, from a repo secret).
+> via `/backend/.env.ga4` + static `/public_html/ga4.json`, from a repo
+> secret).
 
 Storage defaults are derived from the backend app root (`data/` — SQLite,
 captures, topology JSON); every individual path IS overridable via the

@@ -65,6 +65,14 @@ host (verified 2026-11-29).** The dependable channel is the backend
 `/domains/netvisor.tomaszbyczek.pl/backend/.env` (create it if absent)
 and restart the app.
 
+**Demo-only GA4 (release pipeline):** the `deploy` job writes
+`/backend/.env.ga4` (`NETVISOR_GA4_MEASUREMENT_ID`, served by `/api/config`)
+and a static `/public_html/ga4.json` (`{"ga4MeasurementId":"..."}`) from the
+`GA4_MEASUREMENT_ID` GitHub secret. The frontend fetches `/ga4.json` at boot
+independently of `/config` so analytics keeps working while LiteSpeed
+throttles/hangs `/backend`.
+Self-hosted/Docker deployments never receive either file (analytics off).
+
 **Required since v1.15.0 — add to `/backend/.env`:**
 
 ```

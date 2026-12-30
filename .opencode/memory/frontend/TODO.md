@@ -25,7 +25,9 @@ Work on `fix/`, `ux/`, `feat/` or `refactor/` branches — one logical change pe
   on the public demo (netvisor.tomaszbyczek.pl); self-hosted/Docker
   deployments get NO tracking — no ID or variable mention in the repo,
   compose, .env.example or README. Panel env is PROVEN broken on the prod
-  host — do not retry it; CI secret → `/backend/.env.ga4` is the mechanism.
+  host — do not retry it; CI secret → `/backend/.env.ga4` AND static
+  `/public_html/ga4.json` (frontend fetches the static file independently of
+  /config, so analytics survives backend throttling) is the mechanism (#102).
 - Do NOT design the post-completion mission flow until the user brings
   their thinking (#53).
 

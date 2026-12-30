@@ -1,11 +1,9 @@
 import { StrictMode, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { GoogleOAuthProvider } from "@react-oauth/google";
 import { useAuthStore } from "@/stores/auth.store";
-import { useConfigStore } from "@/stores/config.store";
-import { initAnalytics } from "@/lib/analytics";
-import type { MissionCapsConfig } from "@/types/capture.types";
+import { initAnalytics, loadStaticMeasurementId } from "@/lib/analytics";
+import { applyRuntimeConfig, fetchRuntimeConfig } from "@/lib/boot-config";
 import { App } from "./App";
 
 // Deploy guard: a prod bundle built WITHOUT VITE_API_URL falls back to "/api",
@@ -51,79 +49,47 @@ function AppWithAuth() {
 }
 
 /**
- * Boot: fetch public runtime config (Google client ID, GA4 measurement ID)
- * from the backend, then mount the app. Works identically for localhost
- * (Vite proxy) and production (same bundle, different API base) — no
- * build-time client ID.
+ * Fetch and apply runtime config when the backend answers. The static
+ * `/ga4.json` ID wins when valid; `/config`'s ga4MeasurementId is only the
+ * fallback (so analytics still initializes when the static file is absent).
  */
-async function boot() {
-  let googleClientId = "";
-  let ga4MeasurementId = "";
-  try {
-    const res = await fetch(`${API_BASE}/config`);
-    if (res.ok) {
-      const cfg = await res.json();
-      googleClientId = cfg.googleClientId ?? "";
-      useConfigStore.getState().setGoogleClientId(googleClientId);
-      // Older backends omit ga4MeasurementId — stays "" = analytics OFF.
-      if (typeof cfg.ga4MeasurementId === "string") {
-        ga4MeasurementId = cfg.ga4MeasurementId;
-        if (cfg.ga4MeasurementId) {
-          useConfigStore.getState().setGa4MeasurementId(cfg.ga4MeasurementId);
-        }
-      }
-      if (cfg.maxUploadBytes) {
-        useConfigStore.getState().setMaxUploadBytes(cfg.maxUploadBytes);
-      }
-      // Older backends omit maxBundleBytes — the store keeps its 15 MB
-      // fallback (matches the backend's shipped default) in that case.
-      if (typeof cfg.maxBundleBytes === "number" && cfg.maxBundleBytes > 0) {
-        useConfigStore.getState().setMaxBundleBytes(cfg.maxBundleBytes);
-      }
-      if (Array.isArray(cfg.searchFields)) {
-        useConfigStore.getState().setSearchFields(cfg.searchFields);
-      }
-      // Live-capture mission caps (issue #16/#29). Older backends omit
-      // the fields — the store keeps the backend's shipped defaults
-      // (900 s / 10 hosts / 300 MiB) as fallbacks.
-      const caps = cfg as Partial<MissionCapsConfig>;
-      if (
-        typeof caps.maxMissionDurationSec === "number" &&
-        caps.maxMissionDurationSec > 0
-      ) {
-        useConfigStore.getState().setMaxMissionDurationSec(caps.maxMissionDurationSec);
-      }
-      if (typeof caps.maxHostsPerMission === "number" && caps.maxHostsPerMission > 0) {
-        useConfigStore.getState().setMaxHostsPerMission(caps.maxHostsPerMission);
-      }
-      if (typeof caps.maxMissionBytes === "number" && caps.maxMissionBytes > 0) {
-        useConfigStore.getState().setMaxMissionBytes(caps.maxMissionBytes);
-      }
-    }
-  } catch {
-    // Backend unreachable — app still renders; Google button just won't work.
+async function hydrateRuntimeConfig(
+  staticIdPromise: Promise<string>,
+): Promise<void> {
+  const cfg = await fetchRuntimeConfig(API_BASE);
+  if (!cfg) return;
+  applyRuntimeConfig(cfg);
+  const staticId = await staticIdPromise;
+  if (!staticId) {
+    initAnalytics(
+      typeof cfg.ga4MeasurementId === "string"
+        ? cfg.ga4MeasurementId
+        : undefined,
+    );
   }
+}
 
-  // Demo-only GA4: no-ops (zero trace) unless the backend served a
-  // well-formed Measurement ID.
-  initAnalytics(ga4MeasurementId);
+/**
+ * Boot: render immediately with shipped defaults; hydrate runtime config
+ * (Google client ID, upload caps, search fields) in the background with a
+ * timeout + bounded retry. GA4 initializes from the static demo config
+ * independently of the backend, so analytics survives API rate-limiting.
+ */
+function boot() {
+  const staticIdPromise = loadStaticMeasurementId();
+  void staticIdPromise.then((id) => {
+    if (id) initAnalytics(id);
+  });
+  void hydrateRuntimeConfig(staticIdPromise).catch(() => {});
 
   const root = document.getElementById("root");
   if (!root) throw new Error("Root element not found");
 
-  const appTree = (
-    <QueryClientProvider client={queryClient}>
-      <AppWithAuth />
-    </QueryClientProvider>
-  );
-
   createRoot(root).render(
     <StrictMode>
-      {googleClientId ? (
-        <GoogleOAuthProvider clientId={googleClientId}>{appTree}</GoogleOAuthProvider>
-      ) : (
-        appTree
-      )}
+      <QueryClientProvider client={queryClient}>
+        <AppWithAuth />
+      </QueryClientProvider>
     </StrictMode>,
   );
 }

@@ -18,7 +18,13 @@ REST API (all under the API base: `/api` local, `/backend/api` prod):
   operator's public demo deployment; the repo contains no ID and
   compose/.env.example/README deliberately do not mention the variable
   (user decision 2026-11-27: self-hosted deployments must never track).
-  FE loads gtag.js only when the value is non-empty.
+  FE loads gtag.js only when the value is non-empty. The demo deployment
+  additionally serves a static `/ga4.json` (`{"ga4MeasurementId":"..."}`) at
+  the web root — written by the FTP deploy job from the same CI secret — and
+  the FE fetches it at boot independently of /config (in parallel; the first
+  valid ID initializes gtag.js once), so analytics keeps reporting even while
+  the shared-host backend rate-limits/hangs `/backend`. Self-hosted/Docker
+  deployments never have that file; /config remains the fallback source.
 - Startup config: the app auto-migrates its own DB at startup ('alembic
   upgrade head' via the Python API, both uvicorn and Passenger paths) —
   NETVISOR_AUTO_MIGRATE (default true) disables it; failure = loud log with

@@ -22,8 +22,8 @@ interface AppConfigState {
   ga4MeasurementId: string;
   /** Google OAuth client ID served by GET /api/config. Empty string =
    *  this deployment has no Google sign-in configured: the Google button
-   *  must NOT render (GoogleLogin crashes outside GoogleOAuthProvider,
-   *  which main.tsx only mounts when a client ID exists). */
+   *  must NOT render (LoginModal wraps GoogleLogin in its own
+   *  GoogleOAuthProvider only when a client ID exists). */
   googleClientId: string;
   /** Max mission duration in seconds — mirrors backend
    *  settings.capture_max_mission_duration_sec. Older backends omit the

@@ -49,7 +49,7 @@ Read this file at the start of every session for context.
   detail Show-all verified by unit tests (live click blocked by one demo
   timeout).
 - **GA4 finding (follow-up candidate, NOT filed — needs priority).**
-  Clean normal-UA browser `/config` 200 -> gtag.js `G-QNBSB1C238` loaded,
+  Clean normal-UA browser `/config` 200 -> gtag.js `G-XXXXXX` loaded,
   dataLayer/gtag initialized. The shared demo host intermittently returns
   LiteSpeed 429 / hangs API requests; `boot()` fetches `/config` with no
   retry, so analytics/google config can silently fail on such loads.
@@ -2517,10 +2517,10 @@ deployment.
   (image `tbyczek/netvisor:1.13.1` + `latest` pushed) and the version-correct
   FTP deploy. Panel restart caught during the smoke window.
 - **Prod verified live by orchestrator curl:** `/api/config` →
-  `{"version":"1.13.1","ga4MeasurementId":"G-QNBSB1C238"}` — the CI-delivered
+  `{"version":"1.13.1","ga4MeasurementId":"G-XXXXXX"}` — the CI-delivered
   `.env.ga4` fragment is loaded and **demo GA4 tracking is LIVE**. The
   user's "can't see shit" resolved itself post-close. Remaining (user,
-  whenever): DevTools `gtag/js?id=G-QNBSB1C238` + GA4 Realtime eyeball.
+  whenever): DevTools `gtag/js?id=G-XXXXXX` + GA4 Realtime eyeball.
 - K8s manifests + GA4 CI delivery are now RELEASED (v1.13.1). Smoke
   version gate rides the NEXT release (workflow executes from tag tree).
 

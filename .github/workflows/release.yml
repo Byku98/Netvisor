@@ -330,27 +330,48 @@ jobs:
       # GA4 Measurement ID delivery (demo-only, by policy — user decision
       # 2026-11-27): the value lives ONLY in the GitHub secret
       # GA4_MEASUREMENT_ID — never in the repo, the release artifacts, or the
-      # Docker image. Panel env vars do not reliably reach the Passenger
-      # process on this host, so CI writes a one-line env fragment
-      # (.env.ga4) next to the server-side .env; src/config.py loads it as an
-      # extra env_file (real env vars still win). Secret unset/empty =>
-      # nothing is uploaded and analytics stays OFF. Self-hosted/Docker
-      # deployments never receive the file, so they never track.
-      # One-time setup: create the repo secret GA4_MEASUREMENT_ID.
-      - name: Upload GA4 env fragment (from secret)
+      # Docker image. Two demo-only files are uploaded from it:
+      #   1. /backend/.env.ga4 — one-line env fragment next to the server-side
+      #      .env (panel env vars do not reliably reach the Passenger
+      #      process on this host); src/config.py loads it as an extra
+      #      env_file so /api/config serves ga4MeasurementId.
+      #   2. /public_html/ga4.json — static `{"ga4MeasurementId":"..."}` at the
+      #      web root. The frontend fetches it at boot independently of
+      #      /config, so page views keep reporting even while LiteSpeed
+      #      rate-limits/hangs the /backend API (static files stay fast).
+      # Secret unset/empty/malformed => neutral OFF files are still uploaded
+      # (`{}` + empty NETVISOR_GA4_MEASUREMENT_ID=) so revoking the secret
+      # actually turns analytics OFF on the next deploy (upload-only FTP never
+      # deletes stale files). Self-hosted/Docker deployments never receive
+      # either file, so they never track. One-time setup: repo secret
+      # GA4_MEASUREMENT_ID.
+      - name: Upload GA4 env fragment + static config (from secret)
         env:
           FTP_HOST: ${{ secrets.FTP_HOST }}
           FTP_USER: ${{ secrets.FTP_USER }}
           FTP_PASS: ${{ secrets.FTP_PASS }}
           GA4_MEASUREMENT_ID: ${{ secrets.GA4_MEASUREMENT_ID }}
         run: |
+          ga4_valid=0
           if [ -z "$GA4_MEASUREMENT_ID" ]; then
-            echo "::notice::GA4_MEASUREMENT_ID secret not set — skipping .env.ga4 upload (analytics off)"
-            exit 0
+            echo "::notice::GA4_MEASUREMENT_ID secret not set — uploading OFF GA4 config (analytics off)"
+          elif [[ "$GA4_MEASUREMENT_ID" =~ ^G-[A-Z0-9]+$ ]]; then
+            ga4_valid=1
+          else
+            echo "::warning::GA4_MEASUREMENT_ID is malformed (expected single-line G-XXXXXXXXXX) — uploading OFF GA4 config (analytics off)"
           fi
-          printf 'NETVISOR_GA4_MEASUREMENT_ID=%s\n' "$GA4_MEASUREMENT_ID" > .env.ga4
+          if [ "$ga4_valid" -eq 1 ]; then
+            printf 'NETVISOR_GA4_MEASUREMENT_ID=%s\n' "$GA4_MEASUREMENT_ID" > .env.ga4
+            printf '{"ga4MeasurementId":"%s"}\n' "$GA4_MEASUREMENT_ID" > ga4.json
+          else
+            printf 'NETVISOR_GA4_MEASUREMENT_ID=\n' > .env.ga4
+            printf '{}\n' > ga4.json
+          fi
           curl -sS --ftp-pasv --ftp-create-dirs -T .env.ga4 \
             "ftp://${FTP_HOST}/backend/.env.ga4" \
+            --user "${FTP_USER}:${FTP_PASS}"
+          curl -sS --ftp-pasv --ftp-create-dirs -T ga4.json \
+            "ftp://${FTP_HOST}/public_html/ga4.json" \
             --user "${FTP_USER}:${FTP_PASS}"
 
       # No restart automation: Passenger only re-reads code/env on restart and
@@ -533,10 +554,9 @@ jobs:
           done
 
           # GA4 tracking status (informational only — never affects pass/fail).
-          # No extra HTTP call: the config body fetched by the successful poll
-          # already carries ga4MeasurementId. Empty string = demo secret
-          # unset/empty or the self-hosted default (analytics off); non-empty
-          # = demo analytics ON.
+          # /config body from the successful poll carries ga4MeasurementId.
+          # Empty string = demo secret unset/empty or the self-hosted default
+          # (analytics off); non-empty = demo analytics ON.
           ga4_tracking="unknown"
           if [ "$config_status" = "PASS" ]; then
             if grep -q '"ga4MeasurementId":""' /tmp/config_body 2>/dev/null; then
@@ -544,6 +564,24 @@ jobs:
             elif grep -q '"ga4MeasurementId":"[^"]' /tmp/config_body 2>/dev/null; then
               ga4_tracking="ON"
             fi
+          fi
+
+          # Static GA4 config (primary frontend source, #102) — informational
+          # only. A single static GET; static files are not rate-limited.
+          ga4_static_url="$base/ga4.json"
+          ga4_static_code=$(curl -sS -o /tmp/ga4_static_body \
+            -w '%{http_code}' "$ga4_static_url" || true)
+          ga4_static="unknown"
+          if [ "$ga4_static_code" = "200" ]; then
+            if grep -q '"ga4MeasurementId":"G-' /tmp/ga4_static_body 2>/dev/null; then
+              ga4_static="ON"
+            elif grep -q '^{}$' /tmp/ga4_static_body 2>/dev/null; then
+              ga4_static="OFF (empty config)"
+            else
+              ga4_static="unexpected body"
+            fi
+          else
+            ga4_static="unreachable"
           fi
 
           if [ "$health_status" = "FAIL" ] || [ "$config_status" = "FAIL" ]; then
@@ -561,7 +599,8 @@ jobs:
             echo "|---|---|---|---|"
             echo "| Health | \`$health_url\` | $health_code | $health_status |"
             echo "| Config | \`$config_url\` | $config_code | $config_status |"
-            echo "| GA4 tracking (demo) | — | — | $ga4_tracking |"
+            echo "| GA4 tracking via /config (demo) | — | — | $ga4_tracking |"
+            echo "| GA4 static /ga4.json (demo) | \`$ga4_static_url\` | $ga4_static_code | $ga4_static |"
             echo "| Overall verdict | — | — | $verdict |"
             if [ "$verdict" != "PASS" ] && [ "$verdict" != "FAIL" ]; then
               echo ""
