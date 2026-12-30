@@ -38,9 +38,11 @@ Read this file at the start of every session for context.
   run **52764124797 ALL GREEN** (Gates/Build/Release/FTP/Docker/Smoke ✓);
   demo serves 1.19.2 after manual DirectAdmin restart. No migrations, no
   agent changes. `gh secret list` still PAT-blocked (known limitation).
-- **Note.** User asked whether an LDAP integration issue existed for 2027 —
-  searched all issues open+closed, PRs and tracked files: **none exists**;
-  awaiting user decision on priority if they want it filed in 2027.
+- **LDAP note.** User asked whether an LDAP integration issue existed for
+  2027 — searched all issues open+closed, PRs and tracked files: none
+  existed; user then requested it be filed. Created **#103** (enterprise
+  LDAP / Active Directory authentication integration, `enhancement` P3,
+  🔮 2027 milestone, Backlog) with scope/open questions/acceptance draft.
 
 ## 2026-12-22 (addendum) — v1.19.1 released (#101 orphaned-blob fix) and live on demo
 
