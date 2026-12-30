@@ -2,6 +2,45 @@
 
 All notable changes to NetVisor. Format: keep-a-changelog; semver tags.
 
+## v1.19.2 — 2026-12-30
+
+> **DATABASE MIGRATIONS**: none.
+>
+> **VERSION COUPLING**: unchanged — no capture-agent changes (existing agents
+> pair cleanly).
+>
+> **RELEASE STATUS**: bugfix — GA4 analytics now actually reports page views
+> on the demo, and boot no longer blanks the app / drops analytics when the
+> shared-host backend is rate-limited or hangs.
+
+### Fixed
+
+- **GA4 reported zero page views (#102)**: the gtag bootstrap queued plain
+  Arrays in `dataLayer`; gtag.js ignores Array commands and silently sent no
+  collect hits (gtag.js itself loaded fine). `gtag()` now queues the standard
+  `arguments` object, so page views reach GA4 (verified end-to-end: collect
+  POST returns 204). The previous check only confirmed gtag.js loaded, not
+  that a hit was sent.
+- **Demo boot blanked the app / skipped analytics when `/api/config` was
+  throttled or hung (#102)**: boot no longer blocks first render on the config
+  fetch. `/api/config` is fetched in the background with a 5 s timeout and one
+  bounded retry (network errors / 5xx; short 429 Retry-After honoured, a long
+  LiteSpeed rate-limit gives up instead of hammering prod). The config store
+  hydrates when it arrives; Google sign-in is wrapped locally in the login
+  modal so hydration never remounts the app tree and self-hosted deployments
+  never load the Google script.
+
+### Changed
+
+- **GA4 static config for the demo (#102)**: the FTP deploy now also uploads a
+  static `/public_html/ga4.json` (`{"ga4MeasurementId":"..."}`) from the same
+  `GA4_MEASUREMENT_ID` CI secret (never in repo/artifacts/Docker); the frontend
+  fetches it at boot independently of the backend so analytics survives API
+  throttling. Revoking/clearing the secret uploads OFF config (`{}` + empty
+  env fragment) so analytics actually turns off. Smoke summary reports the
+  static file status; contract/deployment docs updated; the literal demo
+  measurement ID was redacted from historical session logs.
+
 ## v1.19.1 — 2026-12-22
 
 > **DATABASE MIGRATIONS**: none.
